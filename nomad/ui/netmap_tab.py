@@ -4622,6 +4622,9 @@ class NetworkMapTab(QWidget):
                 self.tribe_reload_waiting = True
                 QTimer.singleShot(2000, self.retry_tribe_reload)
             return
+        # Nothing is held back once a reload goes through, even if the retry it set up hasn't fired yet (another
+        # change arrived first): that retry then finds nothing new
+        self.tribe_reload_waiting = False
         self.flush_save()
         newer, settings, self.tribe_seen = self.tribe.maps.snapshot(self.tribe_map_id)
         if shared.flatten(newer) == shared.flatten(self.network_map):

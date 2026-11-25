@@ -328,6 +328,22 @@ def test_others_changes_wait_while_a_dialog_is_open(app, server, tmp_path, monke
         bob.shutdown()
 
 
+def test_a_reload_that_goes_through_clears_the_one_held_back(app, server, tmp_path, monkeypatch):
+    """Another change arriving after the dialog closes, before the held-back retry fires, is shown at once: nothing
+    is waiting after that (the build saw the flag still set when the retry was slower than the next change)."""
+    network = build_network()
+    alice, bob = shared_between(app, server, tmp_path, monkeypatch, network)
+    try:
+        alice.tribe_reload_waiting = True  # As if held back by a dialog, with its retry not fired yet
+        bob.view.items_by_key["core"].setPos(4321, 765)
+        bob.save_positions()
+        assert wait_for(app, lambda: tuple(alice.network_map.positions.get("core", ())) == (4321.0, 765.0), 15)
+        assert not alice.tribe_reload_waiting
+    finally:
+        alice.shutdown()
+        bob.shutdown()
+
+
 def test_watching_stands_by_while_another_computer_watches(app, server, tmp_path, monkeypatch):
     network = build_network()
     page = make_tab(network, tmp_path, monkeypatch, tribe_for(server, tmp_path, "alice"))
