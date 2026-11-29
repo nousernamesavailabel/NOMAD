@@ -1,9 +1,11 @@
-"""Master password dialogs: unlocking saved passwords, setting or changing the master password, and managing it."""
-from PyQt5.QtCore import Qt
+"""Master password dialogs: unlocking saved passwords (with the password or a security key), setting or changing the
+master password, and managing it and its security keys."""
+from PyQt5.QtCore import QThread, Qt, pyqtSignal
 from PyQt5.QtGui import QCursor
-from PyQt5.QtWidgets import QApplication, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, \
-    QLineEdit, QMessageBox, QPushButton, QVBoxLayout
+from PyQt5.QtWidgets import QApplication, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, \
+    QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout
 
+from ..terminal import security_key
 from ..terminal.vault import LOCK_CHOICES, MINIMUM_LENGTH, VaultError, VaultLocked, password_problem
 from .common import set_hint
 from .theme import COLORS
@@ -30,33 +32,91 @@ def busy(function):
         QApplication.restoreOverrideCursor()
 
 
+TOUCH_HINT = "When Windows asks, touch your security key and enter its PIN."
+
+
+class SecurityKeyWorker(QThread):
+    """Runs one security key request (it waits for a touch) off the GUI thread. work is called with no arguments."""
+    succeeded = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def __init__(self, parent, work):
+        super().__init__(parent)
+        self.work = work
+
+    def run(self):
+        try:
+            result = self.work()
+        except security_key.SecurityKeyError as error:
+            self.failed.emit(str(error))
+        except Exception as error:  # Anything unexpected from Windows or fido2: tell the person, don't crash
+            self.failed.emit(f"The security key request failed: {error}")
+        else:
+            self.succeeded.emit(result)
+
+
+class KeyRequest:
+    """Reads the vault's registered keys in a worker thread (the call it makes waits for a touch)."""
+
+    def __init__(self, keys, window_handle):
+        self.keys, self.window_handle = keys, window_handle
+
+    def __call__(self):
+        return security_key.read_secret(self.keys, self.window_handle)
+
+
+class KeyRegistration:
+    def __init__(self, name, window_handle):
+        self.name, self.window_handle = name, window_handle
+
+    def __call__(self):
+        return security_key.register(self.name, self.window_handle)
+
+
+def window_handle(widget):
+    """The native window Windows' security key dialog should sit over."""
+    try:
+        return int(widget.window().winId())
+    except Exception:
+        return None
+
+
 class UnlockDialog(QDialog):
     def __init__(self, parent, store, reason=""):
         super().__init__(parent)
         self.store = store
+        self.worker = None
+        has_keys = bool(store.vault.security_keys)
         self.setWindowTitle("Master Password")
-        self.setMinimumWidth(420)
+        self.setMinimumWidth(440)
         layout = QVBoxLayout(self)
         message = QLabel((reason + "\n\n" if reason else "") +
-                         "Enter NOMAD's master password to use your saved passwords.")
+                         ("Enter NOMAD's master password, or use your security key, to use your saved passwords."
+                          if has_keys else "Enter NOMAD's master password to use your saved passwords."))
         message.setWordWrap(True)
         layout.addWidget(message)
         self.field = password_field()
         layout.addWidget(self.field)
         self.error = QLabel()
+        self.error.setWordWrap(True)
         layout.addWidget(self.error)
         buttons = QHBoxLayout()
         forgot = QPushButton("Forgot It?")
         forgot.setFlat(True)
         buttons.addWidget(forgot)
         buttons.addStretch()
-        box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        box.button(QDialogButtonBox.Ok).setText("Unlock")
-        buttons.addWidget(box)
+        self.key_button = QPushButton("Use Security Key")
+        self.key_button.setAutoDefault(False)
+        self.key_button.setVisible(has_keys)
+        buttons.addWidget(self.key_button)
+        self.box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.box.button(QDialogButtonBox.Ok).setText("Unlock")
+        buttons.addWidget(self.box)
         layout.addLayout(buttons)
-        box.accepted.connect(self.try_unlock)
-        box.rejected.connect(self.reject)
+        self.box.accepted.connect(self.try_unlock)
+        self.box.rejected.connect(self.reject)
         forgot.clicked.connect(self.forgot)
+        self.key_button.clicked.connect(self.use_security_key)
 
     def try_unlock(self):
         if busy(lambda: self.store.vault.unlock(self.field.text())):
@@ -65,6 +125,40 @@ class UnlockDialog(QDialog):
             set_hint(self.error, "That isn't the master password.", "error")
             self.field.selectAll()
             self.field.setFocus()
+
+    def use_security_key(self):
+        reason = security_key.unavailable_reason()
+        if reason:
+            set_hint(self.error, reason, "error")
+            return
+        self.set_waiting(True)
+        set_hint(self.error, TOUCH_HINT)
+        self.worker = SecurityKeyWorker(self, KeyRequest(self.store.vault.security_keys, window_handle(self)))
+        self.worker.succeeded.connect(self.key_answered)
+        self.worker.failed.connect(self.key_failed)
+        self.worker.start()
+
+    def set_waiting(self, waiting):
+        for widget in (self.field, self.key_button, self.box):
+            widget.setEnabled(not waiting)
+
+    def key_answered(self, result):
+        self.set_waiting(False)
+        credential, secret = result
+        if self.store.vault.unlock_with_security_key(credential, secret):
+            self.accept()
+        else:
+            set_hint(self.error, "That security key isn't set up to unlock NOMAD here. Use the master password.",
+                     "error")
+
+    def key_failed(self, message):
+        self.set_waiting(False)
+        set_hint(self.error, message, "error")
+
+    def reject(self):
+        if self.worker is not None and self.worker.isRunning():
+            return  # Windows' security key dialog is still open: cancel it there
+        super().reject()
 
     def forgot(self):
         if forget_everything(self, self.store):
@@ -75,8 +169,9 @@ def forget_everything(parent, store):
     reply = QMessageBox.warning(
         parent, "Forget Saved Passwords",
         "A forgotten master password can't be recovered, so the passwords saved with it can't be read.\n\n"
-        "Forget every saved password and key passphrase, and turn the master password off? Your sessions are kept; "
-        "NOMAD will ask for passwords when you connect.", QMessageBox.Yes | QMessageBox.No)
+        "Forget every saved password and key passphrase, and turn the master password off (and any security keys "
+        "set up to unlock it)? Your sessions are kept; NOMAD will ask for passwords when you connect.",
+        QMessageBox.Yes | QMessageBox.No)
     if reply != QMessageBox.Yes:
         return False
     count = store.vault.forget_everything(vault_sessions(store))
@@ -186,6 +281,30 @@ class SecurityDialog(QDialog):
         lock_row.addWidget(self.lock_combo, 1)
         layout.addLayout(lock_row)
 
+        self.keys_title = QLabel("<b>Security keys</b>")
+        layout.addWidget(self.keys_title)
+        self.keys_hint = QLabel("Unlock with a YubiKey or another FIDO2 security key instead of typing the master "
+                                "password: touch the key and enter its PIN. The master password still works, so keep "
+                                "it as a backup in case a key is lost.")
+        self.keys_hint.setWordWrap(True)
+        self.keys_hint.setStyleSheet(f"color: {COLORS['muted']};")
+        layout.addWidget(self.keys_hint)
+        self.keys_list = QListWidget()
+        self.keys_list.setMaximumHeight(90)
+        layout.addWidget(self.keys_list)
+        key_buttons = QHBoxLayout()
+        self.add_key_button = QPushButton("Add Security Key...")
+        self.rename_key_button = QPushButton("Rename...")
+        self.remove_key_button = QPushButton("Remove")
+        for button in (self.add_key_button, self.rename_key_button, self.remove_key_button):
+            key_buttons.addWidget(button)
+        key_buttons.addStretch()
+        layout.addLayout(key_buttons)
+        self.key_status = QLabel()
+        self.key_status.setWordWrap(True)
+        layout.addWidget(self.key_status)
+        self.worker = None
+
         buttons = QHBoxLayout()
         self.set_button = QPushButton()
         self.remove_button = QPushButton("Remove Master Password...")
@@ -206,6 +325,10 @@ class SecurityDialog(QDialog):
         self.remove_button.clicked.connect(self.remove_password)
         self.lock_button.clicked.connect(self.lock_now)
         self.forget_button.clicked.connect(self.forget)
+        self.add_key_button.clicked.connect(self.add_key)
+        self.rename_key_button.clicked.connect(self.rename_key)
+        self.remove_key_button.clicked.connect(self.remove_key)
+        self.keys_list.currentRowChanged.connect(self.key_selected)
         self.lock_combo.activated.connect(lambda _: self.store.vault.set_lock_after(self.lock_combo.currentData()))
         close.clicked.connect(self.accept)
         self.refresh()
@@ -222,9 +345,9 @@ class SecurityDialog(QDialog):
         if vault.enabled:
             state = "unlocked" if vault.unlocked else "locked"
             self.status.setText(f"<b>Protected by your Windows account and a master password</b> ({state}). {saved}.")
-            self.details.setText("Each saved password is encrypted with AES-256 using a key made from your master "
-                                 "password (scrypt), then encrypted again by Windows for your account (DPAPI). "
-                                 "Reading one needs both.")
+            self.details.setText("Each saved password is encrypted with AES-256, then encrypted again by Windows for "
+                                 "your account (DPAPI). Reading one needs both. The AES key is unlocked with your "
+                                 "master password (scrypt) or a security key set up below (FIDO2 hmac-secret).")
         else:
             self.status.setText(f"<b>Protected by your Windows account</b> (no master password). {saved}.")
             self.details.setText("Saved passwords are encrypted by Windows for your account (DPAPI): they can't be "
@@ -238,6 +361,118 @@ class SecurityDialog(QDialog):
             widget.setVisible(vault.enabled)
         self.lock_combo.setCurrentIndex(max(0, self.lock_combo.findData(vault.lock_after)))
         self.forget_button.setEnabled(count > 0 or vault.enabled)
+        for widget in (self.keys_title, self.keys_hint, self.keys_list, self.add_key_button, self.rename_key_button,
+                       self.remove_key_button, self.key_status):
+            widget.setVisible(vault.enabled)
+        selected = self.selected_key()
+        self.keys_list.clear()
+        keys = vault.security_keys
+        for key in keys:
+            item = QListWidgetItem(f"{key.get('name') or 'Security key'}    (added {key.get('added', '?')})")
+            item.setData(Qt.UserRole, key["credential"])
+            self.keys_list.addItem(item)
+            if key["credential"] == selected:
+                self.keys_list.setCurrentItem(item)
+        if not keys:
+            placeholder = QListWidgetItem("No security keys yet.")
+            placeholder.setFlags(Qt.NoItemFlags)
+            self.keys_list.addItem(placeholder)
+        self.key_selected()
+
+    def selected_key(self):
+        item = self.keys_list.currentItem()
+        return item.data(Qt.UserRole) if item is not None else None
+
+    def key_selected(self, *_):
+        waiting = self.worker is not None and self.worker.isRunning()
+        self.add_key_button.setEnabled(not waiting)
+        for button in (self.rename_key_button, self.remove_key_button):
+            button.setEnabled(not waiting and bool(self.selected_key()))
+
+    def add_key(self):
+        reason = security_key.unavailable_reason()
+        if reason:
+            set_hint(self.key_status, reason, "error")
+            return
+        if not ensure_unlocked(self, self.store, "Unlock first: adding a security key needs the master password "
+                                                 "unlocked."):
+            self.refresh()
+            return
+        count = len(self.store.vault.security_keys)
+        name, ok = QInputDialog.getText(self, "Add Security Key", "A name for this key (such as where you keep it):",
+                                        text="YubiKey" if not count else f"YubiKey {count + 1}")
+        if not ok:
+            return
+        self.adding_name = name.strip() or "Security key"
+        set_hint(self.key_status, "Windows asks for the key twice: once to set it up and once to check it works. "
+                 + TOUCH_HINT)
+        self.worker = SecurityKeyWorker(self, KeyRegistration(self.adding_name, window_handle(self)))
+        self.worker.succeeded.connect(self.key_registered)
+        self.worker.failed.connect(self.key_failed)
+        self.worker.start()
+        self.key_selected()
+
+    def key_registered(self, registered):
+        vault = self.store.vault
+        try:
+            vault.add_security_key(self.adding_name, registered["credential"], registered["salt"],
+                                   registered["secret"])
+        except VaultLocked:
+            if not ensure_unlocked(self, self.store, "NOMAD locked itself while the key was being set up. Unlock it "
+                                                     "to finish adding the key."):
+                set_hint(self.key_status, "The key wasn't added.", "error")
+                self.refresh()
+                return
+            vault.add_security_key(self.adding_name, registered["credential"], registered["salt"],
+                                   registered["secret"])
+        except VaultError as error:
+            set_hint(self.key_status, str(error), "error")
+            self.refresh()
+            return
+        self.store.save()
+        set_hint(self.key_status, f"Added {self.adding_name}. When NOMAD asks for the master password, click "
+                                  "Use Security Key.", "success")
+        self.refresh()
+
+    def key_failed(self, message):
+        set_hint(self.key_status, message, "error")
+        self.key_selected()
+
+    def rename_key(self):
+        credential = self.selected_key()
+        key = next((key for key in self.store.vault.security_keys if key["credential"] == credential), None)
+        if key is None:
+            return
+        name, ok = QInputDialog.getText(self, "Rename Security Key", "Name:", text=key.get("name", ""))
+        if ok and name.strip():
+            self.store.vault.rename_security_key(credential, name.strip())
+            self.store.save()
+            self.refresh()
+
+    def remove_key(self):
+        credential = self.selected_key()
+        key = next((key for key in self.store.vault.security_keys if key["credential"] == credential), None)
+        if key is None:
+            return
+        reply = QMessageBox.question(self, "Remove Security Key",
+                                     f"Stop {key.get('name') or 'this key'} from unlocking NOMAD? The master password "
+                                     "and any other keys still work.", QMessageBox.Yes | QMessageBox.No)
+        if reply != QMessageBox.Yes:
+            return
+        self.store.vault.remove_security_key(credential)
+        self.store.save()
+        set_hint(self.key_status, "Removed.")
+        self.refresh()
+
+    def reject(self):
+        if self.worker is not None and self.worker.isRunning():
+            return  # Windows' security key dialog is still open: cancel it there
+        super().reject()
+
+    def accept(self):
+        if self.worker is not None and self.worker.isRunning():
+            return
+        super().accept()
 
     def set_password(self):
         dialog = NewPasswordDialog(self, self.store)
@@ -253,8 +488,9 @@ class SecurityDialog(QDialog):
         dialog = QDialog(self)
         dialog.setWindowTitle("Remove Master Password")
         layout = QVBoxLayout(dialog)
-        message = QLabel("Saved passwords will be protected by your Windows account only. Enter the master password "
-                         "to confirm.")
+        message = QLabel("Saved passwords will be protected by your Windows account only"
+                         + (", and your security keys will be removed" if self.store.vault.security_keys else "")
+                         + ". Enter the master password to confirm.")
         message.setWordWrap(True)
         layout.addWidget(message)
         layout.addWidget(field)

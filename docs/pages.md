@@ -249,6 +249,6 @@ A text editor for configurations, like Notepad++: tabs, find and replace with re
 
 - **Diagnostics report:** **Tools** > **Run Diagnostics Report...** (Ctrl+R).
 - **What's new:** **Help** > **What's New...** lists what each version added and fixed, newest first, with the version running marked.
-- **Saved password protection:** **Tools** > **Saved Password Protection...** adds a master password.
+- **Saved password protection:** **Tools** > **Saved Password Protection...** adds a master password, and security keys (such as a YubiKey) that can unlock it instead. See [Unlocking with a security key](terminal-scp.md#unlocking-with-a-security-key).
 - **Services and firewall:** **Tools** > **Services & Firewall...** installs NOMAD's services and checks its Windows Firewall rules. See [Services and firewall](services.md).
 - **Splash:** a splash says what NOMAD is loading while it starts.

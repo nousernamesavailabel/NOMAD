@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.14.0] - 2026-11-28
+
+- **New:** unlock your saved passwords with a YubiKey or another FIDO2 security key instead of typing the master password. Add one in **Tools** > **Saved Password Protection...** > **Add Security Key...**, then click **Use Security Key** when NOMAD asks for the master password. You touch the key and enter its PIN. The master password still works too, so keep it as a backup.
+
 ## [2.13.0] - 2026-11-25
 
 - **New:** share saved sessions with other people without your logins. Use **File** > **Export Sessions to Share...** (or right-click sessions or a folder). The file has no passwords, keys or user names.

@@ -10,7 +10,7 @@ $python = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
 if (-not (Test-Path $python)) { $python = 'python' }
 Write-Host "Using $python"
 
-& $python -c "import pytest, PyInstaller, PyQt5, PyQt5.Qsci, paramiko, openpyxl, win32service"
+& $python -c "import pytest, PyInstaller, PyQt5, PyQt5.Qsci, paramiko, openpyxl, win32service, fido2"
 if ($LASTEXITCODE -ne 0) {
     throw "$python is missing packages NOMAD needs to build. Install them with: $python -m pip install -r requirements-dev.txt"
 }
@@ -31,8 +31,9 @@ if ($LASTEXITCODE -ne 0) { throw "Couldn't create the version resource." }
 $exeName = & $python -m nomad.version exe-name
 if ($LASTEXITCODE -ne 0) { throw "Couldn't read the version." }
 
-# nomad\data holds the MAC vendor list, bundled so vendor lookups work offline. win32timezone and servicemanager
+# nomad\data holds the MAC vendor list, bundled so vendor lookups work offline. fido2 reads its public suffix list
+# (a data file) when it checks the security key request's site name. win32timezone and servicemanager
 # are loaded by pywin32 when the exe runs as the IPAM server service, where PyInstaller can't see them
-& $python -m PyInstaller --noconfirm --clean --onefile --noconsole --name $exeName --icon build\nomad.ico --splash build\splash.png --version-file build\version.txt --add-data "nomad\data;nomad\data" --hidden-import win32timezone --hidden-import servicemanager Main.py
+& $python -m PyInstaller --noconfirm --clean --onefile --noconsole --name $exeName --icon build\nomad.ico --splash build\splash.png --version-file build\version.txt --add-data "nomad\data;nomad\data" --collect-data fido2 --hidden-import win32timezone --hidden-import servicemanager Main.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed." }
 Write-Host "Built dist\$exeName.exe"

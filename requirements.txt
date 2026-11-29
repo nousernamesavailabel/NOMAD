@@ -5,3 +5,4 @@ pyte>=0.8
 pyserial>=3.5
 openpyxl>=3.1
 pywin32>=306
+fido2>=2.0  # Unlocking saved passwords with a security key (YubiKey) through Windows

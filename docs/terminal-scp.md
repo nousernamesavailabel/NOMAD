@@ -88,8 +88,20 @@ Good to know:
 
 - SSH logs in with a password, an OpenSSH private key, or Pageant/SSH agent.
 - Saved passwords are encrypted for your Windows account (DPAPI). Add a **master password** (AES-256) for more protection.
+- A YubiKey or another FIDO2 security key can unlock the master password instead of typing it. See below.
 - Host keys are remembered, and NOMAD warns if one changes.
 - Older switches that only speak SHA-1 SSH algorithms still connect.
+
+## Unlocking with a security key
+
+A YubiKey or another FIDO2 security key can unlock your saved passwords instead of the master password. You touch the key and enter its PIN. The master password still works, so keep it as a backup in case you lose the key.
+
+1. Set a master password first: **Tools** > **Saved Password Protection...** > **Set Master Password...**
+2. In the same window, click **Add Security Key...** and give the key a name.
+3. Windows asks for the key twice: once to set it up and once to check that it works. Each time, touch the key and enter its PIN. If the key has no PIN yet, Windows helps you set one.
+4. The next time NOMAD asks for the master password, click **Use Security Key**.
+
+You can add a spare key the same way. To stop a key from unlocking NOMAD, select it and click **Remove**. Removing the master password also removes its security keys. The key needs FIDO2 with hmac-secret, which YubiKey 5 and Security Key series keys have.
 
 ## Serial
 

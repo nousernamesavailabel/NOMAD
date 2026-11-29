@@ -5,6 +5,12 @@ DPAPI text from credentials.protect). With one, each secret is first encrypted w
 from the master password with scrypt, then that is wrapped with DPAPI too (format "v2:..."). Reading a v2 secret needs
 both this Windows account and the master password, so other programs running as the same user can't read it.
 
+Secrets are sealed with a random vault key, and the settings hold that key wrapped (AES-GCM) by each way of unlocking:
+"wrapped" by the key made from the master password, and each of "keys" by a secret only that FIDO2 security key can
+make (security_key.py), so a security key is an alternative to typing the password. Changing the password, or adding or
+removing a key, only rewraps the vault key. Vaults from before this have no "wrapped": their vault key is the password
+key itself (checked with "check"), and they gain "wrapped" the first time a key is added or the password changes.
+
 There's no recovery for a forgotten master password: the only way out is to forget the saved passwords.
 """
 import base64
@@ -12,9 +18,12 @@ import hashlib
 import os
 import threading
 import time
+from datetime import date
 
 from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from . import credentials
 from .credentials import CredentialError
@@ -26,6 +35,9 @@ KEY_BYTES = 32
 NONCE_BYTES = 12
 ASSOCIATED_DATA = b"NOMAD saved credential v2"
 CHECK_TEXT = b"NOMAD master password check"
+WRAP_DATA = b"NOMAD vault key"
+KEY_SLOT_INFO = b"NOMAD security key slot"
+SETTINGS_FIELDS = ("kdf", "salt", "n", "r", "p", "check", "wrapped", "keys")  # Everything but lock_after
 MINIMUM_LENGTH = 8
 LOCK_CHOICES = [(0, "Until NOMAD closes"), (15 * 60, "After 15 minutes unused"), (60 * 60, "After 1 hour unused"),
                 (4 * 60 * 60, "After 4 hours unused")]
@@ -44,13 +56,22 @@ def derive_key(password, salt, n=KDF_N, r=KDF_R, p=KDF_P):
                           maxmem=KDF_MAX_MEMORY)
 
 
-def _seal(key, plaintext):
+def _seal(key, plaintext, associated=ASSOCIATED_DATA):
     nonce = os.urandom(NONCE_BYTES)
-    return nonce + AESGCM(key).encrypt(nonce, plaintext, ASSOCIATED_DATA)
+    return nonce + AESGCM(key).encrypt(nonce, plaintext, associated)
 
 
-def _open(key, sealed):
-    return AESGCM(key).decrypt(sealed[:NONCE_BYTES], sealed[NONCE_BYTES:], ASSOCIATED_DATA)
+def _open(key, sealed, associated=ASSOCIATED_DATA):
+    return AESGCM(key).decrypt(sealed[:NONCE_BYTES], sealed[NONCE_BYTES:], associated)
+
+
+def _b64(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+def slot_key(secret):
+    """The key that wraps the vault key for a security key, from the secret the key gave."""
+    return HKDF(algorithm=hashes.SHA256(), length=KEY_BYTES, salt=None, info=KEY_SLOT_INFO).derive(secret)
 
 
 def password_problem(password):
@@ -104,15 +125,17 @@ class Vault:
                           self.settings.get("p", KDF_P))
 
     def check_password(self, password):
-        """The key for password if it's the master password, else None."""
+        """The vault key if password is the master password, else None."""
         if not self.enabled:
             return None
-        key = self._key_for(password)
+        password_key = self._key_for(password)
         try:
-            _open(key, base64.b64decode(self.settings["check"]))
-        except (InvalidTag, ValueError):
+            if self.settings.get("wrapped"):
+                return _open(password_key, base64.b64decode(self.settings["wrapped"]), WRAP_DATA)
+            _open(password_key, base64.b64decode(self.settings["check"]))  # From before key slots
+        except (InvalidTag, ValueError, KeyError):
             return None
-        return key
+        return password_key
 
     def unlock(self, password):
         """True if password is right (the vault stays unlocked until locked or idle for lock_after)."""
@@ -176,42 +199,34 @@ class Vault:
         return cleared
 
     def set_password(self, sessions, new_password, current_password=None):
-        """Turn the master password on, or change it. Re-encrypts every saved secret. Returns how many unreadable
-        secrets were cleared. Raises VaultError for a wrong current password or an unacceptable new one."""
+        """Turn the master password on, or change it. Turning it on re-encrypts every saved secret under a new vault
+        key; changing it only rewraps the vault key, so security keys keep working. Returns how many unreadable secrets
+        were cleared. Raises VaultError for a wrong current password or an unacceptable new one."""
         problem = password_problem(new_password)
         if problem:
             raise VaultError(problem)
         with self.lock_object:
-            old_key = None
-            if self.enabled:
-                old_key = self.check_password(current_password or "")
-                if old_key is None:
+            cleared = 0
+            changing = self.enabled
+            if changing:
+                vault_key = self.check_password(current_password or "")
+                if vault_key is None:
                     raise VaultError("The current master password isn't right.")
+            else:
+                vault_key = os.urandom(KEY_BYTES)
+
+                def protect_new(secret):
+                    return V2_PREFIX + credentials.protect(_b64(_seal(vault_key, secret.encode("utf-8"))))
+
+                cleared = self._reencrypt(sessions, credentials.unprotect, protect_new)
             salt = os.urandom(16)
-            new_key = derive_key(new_password, salt)
-            new_settings = {**self.settings, "kdf": "scrypt", "salt": base64.b64encode(salt).decode("ascii"),
-                            "n": KDF_N, "r": KDF_R, "p": KDF_P,
-                            "check": base64.b64encode(_seal(new_key, CHECK_TEXT)).decode("ascii")}
-
-            def reveal_old(stored):
-                if not self.needs_master_password(stored):
-                    return credentials.unprotect(stored)
-                if old_key is None:
-                    raise CredentialError("No master password to read it with.")
-                sealed = base64.b64decode(credentials.unprotect(stored[len(V2_PREFIX):]))
-                try:
-                    return _open(old_key, sealed).decode("utf-8")
-                except (InvalidTag, ValueError):
-                    raise CredentialError("Protected with a different master password.") from None
-
-            def protect_new(secret):
-                sealed = _seal(new_key, secret.encode("utf-8"))
-                return V2_PREFIX + credentials.protect(base64.b64encode(sealed).decode("ascii"))
-
-            cleared = self._reencrypt(sessions, reveal_old, protect_new)
-            self.settings.clear()
-            self.settings.update(new_settings)
-            self.key = new_key
+            password_key = derive_key(new_password, salt)
+            self.settings.pop("check", None)
+            if not changing:
+                self.settings.pop("keys", None)
+            self.settings.update({"kdf": "scrypt", "salt": _b64(salt), "n": KDF_N, "r": KDF_R, "p": KDF_P,
+                                  "wrapped": _b64(_seal(password_key, vault_key, WRAP_DATA))})
+            self.key = vault_key
             self.last_used = self.clock()
         self.save_settings()
         return cleared
@@ -224,7 +239,7 @@ class Vault:
                 raise VaultError("The master password isn't right.")
             self.key, self.last_used = key, self.clock()
             cleared = self._reencrypt(sessions, self.reveal, credentials.protect)
-            for name in ("kdf", "salt", "n", "r", "p", "check"):
+            for name in SETTINGS_FIELDS:
                 self.settings.pop(name, None)
             self.key = None
         self.save_settings()
@@ -239,8 +254,62 @@ class Vault:
                     if getattr(session, field):
                         setattr(session, field, "")
                         count += 1
-            for name in ("kdf", "salt", "n", "r", "p", "check"):
+            for name in SETTINGS_FIELDS:
                 self.settings.pop(name, None)
             self.key = None
         self.save_settings()
         return count
+
+    # ----------------------------------------------------------------- Security keys
+
+    @property
+    def security_keys(self):
+        """The registered security keys: [{"name", "credential", "salt", "wrapped", "added"}]."""
+        return list(self.settings.get("keys") or [])
+
+    def add_security_key(self, name, credential, salt, secret):
+        """Let a security key unlock the vault too. Needs the vault unlocked (VaultLocked otherwise), since the vault
+        key is what gets wrapped. Registering the same key again replaces it."""
+        with self.lock_object:
+            if not self.enabled:
+                raise VaultError("Set a master password first: a security key is another way to unlock it.")
+            if not self.unlocked:
+                raise VaultLocked()
+            if not self.settings.get("wrapped"):
+                # From before key slots, the vault key is the password key itself: wrap it with itself
+                self.settings["wrapped"] = _b64(_seal(self.key, self.key, WRAP_DATA))
+                self.settings.pop("check", None)
+            slot = {"name": name, "credential": credential, "salt": salt,
+                    "wrapped": _b64(_seal(slot_key(secret), self.key, WRAP_DATA)), "added": date.today().isoformat()}
+            self.settings["keys"] = [key for key in self.security_keys if key["credential"] != credential] + [slot]
+            self.last_used = self.clock()
+        self.save_settings()
+
+    def remove_security_key(self, credential):
+        with self.lock_object:
+            keys = [key for key in self.security_keys if key["credential"] != credential]
+            if keys:
+                self.settings["keys"] = keys
+            else:
+                self.settings.pop("keys", None)
+        self.save_settings()
+
+    def rename_security_key(self, credential, name):
+        with self.lock_object:
+            self.settings["keys"] = [{**key, "name": name} if key["credential"] == credential else key
+                                     for key in self.security_keys]
+        self.save_settings()
+
+    def unlock_with_security_key(self, credential, secret):
+        """True if secret (from the key with this credential) unwraps the vault key."""
+        slot = next((key for key in self.security_keys if key["credential"] == credential), None)
+        if slot is None:
+            return False
+        try:
+            vault_key = _open(slot_key(secret), base64.b64decode(slot["wrapped"]), WRAP_DATA)
+        except (InvalidTag, ValueError):
+            return False
+        with self.lock_object:
+            self.key = vault_key
+            self.last_used = self.clock()
+        return True

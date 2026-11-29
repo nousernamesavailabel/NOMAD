@@ -6,6 +6,14 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.14.0] - 2026-11-28
+
+### Added
+- **Unlock saved passwords with a security key.** A YubiKey or another FIDO2 key can unlock the master password instead of typing it: **Tools** > **Saved Password Protection...** > **Add Security Key...**, then **Use Security Key** on the master password prompt. Touch the key and enter its PIN; the master password still works as a backup. Uses the key's hmac-secret extension (WebAuthn PRF) through Windows' security key dialog (`webauthn.dll`, via the new `fido2` dependency), so no administrator rights are needed. The credential isn't stored on the key (non-discoverable), and the PIN is always required (`userVerification: required`), since a key gives a different secret without it. More than one key can be added (a spare), renamed and removed (`terminal/security_key.py`, `ui/vault_dialog.py`).
+
+### Changed
+- **The vault now has its own random key, wrapped by each way of unlocking.** Saved secrets are sealed with the vault key. The settings hold it wrapped (AES-GCM) by the master password's scrypt key (`wrapped`) and by each security key's secret, through HKDF (`keys`). Changing the master password now only rewraps the vault key, instead of re-encrypting every saved secret, so security keys keep working after a change. Vaults saved by earlier versions keep their password key as the vault key (checked with `check`), and switch to the new layout the first time a key is added or the password changes. Nothing has to be re-entered. Removing the master password, or Forget All Saved Passwords, removes the security keys too.
+
 ## [2.13.0] - 2026-11-25
 
 ### Added
