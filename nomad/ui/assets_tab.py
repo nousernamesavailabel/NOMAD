@@ -23,7 +23,7 @@ from PyQt5.QtWidgets import QAbstractItemView, QApplication, QCheckBox, QComboBo
     QLineEdit, QMenu, QMessageBox, QPushButton, QSplitter, QTableWidget, QTextBrowser, QVBoxLayout, QWidget
 
 from .. import hostinfo
-from ..exporting import NO_PROGRESS, saving, write_csv
+from ..exporting import NO_PROGRESS, keep_text, saving, write_csv
 from ..ipam import asset_compare
 from ..ipam.asset_team import TeamAssetStore
 from ..ipam.assets import DEVICE_KINDS, IN_SERVICE, KINDS, OUT_OF_SERVICE, PHONE, SERVER, STATUSES, AssetStore, \
@@ -1082,6 +1082,7 @@ def write_workbook(path, rows, progress=NO_PROGRESS):
     for row in rows:
         sheet.append(row)
         progress.step()
+    keep_text(sheet)
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = sheet.dimensions
     for column in sheet.columns:

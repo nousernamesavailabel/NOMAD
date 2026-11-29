@@ -19,7 +19,7 @@ pages keep about a subnet stays in their own tables, never in a subnet's details
 """
 import re
 
-from ..exporting import NO_PROGRESS, saving
+from ..exporting import NO_PROGRESS, keep_text, saving
 from .store import RESERVED, STATUSES
 
 LIST_EVERY_ADDRESS_UP_TO = 256  # Larger subnets list only their recorded addresses (and the gateway)
@@ -197,6 +197,7 @@ def export_workbook(path, networks, progress=NO_PROGRESS):
         for values in rows:
             sheet.append([value if value != "" else None for value in values])
             progress.step()
+        keep_text(sheet)
         for cell in sheet[1]:
             cell.font = bold
         for row in sheet.iter_rows(min_row=2):

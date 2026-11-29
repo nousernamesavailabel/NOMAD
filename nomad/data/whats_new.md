@@ -4,6 +4,12 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.14.1] - 2026-11-28
+
+- **Security:** when you open a NOMAD export in Excel, a device or PC name that starts with `=` (or `+`, `-` or `@`) is now shown as text. Before, Excel could treat it as a formula and run it.
+- **Security:** someone guessing passwords on the NOMAD Dashboard can no longer keep your login locked out. A login that's being guessed at from many computers is locked for 5 minutes, but the computers it signed in from in the last 30 days can still sign in.
+- **Security:** the Syslog Collector service limits how many senders it counts and how many TCP connections it keeps open, so a flood of fake messages can't use up its memory. Every message is still kept.
+
 ## [2.14.0] - 2026-11-28
 
 - **New:** unlock your saved passwords with a YubiKey or another FIDO2 security key instead of typing the master password. Add one in **Tools** > **Saved Password Protection...** > **Add Security Key...**, then click **Use Security Key** when NOMAD asks for the master password. You touch the key and enter its PIN. The master password still works too, so keep it as a backup.

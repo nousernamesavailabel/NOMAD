@@ -19,7 +19,7 @@ The service needs administrator rights to install. After that, NOMAD reads it in
 
 1. Start NOMAD as administrator (**File** > **Restart as Administrator**).
 2. Open **Tools** > **Syslog Collector Service...** You can also click **Collector Service...** on the Syslog page.
-3. Check the port, and tick **Also TCP** if any device sends syslog over TCP.
+3. Check the port, and tick **Also TCP** if any device sends syslog over TCP. The collector takes up to 200 TCP connections at once, and closes one that sends nothing for 5 minutes. Devices connect again when they have something to send.
 4. Set how long to keep messages (90 days by default) and the most space they may use (2 GB by default). When the messages take more than that, the oldest are deleted, even if they're newer than the days to keep.
 5. Click **Install Service**. It opens the port in Windows Firewall and starts.
 

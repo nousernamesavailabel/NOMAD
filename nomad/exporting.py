@@ -8,12 +8,41 @@ once it's complete.
 import contextlib
 import csv
 import os
+import re
 import threading
 import time
 
 from .system import replace_file
 
 REPORT_EVERY = 0.05  # Seconds between progress reports (one per row would swamp the UI thread)
+# How text a spreadsheet would take for a formula starts. Names in exports come from the network (SNMP, NetBIOS, DHCP,
+# LLDP) and from the tribe, so a PC named =HYPERLINK(...) mustn't become a working formula (CSV injection)
+FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+PLAIN_NUMBER = re.compile(r"[+-]\d+(\.\d+)?")
+
+
+def csv_cell(value):
+    """A CSV value that a spreadsheet shows as text: text starting like a formula gets a ' in front (as Excel itself
+    marks text). A plain number such as -65, or a lone - for "none", is left alone: it's no formula, and a ' would
+    show."""
+    if isinstance(value, str) and len(value) > 1 and value[:1] in FORMULA_STARTS and \
+            not PLAIN_NUMBER.fullmatch(value):
+        return "'" + value
+    return value
+
+
+def csv_uncell(text):
+    """csv_cell undone, for reading a CSV back (the IPAM import reads NOMAD's own exports)."""
+    return text[1:] if text[:1] == "'" and text[1:2] in FORMULA_STARTS else text
+
+
+def keep_text(sheet):
+    """Keep an openpyxl sheet's text as text: openpyxl makes any text starting with = a formula. Call it once the
+    sheet is filled; the cell shows what was written, and nothing runs."""
+    for row in sheet.iter_rows():
+        for cell in row:
+            if cell.data_type == "f":
+                cell.data_type = "s"
 
 
 class ExportCancelled(Exception):
@@ -79,6 +108,6 @@ def write_csv(path, rows, header=None, progress=NO_PROGRESS, encoding="utf-8-sig
         if header is not None:
             writer.writerow(header)
         for row in rows:
-            writer.writerow(row)
+            writer.writerow([csv_cell(value) for value in row])
             progress.step()
     return len(rows)

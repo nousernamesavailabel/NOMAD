@@ -279,6 +279,8 @@ class SyslogTab(QWidget):
         elif status.get("error"):
             text += status["error"]
             kind = "warning"
+        elif senders and status.get("senders_dropped"):  # The service counts only so many addresses
+            text += f"More than {senders:,} addresses sent messages since it started."
         elif senders:
             text += f"{senders} device{'s' if senders != 1 else ''} sent messages since it started."
         else:

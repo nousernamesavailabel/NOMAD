@@ -54,9 +54,13 @@ def allow_inbound_port(rule_name, port, protocols=("UDP",)):
     open_rule(rule_name, port, protocols)
 
 
+PS_SINGLE_QUOTES = "'‘’‚‛"  # PowerShell ends a '...' string at any of these, not only '
+
+
 def ps_quote(value):
-    """Quote a value as a PowerShell single-quoted string literal."""
-    return "'" + str(value).replace("'", "''") + "'"
+    """Quote a value as a PowerShell single-quoted string literal. Each quote mark is doubled, the curly ones too (as
+    PowerShell's own escaping does), so no value can end the string early."""
+    return "'" + "".join(char * 2 if char in PS_SINGLE_QUOTES else char for char in str(value)) + "'"
 
 
 def run_powershell(script, timeout=120):

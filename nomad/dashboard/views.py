@@ -822,9 +822,8 @@ def csv_table(name, snapshot, history=None, engine=None, query=None):
 
 def _safe_cell(value):
     """Text that starts like a formula is quoted, so a spreadsheet doesn't run it (CSV injection)."""
-    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
-        return "'" + value
-    return value
+    from ..exporting import csv_cell
+    return csv_cell(value)
 
 
 __all__ = ["PAGES", "overview", "devices", "events", "syslog", "traffic", "vpns", "ipam", "hosts", "sites", "topology",

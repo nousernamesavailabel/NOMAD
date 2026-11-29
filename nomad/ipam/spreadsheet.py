@@ -52,7 +52,8 @@ def read_pages(path):
     path = Path(path)
     if path.suffix.lower() == ".csv":
         with open(path, newline="", encoding="utf-8-sig", errors="replace") as file:
-            return [(path.stem, [[cell_text(value) for value in row] for row in csv.reader(file)])]
+            from ..exporting import csv_uncell
+            return [(path.stem, [[csv_uncell(cell_text(value)) for value in row] for row in csv.reader(file)])]
     if path.suffix.lower() not in (".xlsx", ".xlsm"):
         raise SpreadsheetError("Open an .xlsx workbook or a .csv file (for an old .xls workbook, save it as .xlsx "
                                "in Excel first).")

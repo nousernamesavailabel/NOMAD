@@ -809,7 +809,7 @@ def log_rows(rows):
 
 def write_log(path, rows, progress=None):
     """The review log as a workbook (or CSV, for a .csv path)."""
-    from ..exporting import NO_PROGRESS, saving, write_csv
+    from ..exporting import NO_PROGRESS, keep_text, saving, write_csv
     progress = progress or NO_PROGRESS
     table = log_rows(rows)
     if str(path).lower().endswith(".csv"):
@@ -827,6 +827,7 @@ def write_log(path, rows, progress=None):
     for row in table:
         sheet.append(row)
         progress.step()
+    keep_text(sheet)
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = sheet.dimensions
     for column in sheet.columns:

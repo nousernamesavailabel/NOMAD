@@ -67,7 +67,7 @@ Each person signs in with their own login name and password. Logins are only for
 
 Changes to logins work at once, with no restart.
 
-After 5 wrong passwords in a row, that login and that computer have to wait 5 minutes before trying again. An ordinary login is signed out after 12 hours without being used.
+After 5 wrong passwords in a row from one computer, that computer has to wait 5 minutes before trying again. After 10 wrong passwords for one login within 15 minutes, from any computers, that login has to wait 5 minutes too. The computers it signed in from in the last 30 days can still sign in, so someone guessing can't lock you out of your own PC or a wall screen. An ordinary login is signed out after 12 hours without being used.
 
 ## The certificate
 

@@ -19,6 +19,9 @@ log = logging.getLogger(__name__)
 FLUSH_SECONDS = 1.0
 PRUNE_SECONDS = 600
 MAX_QUEUED = 100000  # Messages waiting to be written; past this the oldest are dropped (and counted)
+MAX_SENDERS = 2000  # Addresses counted in status(); past this the one heard from longest ago is dropped (and counted).
+# Syslog is UDP, so anyone can send from made-up addresses: unbounded, they'd fill memory. The messages themselves
+# are all kept, whoever sent them
 PORT_IN_USE = 10048  # WSAEADDRINUSE
 
 
@@ -45,7 +48,7 @@ class SyslogCollector:
         self.lock = threading.Lock()
         self.started = 0.0
         self.counts = collections.Counter()
-        self.senders = {}  # Address -> [messages since started, last seen]
+        self.senders = collections.OrderedDict()  # Address -> [messages since started, last seen], latest last
         self.last_error = ""
         self.latest_id = 0
 
@@ -99,7 +102,14 @@ class SyslogCollector:
                 self.counts["dropped"] += 1
             self.queue.append(message)
             self.counts["received"] += 1
-            entry = self.senders.setdefault(message.source, [0, 0.0])
+            entry = self.senders.get(message.source)
+            if entry is None:
+                if len(self.senders) >= MAX_SENDERS:
+                    self.senders.popitem(last=False)  # Heard from longest ago
+                    self.counts["senders_dropped"] += 1
+                entry = self.senders[message.source] = [0, 0.0]
+            else:
+                self.senders.move_to_end(message.source)
             entry[0] += 1
             entry[1] = self.clock()
         self.wake.set()
@@ -153,4 +163,5 @@ class SyslogCollector:
                 "started": self.started, "received": self.counts["received"], "stored": self.counts["stored"],
                 "dropped": self.counts["dropped"], "lost": self.counts["lost"], "error": self.last_error,
                 "keep_days": self.keep_days, "max_bytes": self.max_bytes, "size": size,
-                "latest_id": self.latest_id, "senders": senders}
+                "latest_id": self.latest_id, "senders": senders,
+                "senders_dropped": self.counts["senders_dropped"]}

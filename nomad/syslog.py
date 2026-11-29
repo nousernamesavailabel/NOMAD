@@ -7,6 +7,7 @@ import logging
 import re
 import socket
 import threading
+import time
 from dataclasses import dataclass, field
 
 log = logging.getLogger(__name__)
@@ -22,6 +23,8 @@ BSD_TIME_PATTERN = re.compile(r"^((?:[A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2}(?:\
 BSD_TAG_PATTERN = re.compile(r"^([\w\-./]{1,48})(?:\[(\d+)\])?: ?(.*)$", re.DOTALL)
 MAX_MESSAGE_BYTES = 65535
 MAX_TCP_FRAME = 1024 * 1024
+MAX_TCP_CONNECTIONS = 200  # Open at once; more are closed straight away (each has a thread)
+TCP_IDLE_SECONDS = 300  # A connection that sends nothing for this long is closed (the device opens another)
 
 
 @dataclass
@@ -136,6 +139,9 @@ class SyslogReceiver:
     def __post_init__(self):
         self.sockets = []
         self.threads = []
+        self.tcp_lock = threading.Lock()
+        self.tcp_open = 0  # TCP connections being read now
+        self.tcp_refused = 0  # Closed straight away, with MAX_TCP_CONNECTIONS open
 
     def start(self):
         """Raises OSError if the port can't be used (for example, another syslog server has it)."""
@@ -203,23 +209,44 @@ class SyslogReceiver:
                 continue
             except OSError:
                 return
-            thread = threading.Thread(target=self.receive_tcp, args=(connection, sender), name="syslog-tcp",
-                                      daemon=True)
+            with self.tcp_lock:
+                full = self.tcp_open >= MAX_TCP_CONNECTIONS
+                if full:
+                    self.tcp_refused += 1
+                else:
+                    self.tcp_open += 1
+            if full:
+                log.debug("Syslog TCP connection from %s closed: %d open already", sender[0], MAX_TCP_CONNECTIONS)
+                connection.close()
+                continue
+            thread = threading.Thread(target=self.receive_tcp_counted, args=(connection, sender),
+                                      name="syslog-tcp", daemon=True)
             thread.start()
+
+    def receive_tcp_counted(self, connection, sender):
+        try:
+            self.receive_tcp(connection, sender)
+        finally:
+            with self.tcp_lock:
+                self.tcp_open -= 1
 
     def receive_tcp(self, connection, sender):
         buffer = b""
         with connection:
             connection.settimeout(0.5)
+            heard = time.monotonic()
             while not self.stopping.is_set():
                 try:
                     data = connection.recv(65536)
                 except socket.timeout:
+                    if time.monotonic() - heard > TCP_IDLE_SECONDS:
+                        break  # Quiet too long: let a device that's still there connect again
                     continue
                 except OSError:
                     return
                 if not data:
                     break
+                heard = time.monotonic()
                 messages, buffer = split_tcp_frames(buffer + data)
                 for raw in messages:
                     self.on_message(parse_message(decode(raw), sender[0], protocol="TCP"))
