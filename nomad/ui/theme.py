@@ -135,7 +135,9 @@ def _colorref(name):
 
 def style_title_bar(window):
     """Give a window a dark title bar: exactly the app's colors on Windows 11, standard dark on Windows 10."""
-    hwnd = int(window.winId())
+    # A pointer-sized HWND: a bare int goes to C as a 32-bit int, which overflows when Windows hands out a handle
+    # above 2**31
+    hwnd = ctypes.c_void_p(int(window.winId()))
     set_attribute = ctypes.windll.dwmapi.DwmSetWindowAttribute
 
     def set_value(attribute, value):
@@ -159,7 +161,7 @@ class TitleBarStyler(QObject):
             watched.setProperty("dark_title_bar", True)
             try:
                 style_title_bar(watched)
-            except (AttributeError, OSError):  # No DWM (e.g. very old Windows); keep the default title bar
+            except (AttributeError, OSError, ctypes.ArgumentError):  # No DWM (e.g. very old Windows); keep the default
                 pass
         return False
 

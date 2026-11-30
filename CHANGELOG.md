@@ -6,6 +6,11 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.15.1] - 2026-11-30
+
+### Fixed
+- **"Unhandled error ... OverflowError: int too long to convert" from `theme.py` on some PCs.** The dark title bar code passed a window's handle to `DwmSetWindowAttribute` as a bare Python int, which ctypes sends as a 32-bit C int. Windows handles are 32-bit values sign-extended to 64 bits, so when Windows hands out one with the top bit set, Qt's `winId()` is `0xFFFFFFFF8xxxxxxx` and the conversion fails. It's now passed as a pointer-sized `c_void_p`, and a `ctypes.ArgumentError` there now just keeps the default title bar (`theme.style_title_bar`).
+
 ## [2.15.0] - 2026-11-30
 
 ### Added

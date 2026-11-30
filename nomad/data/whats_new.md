@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.15.1] - 2026-11-30
+
+- **Fixed:** on some PCs, opening a window or dialog logged an "Unhandled error" ("int too long to convert") and that window kept the light title bar.
+
 ## [2.15.0] - 2026-11-30
 
 - **New:** turn an Ansible inventory into saved sessions with **File** > **Import Sessions from Ansible...**. Each host gets a session in its groups' folders, and you pick the protocol and credential. Import it again later to bring the sessions up to date.
