@@ -6,6 +6,12 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+### Added
+- **Make and Model overlay on the Network Map.** Overlay > **Make and Model** colors each device by its maker and puts the make and model on its box in place of the usual second line, for example "Cisco C9300-48P x2 + C9300-24T" for a stack. The bar over the map lists each maker with how many devices and models it has. The maker comes from the device's hardware list (ENTITY-MIB), then its SNMP object ID, then what its platform or description names, then its MAC address's vendor. The model comes from the hardware list, or from the platform CDP or LLDP gave when that is a model and not a software description (`overlays.make_and_model`). Hover over a device for both.
+
+### Changed
+- **Color By lists every value in its key, using patterns as well as colors.** Past nine models (or versions, sites and so on), the rest were all gray and the key said only "N others". Every value now has a look of its own and its own entry in the key. The first ten values use the ten colors as before. The next ten reuse those colors with diagonal stripes, then cross-hatching, dots, horizontal lines, vertical lines and checks, so 70 values each look different. Past that, new colors are added. The pattern is drawn in the colored strip on the left of each device's box, with the kind tag kept readable on top (`overlays.value_styles`, `netmap_view.draw_pattern`). A key with patterns gets its own row under the bar's text, and it wraps a whole entry at a time so a square never ends up apart from its name (`ui/overlay_key.py`). Make and Model works the same way for makers.
+
 ## [2.14.2] - 2026-11-30
 
 ### Changed

@@ -1,11 +1,12 @@
 """Overlays on the network map's physical view, beside Highlight VLAN: what one failure would cut off (and the
 single points of failure), links whose two ends are set up differently, a VRF, a subnet, coloring devices by what
 they run or where they are, whether they run their model's software target (the Assets page's), and the wireless
-controllers with their access points.
+controllers with their access points, and each device's make and model.
 
 Each is an Overlay worked out from the map alone: marks for devices (by key) and links (by id(Link), as the view
 draws the map's own Link objects), the rest fading when it fades, and a legend.
 """
+import colorsys
 import ipaddress
 import re
 from dataclasses import dataclass, field
@@ -21,6 +22,7 @@ SPEED, STP, UTIL = "speed", "stp", "util"  # From what's read over SNMP: ports' 
 VPNS = "vpns"  # The tunnels between the map's routers: the crawl's, and the VPNs page's
 SOFTWARE = "software"  # Each device against its model's software target (ipam.targets)
 WIRELESS = "wireless"  # Wireless controllers, their access points (up or down) and the line from each AP to its own
+MAKE = "make"  # Each device colored by who makes it, with its make and model on its box
 # How a link's drawn
 SOLID, DASH, DOT = "solid", "dash", "dot"
 # Color By: what devices can be colored by, and what each is called
@@ -28,7 +30,7 @@ COLOR_BY = [("kind", "Kind"), ("platform", "Model"), ("version", "Software Versi
              ("vtp_domain", "VTP Domain"), ("vtp_mode", "VTP Mode"), ("stp_mode", "Spanning Tree"),
              ("ap_group", "AP Group"), ("source", "How It Was Found")]
 COLOR_NAMES = dict(COLOR_BY)
-# Distinct colors for Color By's values, most devices first; the rest share OTHER
+# Distinct colors for Color By's values, most devices first; past these, value_styles adds patterns
 PALETTE = ["#58a6ff", "#35f28b", "#f0b429", "#c792ea", "#ff6b6b", "#4ecdc4", "#ff9f43", "#f78fb3", "#a3e635",
            "#e6edf3"]
 OTHER = "muted"
@@ -55,6 +57,8 @@ class Mark:
     note: str = ""
     style: str = SOLID
     width: float = 0  # A link's line width (0: as usual for an overlay)
+    label: str = ""  # A device's: what its box says under its address while the overlay shows ("": as usual)
+    pattern: str = ""  # A device's: what its colored strip is drawn with over its color (PATTERNS; "": plain)
 
 
 @dataclass
@@ -455,6 +459,36 @@ def subnet(network_map, text):
 
 # ----------------------------------------------------------------- Color By
 
+# Patterns drawn over a color, so a key can tell apart more values than there are colors: the first PALETTE's values
+# plain, the next as many striped, and so on (the map's view draws them)
+PLAIN, STRIPES, CROSS, DOTS, LINES, BARS, CHECKS = "", "stripes", "cross", "dots", "lines", "bars", "checks"
+PATTERNS = [PLAIN, STRIPES, CROSS, DOTS, LINES, BARS, CHECKS]
+GOLDEN_ANGLE = 0.381966  # Of a turn: each new hue lands in the widest gap left between the hues before it
+
+
+def value_styles(values):
+    """{value: (color, pattern)}, a look of its own for each value (in order): PALETTE's colors plain, then the same
+    colors with each pattern in turn (PATTERNS), then, past those, hues spread round the wheel with the patterns."""
+    styles = {}
+    for position, value in enumerate(values):
+        tier, place = divmod(position, len(PALETTE))
+        if tier < len(PATTERNS):
+            styles[value] = (PALETTE[place], PATTERNS[tier])
+            continue
+        extra = position - len(PALETTE) * len(PATTERNS)
+        hue = (0.07 + extra * GOLDEN_ANGLE) % 1
+        red, green, blue = colorsys.hls_to_rgb(hue, (0.62, 0.74, 0.52)[extra % 3], 0.75)
+        styles[value] = ("#" + "".join(f"{round(part * 255):02x}" for part in (red, green, blue)),
+                         PATTERNS[extra % len(PATTERNS)])
+    return styles
+
+
+def legend_entry(style, text):
+    """A key's entry for a value's (color, pattern): (color, text), or (color, text, pattern) when it has one."""
+    color, pattern = style
+    return (color, text, pattern) if pattern else (color, text)
+
+
 def software_version(device):
     """The software version a device runs: as its crawl read it, else the one in its description (sysDescr), or
     ""."""
@@ -500,14 +534,11 @@ def color_by(network_map, attribute):
         if value:
             counts[value] = counts.get(value, 0) + 1
     ordered = sorted(counts, key=lambda value: (-counts[value], value.lower()))
-    colors = {value: PALETTE[position] for position, value in enumerate(ordered[:len(PALETTE) - 1])}
-    others = ordered[len(PALETTE) - 1:]
+    styles = value_styles(ordered)
     for key, value in values.items():
-        color = colors.get(value, OTHER)
-        overlay.devices[key] = Mark(color, f"{name}: {value or NONE_TEXT}")
-    overlay.legend = [(colors[value], f"{value} ({counts[value]})") for value in colors]
-    if others:
-        overlay.legend.append((OTHER, f"{count_text(len(others), 'other')} ({sum(counts[v] for v in others)})"))
+        color, pattern = styles.get(value, (OTHER, PLAIN))
+        overlay.devices[key] = Mark(color, f"{name}: {value or NONE_TEXT}", pattern=pattern)
+    overlay.legend = [legend_entry(styles[value], f"{value} ({counts[value]})") for value in ordered]
     unknown = sum(1 for value in values.values() if not value)
     if unknown:
         overlay.legend.append((OTHER, f"{NONE_TEXT} ({unknown})"))
@@ -876,6 +907,144 @@ def wireless(network_map):
     return overlay
 
 
+# ----------------------------------------------------------------- Make and model
+
+# Who makes a device, by its sysObjectID's enterprise number (1.3.6.1.4.1.<number>); "" for one any maker's box uses
+ENTERPRISE_MAKERS = {"9": "Cisco", "29671": "Cisco Meraki", "25461": "Palo Alto", "14823": "Aruba", "47196": "Aruba",
+                     "12356": "Fortinet", "2636": "Juniper", "3224": "Juniper", "30065": "Arista", "11": "HPE",
+                     "25506": "HPE", "14988": "MikroTik", "41112": "Ubiquiti", "674": "Dell", "6027": "Dell",
+                     "1916": "Extreme", "5624": "Extreme", "4526": "Netgear", "11863": "TP-Link", "6876": "VMware",
+                     "311": "Microsoft", "2011": "Huawei", "8691": "Moxa", "6486": "Alcatel-Lucent", "3375": "F5",
+                     "2620": "Check Point", "8741": "SonicWall", "1588": "Brocade", "171": "D-Link", "890": "Zyxel",
+                     "6889": "Avaya", "7779": "Infoblox", "2604": "Sophos",
+                     "8072": "", "2021": "", "12325": ""}  # Net-SNMP, UCD, bsnmpd: any Linux or BSD box (pfSense)
+# Who makes a device, by a word in its maker's name, platform, description or MAC vendor (the first found wins)
+MAKER_WORDS = [("meraki", "Cisco Meraki"), ("cisco", "Cisco"), ("palo alto", "Palo Alto"), ("pan-os", "Palo Alto"),
+               ("aruba", "Aruba"), ("fortinet", "Fortinet"), ("fortigate", "Fortinet"), ("fortios", "Fortinet"),
+               ("juniper", "Juniper"), ("junos", "Juniper"), ("arista", "Arista"), ("hewlett", "HPE"),
+               ("procurve", "HPE"), (" hpe ", "HPE"), ("mikrotik", "MikroTik"), ("routeros", "MikroTik"),
+               ("ubiquiti", "Ubiquiti"), ("unifi", "Ubiquiti"), ("edgeos", "Ubiquiti"), ("pfsense", "pfSense"),
+               ("netgate", "Netgate"), (" dell ", "Dell"), ("extreme networks", "Extreme"), ("netgear", "Netgear"),
+               ("tp-link", "TP-Link"), ("vmware", "VMware"), ("huawei", "Huawei"), ("sonicwall", "SonicWall"),
+               ("check point", "Check Point"), ("brocade", "Brocade"), ("polycom", "Poly"),
+               ("yealink", "Yealink"), ("axis comm", "Axis"), ("hikvision", "Hikvision"),
+               ("microsoft", "Microsoft"), ("windows", "Microsoft"), (" apple ", "Apple"), ("lenovo", "Lenovo"),
+               ("supermicro", "Supermicro"), ("xerox", "Xerox"), ("ricoh", "Ricoh"), ("lexmark", "Lexmark")]
+# What a maker's registered name ends with that the map needn't say
+MAKER_SUFFIXES = re.compile(r"[,.\s]+(inc|incorporated|corp|corporation|co|company|ltd|limited|llc|gmbh|ag|sa|bv|"
+                            r"plc|systems|networks|technologies|technology|communications)\.?$", re.IGNORECASE)
+# A platform that describes the software, not the model ("Cisco IOS Software, C2960 Software ..., Version ...")
+NOT_A_MODEL = re.compile(r"\b(software|version|release|kernel|linux|copyright)\b|,", re.IGNORECASE)
+
+
+def known_maker(text):
+    """The maker a word in text names (MAKER_WORDS), or ""."""
+    words = " " + re.sub(r"[^\w\-]+", " ", (text or "").lower()) + " "
+    return next((maker for word, maker in MAKER_WORDS if word in words), "")
+
+
+def short_maker(name):
+    """A registered maker's name as the map says it: "Cisco Systems, Inc" -> "Cisco", "Acme Widgets Ltd." -> "Acme
+    Widgets"."""
+    name = (name or "").strip()
+    found = known_maker(name)
+    if found:
+        return found
+    while True:
+        shorter = MAKER_SUFFIXES.sub("", name).strip(" ,.")
+        if shorter == name or not shorter:
+            return name
+        name = shorter
+
+
+def enterprise_maker(object_id):
+    """The maker of a sysObjectID's enterprise number ("" for a box any maker uses), or None when it's one the map
+    doesn't know."""
+    prefix = "1.3.6.1.4.1."
+    if not (object_id or "").startswith(prefix):
+        return None
+    return ENTERPRISE_MAKERS.get(object_id[len(prefix):].split(".")[0])
+
+
+def device_maker(device):
+    """Who makes a device: what its chassis says (ENTITY-MIB), its sysObjectID, a maker its platform or description
+    names, or its MAC address's vendor ("" when none of them says)."""
+    from ..oui import RANDOMIZED_VENDOR, vendor
+    from .hardware import chassis
+    for part in chassis(device.parts):
+        if part.get("maker"):
+            return short_maker(part["maker"])
+    found = enterprise_maker(device.sys_object_id) or known_maker(device.platform) or known_maker(device.sys_descr)
+    if found:
+        return found
+    registered = vendor(device.mac) if device.mac else ""
+    return short_maker(registered) if registered and registered != RANDOMIZED_VENDOR else ""
+
+
+def model_text(model, maker=""):
+    """A model as the map says it, without its maker's name in front ("cisco WS-C2960" -> "WS-C2960")."""
+    model = (model or "").strip()
+    for name in {maker, maker.split()[0] if maker else "", known_maker(model)} - {""}:
+        if model.lower().startswith(name.lower() + " "):
+            model = model[len(name):].strip()
+    return model
+
+
+def model_counts(device, maker=""):
+    """{model: how many} a device is: its chassis' (a stack's members'), else its platform when that's a model and
+    not a description of its software ({} when not known)."""
+    from .hardware import chassis
+    counts = {}
+    for part in chassis(device.parts):
+        if part.get("model"):
+            model = model_text(part["model"], maker)
+            counts[model] = counts.get(model, 0) + 1
+    if counts:
+        return counts
+    platform = model_text(device.platform, maker)
+    return {} if not platform or NOT_A_MODEL.search(platform) or len(platform) > 40 else {platform: 1}
+
+
+def model_label(counts):
+    """A device's models as its box says them: "C9300-48P x2 + C9300-24T" for a stack."""
+    return " + ".join(model if count == 1 else f"{model} x{count}" for model, count in counts.items())
+
+
+def make_and_model(network_map):
+    """Each device colored by who makes it (a color per maker, the most common first) with its make and model on its
+    box, and how many devices and models each maker has."""
+    overlay = Overlay(MAKE, "Make and model", fade=False)
+    makers, kinds, models = {}, {}, {}
+    for key, device in network_map.devices.items():
+        makers[key] = device_maker(device)
+        kinds[key] = model_counts(device, makers[key])
+        models[key] = model_label(kinds[key])
+    counts = {}
+    for maker in makers.values():
+        if maker:
+            counts[maker] = counts.get(maker, 0) + 1
+    ordered = sorted(counts, key=lambda maker: (-counts[maker], maker.lower()))
+    styles = value_styles(ordered)
+    for key, maker in makers.items():
+        model = models[key]
+        note = f"Make: {maker or NONE_TEXT}\nModel: {model or NONE_TEXT}"
+        color, pattern = styles.get(maker, (OTHER, PLAIN))
+        overlay.devices[key] = Mark(color, note, pattern=pattern,
+                                    label=" ".join(part for part in (maker, model) if part) or NONE_TEXT)
+    for maker in ordered:
+        made = {model for key, value in makers.items() if value == maker for model in kinds[key]}
+        overlay.legend.append(legend_entry(styles[maker], f"{maker} ({counts[maker]}"
+                                           + (f", {count_text(len(made), 'model')})" if made else ")")))
+    unknown = sum(1 for maker in makers.values() if not maker)
+    if unknown:
+        overlay.legend.append((OTHER, f"{NONE_TEXT} ({unknown})"))
+    distinct = {model for found in kinds.values() for model in found}
+    overlay.summary = ([count_text(len(counts), "maker"), count_text(len(distinct), "model"),
+                        f"across {count_text(len(makers), 'device')}"] if counts or distinct
+                       else ["not known for any device (read over SNMP)"])
+    return overlay
+
+
 # ----------------------------------------------------------------- What a menu offers
 
 def build(network_map, kind, argument=None, rates=None, monitoring=False):
@@ -893,6 +1062,8 @@ def build(network_map, kind, argument=None, rates=None, monitoring=False):
             return software_targets(network_map, argument or [])
         if kind == WIRELESS:
             return wireless(network_map)
+        if kind == MAKE:
+            return make_and_model(network_map)
         if kind == STP:
             vlan, views, unread = argument
             return spanning_tree(network_map, vlan, views, unread)

@@ -12,7 +12,7 @@ from PyQt5.QtWidgets import QApplication, QGraphicsItem, QGraphicsLineItem, QGra
     QStyleOptionGraphicsItem
 
 from ..netmap.l3 import HOP, STAR, SUBNET
-from ..netmap.overlays import DASH, DOT, TUNNEL_COLORS, Mark
+from ..netmap.overlays import CHECKS, CROSS, DASH, DOT, DOTS, BARS, LINES, STRIPES, TUNNEL_COLORS, Mark
 from ..netmap.layout import GROUP_PAD, GROUP_TITLE, NODE_HEIGHT, NODE_WIDTH
 from ..netmap import checks
 from ..netmap.monitor import DOWN, UNKNOWN, UP
@@ -75,6 +75,81 @@ DrawingState = namedtuple("DrawingState", "expanded devices groups ports", defau
 def mark_color(name):
     """An overlay mark's color: a theme color's name ("error") or "#rrggbb"."""
     return QColor(COLORS.get(name, name))
+
+
+def draw_pattern(painter, rect, pattern, color, scale=1.0):
+    """An overlay's pattern (netmap.overlays.PATTERNS) in a color over a rectangle: what tells two values of the same
+    color apart. scale: how big its lines and gaps are drawn (2 for a key's swatch drawn at twice its size)."""
+    if not pattern:
+        return
+    painter.save()
+    painter.setClipRect(rect, Qt.IntersectClip)
+    painter.setRenderHint(QPainter.Antialiasing)
+    left, top, width, height = rect.left(), rect.top(), rect.width(), rect.height()
+    if pattern in (STRIPES, CROSS):
+        gap = (7 if pattern == STRIPES else 8) * scale
+        painter.setPen(QPen(color, (2.6 if pattern == STRIPES else 1.6) * scale))
+        offset = -height
+        while offset < width + height:
+            painter.drawLine(QLineF(left + offset, top + height, left + offset + height, top))
+            if pattern == CROSS:
+                painter.drawLine(QLineF(left + offset, top, left + offset + height, top + height))
+            offset += gap
+    elif pattern in (LINES, BARS):
+        gap = 6 * scale
+        painter.setPen(QPen(color, 2.2 * scale))
+        position = gap / 2
+        while position < (height if pattern == LINES else width):
+            if pattern == LINES:
+                painter.drawLine(QLineF(left, top + position, left + width, top + position))
+            else:
+                painter.drawLine(QLineF(left + position, top, left + position, top + height))
+            position += gap
+    elif pattern == DOTS:
+        gap = 6 * scale
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(color)
+        for row in range(int(height / gap) + 1):
+            for column in range(int(width / gap) + 1):
+                shift = gap / 2 if row % 2 else 0
+                painter.drawEllipse(QPointF(left + gap / 2 + column * gap + shift, top + gap / 2 + row * gap),
+                                    1.9 * scale, 1.9 * scale)
+    elif pattern == CHECKS:
+        size = 5 * scale
+        painter.setPen(Qt.NoPen)
+        for row in range(int(height / size) + 1):
+            for column in range(row % 2, int(width / size) + 1, 2):
+                painter.fillRect(QRectF(left + column * size, top + row * size, size, size), color)
+    painter.restore()
+
+
+SWATCH_SIZE = 12  # A key's square, drawn at twice this so it stays sharp on a high-DPI screen
+SWATCHES = {}  # (color, pattern) -> its square's QImage
+
+
+def swatch_image(color, pattern):
+    """A key's square for an overlay's (color, pattern): the color plain, or its pattern over a fainter fill."""
+    image = SWATCHES.get((color, pattern))
+    if image is None:
+        size = SWATCH_SIZE * 2
+        image = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
+        image.fill(Qt.transparent)
+        painter = QPainter(image)
+        shade = mark_color(color)
+        if pattern:
+            faded = QColor(shade)
+            faded.setAlpha(80)
+            painter.fillRect(QRectF(0, 0, size, size), QColor(COLORS["panel"]))
+            painter.fillRect(QRectF(0, 0, size, size), faded)
+            draw_pattern(painter, QRectF(0, 0, size, size), pattern, shade, scale=1.3)
+            painter.setPen(QPen(shade, 2))
+            painter.drawRect(QRectF(1, 1, size - 2, size - 2))
+        else:
+            painter.fillRect(QRectF(2, 2, size - 4, size - 4), shade)
+        painter.end()
+        image.setDevicePixelRatio(2)
+        SWATCHES[(color, pattern)] = image
+    return image
 
 
 def small_font(scale=0.85, bold=False):
@@ -411,13 +486,16 @@ class DeviceItem(NodeItem):
     def detail_lines(self):
         """The two lines under its name, each (text, color): its address (and time to answer while it's up), then
         while monitored how long it's been down or up with its uptime over 24 hours (or why it can't be checked, or
-        the router checking it), else how the crawl found it, or its platform."""
+        the router checking it), else how the crawl found it, or its platform. An overlay that labels its devices
+        (Make and Model) says that instead."""
         device, state = self.device, self.monitor_state
         address = device.mgmt_ip if device.mgmt_ip != device.label else ""
         if state is not None and state.status == UP and state.rtt is not None and not state.stale_at:
             address = f"{address} · {'<1' if state.rtt < 1 else state.rtt} ms".strip(" ·")
         lines = [(address, COLORS["muted"])]
-        if state is not None and state.stale_at:  # The Map Watcher stopped: grayed, as it was then
+        if self.mark is not None and self.mark.label:  # The overlay showing's (Make and Model); the dot says up/down
+            lines.append((self.mark.label, COLORS.get(self.mark.color, self.mark.color)))
+        elif state is not None and state.stale_at:  # The Map Watcher stopped: grayed, as it was then
             lines.append((not_checked_text(state), COLORS["muted"]))
         elif state is not None and state.status == DOWN:
             lines.append((self.lasted_text("Down"), COLORS["error"]))
@@ -468,16 +546,26 @@ class DeviceItem(NodeItem):
         painter.save()
         painter.setClipRect(QRectF(self.rect.left(), self.rect.top(), STRIP_WIDTH, self.rect.height()))
         faded = QColor(outline)
-        faded.setAlpha(60 if state is None and not marked else 140)
+        pattern = self.mark.pattern if marked else ""
+        faded.setAlpha(70 if pattern else 60 if state is None and not marked else 140)
         painter.fillPath(strip, faded)
+        if pattern:  # In the overlay's color over a fainter fill, telling it from a value of the same color
+            draw_pattern(painter, QRectF(self.rect.left(), self.rect.top(), STRIP_WIDTH, self.rect.height()),
+                         pattern, outline)
         painter.restore()
         painter.setPen(pen)
         painter.drawPath(path)
         self.draw_selection(painter, path, self.rect, 7)
 
         tag_color = QColor(outline if state is None and not marked else COLORS["text"])
-        painter.setPen(tag_color)
         painter.setFont(small_font(0.75, bold=True))
+        if pattern:  # A backing, so the tag reads over the pattern
+            tag_width = painter.fontMetrics().horizontalAdvance(KIND_TAGS.get(device.kind, "?")) + 6
+            backing = QPainterPath()
+            backing.addRoundedRect(QRectF(self.rect.left() + (STRIP_WIDTH - tag_width) / 2, self.rect.center().y() - 8,
+                                          tag_width, 16), 3, 3)
+            painter.fillPath(backing, QColor(COLORS["panel"]))
+        painter.setPen(tag_color)
         painter.drawText(QRectF(self.rect.left(), self.rect.top(), STRIP_WIDTH, self.rect.height()), Qt.AlignCenter,
                          KIND_TAGS.get(device.kind, "?"))
         if self.padlock_shown:  # Under the tag, in its color: nothing else on the box changes

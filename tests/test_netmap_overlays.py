@@ -8,6 +8,7 @@ import pytest  # noqa: E402
 from netmap_fakes import CISCO_SWITCH, FakeNetwork  # noqa: E402
 from netmap_fakes import Device as FakeDevice  # noqa: E402
 from PyQt5.QtCore import Qt  # noqa: E402
+from PyQt5.QtGui import QImage, QPainter  # noqa: E402
 from PyQt5.QtTest import QTest  # noqa: E402
 from PyQt5.QtWidgets import QApplication, QMenu  # noqa: E402
 from test_netmap_tab import Window  # noqa: E402
@@ -18,7 +19,7 @@ from nomad.netmap.crawl import CrawlSettings, apply_vlans, read_vlans_of  # noqa
 from nomad.netmap.model import AP, ROUTER, SWITCH, Device, Host, Link, NetworkMap  # noqa: E402
 from nomad.netmap.vlan_path import StpView  # noqa: E402
 from nomad.snmp import COUNTER64, GAUGE32, INTEGER, Value  # noqa: E402
-from nomad.ui import netmap_tab  # noqa: E402
+from nomad.ui import netmap_tab, netmap_view  # noqa: E402
 from nomad.ui.navigation import Navigator  # noqa: E402
 from nomad.ui.netmap_view import FADED, DeviceItem, LinkItem  # noqa: E402
 
@@ -156,6 +157,109 @@ def test_color_by_model_and_software_version():
     assert overlay.devices["core"].color == overlays.OTHER and overlay.legend[-1][1] == "(not known) (2)"
     assert overlays.software_version(network_map.devices["core"]) == "17.3.4a"
     assert overlays.color_by(network_map, "version").devices["core"].note == "Software Version: 17.3.4a"
+
+
+def chassis_part(model, maker=""):
+    return {"index": 1, "class": "chassis", "name": "", "descr": "", "model": model, "serial": "", "hardware": "",
+            "firmware": "", "software": "", "maker": maker, "position": 0, "chassis": 0}
+
+
+def test_make_and_model_from_hardware_object_id_platform_and_mac():
+    network_map = campus()
+    devices = network_map.devices
+    devices["core"].parts = [chassis_part("ISR4331/K9", "Cisco Systems, Inc.")]
+    devices["dist1"].parts = [chassis_part("C9300-48P"), chassis_part("C9300-48P"), chassis_part("C9300-24T")]
+    devices["dist1"].sys_object_id = "1.3.6.1.4.1.9.1.2494"
+    devices["dist2"].platform = "cisco WS-C2960X-48FPD-L"  # From CDP
+    devices["acc1"].sys_object_id = "1.3.6.1.4.1.25461.2.3.38"
+    devices["acc1"].platform = "Palo Alto Networks PA-220 firewall, PAN-OS 10.1"  # A description, not a model
+    devices["acc2"].sys_object_id = "1.3.6.1.4.1.8072.3.2.10"  # Net-SNMP: no maker
+    devices["acc2"].mac = "00:00:0C:12:34:56"  # Cisco's OUI
+    overlay = overlays.build(network_map, overlays.MAKE)
+    assert not overlay.fade and overlay.kind == overlays.MAKE
+    marks = overlay.devices
+    assert marks["core"].label == "Cisco ISR4331/K9"
+    assert marks["dist1"].label == "Cisco C9300-48P x2 + C9300-24T"
+    assert marks["dist2"].label == "Cisco WS-C2960X-48FPD-L"
+    assert marks["acc1"].label == "Palo Alto" and marks["acc1"].note == "Make: Palo Alto\nModel: (not known)"
+    assert marks["acc2"].label == "Cisco"
+    assert marks["ap1"].label == "(not known)" and marks["ap1"].color == overlays.OTHER
+    assert marks["core"].color == overlays.PALETTE[0] and marks["acc1"].color == overlays.PALETTE[1]
+    assert overlay.legend[0] == (overlays.PALETTE[0], "Cisco (4, 4 models)")
+    assert overlay.legend[-1] == (overlays.OTHER, "(not known) (1)")
+    assert overlay.summary == ["2 makers", "4 models", "across 6 devices"]
+
+
+def test_make_and_model_not_known():
+    overlay = overlays.make_and_model(campus())
+    assert overlay.summary == ["not known for any device (read over SNMP)"]
+
+
+def test_make_and_model_on_the_device_box(tab):
+    network_map = campus()
+    network_map.devices["core"].parts = [chassis_part("ISR4331/K9", "Cisco Systems, Inc.")]
+    tab.show_map(network_map)
+    assert items(tab)[0]["core"].detail_lines()[1][0] != "Cisco ISR4331/K9"
+    tab.show_overlay(overlays.MAKE)
+    item = items(tab)[0]["core"]
+    assert item.detail_lines()[1][0] == "Cisco ISR4331/K9"
+    assert "Model: ISR4331/K9" in item.toolTip()
+    tab.on_escape()
+    assert items(tab)[0]["core"].detail_lines()[1][0] != "Cisco ISR4331/K9"
+
+
+def test_color_by_gives_every_value_its_own_color_and_pattern_in_the_key():
+    network_map = NetworkMap(root="d0")
+    for number in range(25):
+        network_map.devices[f"d{number}"] = Device(f"d{number}", name=f"d{number}", kind=SWITCH,
+                                                   platform=f"MODEL-{number:02}")
+    overlay = overlays.color_by(network_map, "platform")
+    looks = {(mark.color, mark.pattern) for mark in overlay.devices.values()}
+    assert len(looks) == 25 and all(color != overlays.OTHER for color, _ in looks)
+    assert overlay.devices["d0"].pattern == overlays.PLAIN and overlay.devices["d10"].pattern == overlays.STRIPES
+    assert overlay.devices["d10"].color == overlay.devices["d0"].color == overlays.PALETTE[0]  # Told apart by pattern
+    assert overlay.devices["d20"].pattern == overlays.CROSS
+    assert len(overlay.legend) == 25 and overlay.legend[0] == (overlays.PALETTE[0], "MODEL-00 (1)")
+    assert overlay.legend[24] == (overlays.PALETTE[4], "MODEL-24 (1)", overlays.CROSS)
+
+
+def test_value_styles_past_every_pattern():
+    styles = overlays.value_styles(range(100))
+    assert len(set(styles.values())) == 100
+    assert styles[0] == (overlays.PALETTE[0], overlays.PLAIN) and styles[69][1] == overlays.CHECKS
+    assert styles[70][0] not in overlays.PALETTE  # Then new hues
+
+
+def test_patterns_on_the_box_and_in_the_key(tab):
+    network_map = campus()
+    for number, key in enumerate(("core", "dist1", "dist2", "acc1", "acc2", "ap1")):
+        network_map.devices[key].platform = f"MODEL-{number:02}"
+    for number in range(6, 12):
+        network_map.devices[f"x{number}"] = Device(f"x{number}", name=f"x{number}", kind=SWITCH,
+                                                   platform=f"MODEL-{number:02}")
+    tab.show_map(network_map)
+    tab.show_overlay(overlays.COLOR, "platform")
+    assert "MODEL-11" not in tab.vlan_label.text() and "12 values" in tab.vlan_label.text()
+    assert tab.overlay_key.isVisibleTo(tab) and len(tab.overlay_key.texts()) == 12
+    assert tab.overlay_key.texts()[11] == "MODEL-11 (1)"
+    assert not tab.overlay_key.entries[11].square.pixmap().isNull()
+    tab.overlay_key.place(300)  # Entries wrap whole, each line no wider than the key
+    lines = {}
+    for label in tab.overlay_key.entries:
+        lines.setdefault(label.y(), []).append(label)
+    assert len(lines) > 1 and all(row[-1].geometry().right() <= 300 for row in lines.values() if len(row) > 1)
+    assert tab.overlay_key.heightForWidth(300) > tab.overlay_key.heightForWidth(2000)
+    item = items(tab)[0]["x11"]
+    assert item.mark.pattern == overlays.STRIPES
+    image = QImage(200, 120, QImage.Format_ARGB32)  # Draws with its pattern without trouble
+    painter = QPainter(image)
+    painter.translate(100, 60)
+    item.paint(painter, None)
+    painter.end()
+    for pattern in overlays.PATTERNS:
+        assert not netmap_view.swatch_image("#58a6ff", pattern).isNull()
+    tab.show_overlay(overlays.COLOR, "kind")  # Few values: back to the key in the label
+    assert not tab.overlay_key.isVisibleTo(tab) and "Switch (" in tab.vlan_label.text()
 
 
 def test_color_by_site():

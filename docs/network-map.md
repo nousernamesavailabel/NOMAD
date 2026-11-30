@@ -300,7 +300,8 @@ On a tribe map, locks are shared with everyone, which needs the tribe server upd
 | **Software Targets** | Each device on, behind or ahead of its model's software target (set on [Assets](vlans-subnets-assets.md#software-targets)) |
 | **VPN Tunnels** | Tunnels between routers: green up, amber partly up, red down |
 | **Wireless** | Controllers and APs: green up, red down, a dashed line from each AP to its controller |
-| **Color By** | Kind, model, software version, site, VTP domain or mode, spanning tree mode, or AP group |
+| **Make and Model** | Each device colored by its maker, with the make and model on its box. A stack shows each member's model. |
+| **Color By** | Kind, model, software version, site, VTP domain or mode, spanning tree mode, or AP group. Every value gets its own entry in the key. After ten values, the colors repeat with a pattern (stripes, cross-hatching, dots and so on) in the colored strip on each device's box. |
 
 ## Monitor devices
 

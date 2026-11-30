@@ -58,6 +58,7 @@ from .netmap_dialogs import CommunitiesDialog, CompareDialog, DeletedDevicesDial
     HostDialog, LinkDialog, MapChoiceDialog, ScopeDialog
 from .netmap_tribe import TribeSync
 from .netmap_view import GROUP_BOX, DrawingState, MapView
+from .overlay_key import OverlayKey, patterned
 from .netmap_vlans import VlanPanel, domain_text
 from .vlan_path_dialog import VlanPathDialog
 from .netmap_watch import MapWatcher
@@ -487,9 +488,16 @@ class NetworkMapTab(QWidget):
         vlan_row.setContentsMargins(0, 0, 0, 0)
         self.vlan_label = QLabel()
         self.vlan_label.setWordWrap(True)
+        self.overlay_key = OverlayKey()  # A key with patterns, under the label (which then leaves it out)
+        self.overlay_key.hide()
         self.vlan_clear_button = QPushButton("Show All")
         self.vlan_clear_button.setToolTip("Stop highlighting the VLAN, or showing the overlay (Esc).")
-        vlan_row.addWidget(self.vlan_label, 1)
+        vlan_text = QVBoxLayout()
+        vlan_text.setContentsMargins(0, 0, 0, 0)
+        vlan_text.setSpacing(3)
+        vlan_text.addWidget(self.vlan_label)
+        vlan_text.addWidget(self.overlay_key)
+        vlan_row.addLayout(vlan_text, 1)
         vlan_row.addWidget(self.vlan_clear_button)
         self.vlan_bar.hide()
         layout.addWidget(self.vlan_bar)
@@ -1816,6 +1824,9 @@ class NetworkMapTab(QWidget):
             self.view.set_vlan_focus(None)
             self.view.set_overlay(overlay)
             self.vlan_label.setText(overlay_text(overlay))
+            self.overlay_key.setVisible(patterned(overlay.legend))
+            if patterned(overlay.legend):
+                self.overlay_key.set_legend(overlay.legend)
             self.vlan_bar.show()
             return
         self.view.set_overlay(None)
@@ -1838,6 +1849,7 @@ class NetworkMapTab(QWidget):
                          "allowed at one end only (dashed orange)</span>")
         parts.append("· blue: tagged on trunks (dashed: native), green: between access ports")
         self.vlan_label.setText(" ".join(parts))
+        self.overlay_key.hide()
         self.vlan_bar.show()
 
     def read_vlans_again(self, routes=False):
@@ -2084,6 +2096,12 @@ class NetworkMapTab(QWidget):
                           "it up, red when it's down, with a dashed line to its controller.")
         action.setCheckable(True)
         action.setChecked(shown is not None and shown[0] == overlays.WIRELESS)
+        action.setEnabled(usable)
+        action = menu.addAction("Make and Model", lambda: self.show_overlay(overlays.MAKE))
+        action.setToolTip("Each device colored by who makes it, with its make and model on its box: from its "
+                          "hardware list, its SNMP object ID, what its neighbors say of it, or its MAC address.")
+        action.setCheckable(True)
+        action.setChecked(shown is not None and shown[0] == overlays.MAKE)
         action.setEnabled(usable)
         menu.addMenu(stp_menu)
         if usable:
@@ -4907,7 +4925,7 @@ def overlay_text(overlay):
     if overlay.tone:
         title = f"<span style='color:{COLORS[overlay.tone]}'>{title}</span>"
     parts = [f"<b>{title}</b>: " + escape(" · ".join(overlay.summary))]
-    if overlay.legend:
+    if overlay.legend and not patterned(overlay.legend):  # One with patterns has its own row (OverlayKey)
         parts.append(" ".join(f"<span style='color:{COLORS.get(color, color)}'>&#9632;</span>&nbsp;{escape(text)}"
                               for color, text in overlay.legend))
     return " &nbsp;·&nbsp; ".join(parts)
