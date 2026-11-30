@@ -25,9 +25,14 @@ MAX_SENDERS = 2000  # Addresses counted in status(); past this the one heard fro
 PORT_IN_USE = 10048  # WSAEADDRINUSE
 
 
+def port_in_use(error):
+    """The OSError is another program having the port."""
+    return getattr(error, "winerror", None) == PORT_IN_USE or getattr(error, "errno", None) in (98, 48, 10048)
+
+
 def port_problem(error, port):
     """A sentence for why the port couldn't be listened on."""
-    if getattr(error, "winerror", None) == PORT_IN_USE or getattr(error, "errno", None) in (98, 48, 10048):
+    if port_in_use(error):
         return (f"Port {port} is in use: another program is listening for syslog on it (the NOMAD Syslog Collector "
                 "service, the Map Watcher, NOMAD's Syslog page, or another syslog server).")
     return f"Couldn't listen on port {port}: {getattr(error, 'strerror', None) or error}."

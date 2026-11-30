@@ -19,10 +19,13 @@ from pathlib import Path
 
 from ..syslog import SYSLOG_PORT
 from .api import API_PORT, SyslogApi
-from .collector import SyslogCollector
+from .collector import SyslogCollector, port_in_use, port_problem
 from .store import KEEP_DAYS, MAX_BYTES, SyslogQueries
 
 log = logging.getLogger(__name__)
+
+PORT_WAIT_SECONDS = 120  # How long a starting service waits for the syslog port to be let go
+PORT_RETRY_SECONDS = 2
 
 SERVICE_NAME = "NOMADSyslogCollector"
 DISPLAY_NAME = "NOMAD Syslog Collector"
@@ -78,6 +81,10 @@ class CollectorEngine:
         self.api = None
         self.queries = None
         self.stop_event = threading.Event()
+
+    @property
+    def port(self):
+        return self.collector.port
 
     def start(self):
         self.collector.start()
@@ -158,11 +165,15 @@ def _service_class():
                 self.engine.stop()
             win32event.SetEvent(self.stopped)
 
+        def stop_requested(self, seconds):
+            return win32event.WaitForSingleObject(self.stopped, int(seconds * 1000)) == win32event.WAIT_OBJECT_0
+
         def SvcDoRun(self):
             log_to_file()
             try:
                 self.engine = CollectorEngine()
-                self.engine.start()
+                if not start_when_port_free(self.engine, self.stop_requested):
+                    return  # Stopped while waiting for the port
             except Exception as error:  # Port in use, unreadable folder...: say why in the log and Event Viewer
                 log.exception("The Syslog Collector couldn't start")
                 servicemanager.LogErrorMsg(f"{DISPLAY_NAME} couldn't start: {error}")
@@ -228,6 +239,39 @@ def running():
         return service.status(spec()) == service.RUNNING
     except Exception:
         return False
+
+
+def installed():
+    """The service is set up on this computer, running or not (False if that can't be told). The syslog port is its
+    then, even while it's stopped or starting: a Map Watcher that took it while the service was down (at Windows'
+    start, or while an update restarts the services) kept it from starting, and only gave it back once it ran."""
+    try:
+        from ..ipam import service
+        return service.status(spec()) != service.NOT_INSTALLED
+    except Exception:
+        return False
+
+
+def start_when_port_free(engine, stop_requested, clock=time.monotonic, wait_seconds=PORT_WAIT_SECONDS):
+    """engine.start(), trying again every couple of seconds while the syslog port is in use (a Map Watcher or NOMAD
+    listening there moves to this service within a minute), for up to wait_seconds. stop_requested(seconds) waits
+    that long and returns True if the service is being stopped. Returns False if it was stopped while waiting; raises
+    the OSError if the port stays in use (or the error isn't the port being in use)."""
+    deadline = clock() + wait_seconds
+    said = False
+    while True:
+        try:
+            engine.start()
+            return True
+        except OSError as error:
+            if not port_in_use(error) or clock() >= deadline:
+                raise
+            if not said:
+                log.warning("%s Waiting up to %s seconds for it to be let go.", port_problem(error, engine.port),
+                            wait_seconds)
+                said = True
+        if stop_requested(PORT_RETRY_SECONDS):
+            return False
 
 
 def run_in_foreground(directory=None):

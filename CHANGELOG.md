@@ -6,6 +6,11 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.15.2] - 2026-11-30
+
+### Fixed
+- **The Syslog Collector service sometimes couldn't start while the Map Watcher was running.** The Map Watcher (the service, and NOMAD watching a map) read syslog from the Collector only while it was *running*, and took UDP 514 itself whenever it wasn't. So if the Collector was down for a moment (at Windows' start, while an update restarted the services, or after it was stopped), the Map Watcher took the port within a minute. The Collector then couldn't open it (it takes the port exclusively) and quit, and the Map Watcher never gave the port back. Now the port is left to the Collector whenever it's *installed*, running or not: the Map Watcher reads from it and waits while it's stopped (`syslogs.service.installed`, `SyslogListener(installed=...)`). The Collector also waits up to two minutes for the port when something else has it, instead of quitting at once, so a Map Watcher from an older NOMAD has time to move over (`syslogs.service.start_when_port_free`).
+
 ## [2.15.1] - 2026-11-30
 
 ### Fixed

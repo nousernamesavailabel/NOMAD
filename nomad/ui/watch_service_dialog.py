@@ -31,7 +31,7 @@ class MapWatcherDialog(QDialog):
                        "(the tribe server may not). It takes over watching from NOMAD left open elsewhere, and adds "
                        "what it finds to the tribe maps, tagged NEW. Switches can send it syslog (UDP 514) and SNMP "
                        "traps (UDP 162) so it reads a switch the moment something's plugged in. When the Syslog "
-                       "Collector service runs on this computer, it reads syslog from that instead.")
+                       "Collector service is installed on this computer, it reads syslog from that instead.")
         intro.setWordWrap(True)
         layout.addWidget(intro)
         form = QFormLayout()

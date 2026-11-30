@@ -280,7 +280,7 @@ def test_listener_moves_between_the_service_and_the_port():
             raise OSError("in use")
         calls.append("listen")
 
-    listener = feed.SyslogListener(print, listen, lambda: calls.append("unlisten"), running=lambda: service[0],
+    listener = feed.SyslogListener(print, listen, lambda: calls.append("unlisten"), installed=lambda: service[0],
                                    feed_factory=FakeFeed)
     assert listener.start() == listener.PORT and calls == ["listen"]
     assert listener.check() == ""
@@ -311,7 +311,7 @@ def test_map_watcher_service_reads_the_syslog_service(monkeypatch):
     service = [True]
     clock = [0.0]
     engine = watch_service.WatchEngine(Maps(), [], "pc-service", clock=lambda: clock[0], listen=True,
-                                       ports=(0, 0), syslog_options={"running": lambda: service[0],
+                                       ports=(0, 0), syslog_options={"installed": lambda: service[0],
                                                                      "feed_factory": FakeFeed})
     monkeypatch.setattr(watch_service.triggers.TrapReceiver, "start", lambda self: None)
     monkeypatch.setattr(watch_service.triggers.TrapReceiver, "stop", lambda self: None)
@@ -473,3 +473,59 @@ def test_a_full_syslog_list_drops_only_the_oldest_rows(app, monkeypatch):
         assert len(page.messages) == 5
     finally:
         page.shutdown()
+
+
+class PortTakenEngine:
+    """Stands in for CollectorEngine: the port is in use for the first `taken` starts."""
+    port = 514
+
+    def __init__(self, taken, error=None):
+        self.taken, self.starts = taken, 0
+        self.error = error
+
+    def start(self):
+        self.starts += 1
+        if self.starts <= self.taken:
+            if self.error is not None:
+                raise self.error
+            error = OSError("in use")
+            error.errno = 10048
+            raise error
+
+
+def test_collector_waits_for_a_map_watcher_to_let_the_port_go():
+    clock = [0.0]
+
+    def stop_requested(seconds):
+        clock[0] += seconds
+        return False
+
+    engine = PortTakenEngine(taken=3)
+    assert syslog_service.start_when_port_free(engine, stop_requested, clock=lambda: clock[0], wait_seconds=60)
+    assert engine.starts == 4
+
+
+def test_collector_gives_up_when_the_port_stays_taken():
+    clock = [0.0]
+
+    def stop_requested(seconds):
+        clock[0] += seconds
+        return False
+
+    engine = PortTakenEngine(taken=1000)
+    with pytest.raises(OSError):
+        syslog_service.start_when_port_free(engine, stop_requested, clock=lambda: clock[0], wait_seconds=10)
+    assert 5 <= engine.starts <= 7
+
+
+def test_collector_stops_waiting_when_the_service_is_stopped():
+    engine = PortTakenEngine(taken=1000)
+    assert not syslog_service.start_when_port_free(engine, lambda seconds: True, clock=lambda: 0.0)
+    assert engine.starts == 1
+
+
+def test_collector_doesnt_wait_on_other_errors():
+    engine = PortTakenEngine(taken=1, error=PermissionError("folder"))
+    with pytest.raises(PermissionError):
+        syslog_service.start_when_port_free(engine, lambda seconds: False, clock=lambda: 0.0)
+    assert engine.starts == 1

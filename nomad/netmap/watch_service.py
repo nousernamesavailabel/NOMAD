@@ -219,7 +219,8 @@ class WatchEngine:
             log.warning("Couldn't listen for SNMP traps on UDP %s: %s", trap_port, error)
 
     def syslog_listener(self, port):
-        """Syslog from the NOMAD Syslog Collector service when it runs here (it has the port), else from the port."""
+        """Syslog from the NOMAD Syslog Collector service when it's installed here (it has the port, even while it's
+        stopped or starting), else from the port."""
         receiver = SyslogReceiver(self.on_syslog, port=port)
         return SyslogListener(self.on_syslog, receiver.start, receiver.stop, **self.syslog_options)
 

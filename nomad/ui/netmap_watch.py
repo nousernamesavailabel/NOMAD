@@ -162,9 +162,10 @@ def default_crawl(network_map, options, seeds, should_stop):
     return watch.crawl_from(network_map, options, seeds, should_stop=should_stop)
 
 
-def syslog_service_running():
-    """The NOMAD Syslog Collector service runs on this computer (then syslog is read from it)."""
-    return syslog_feed.service_running()
+def syslog_service_installed():
+    """The NOMAD Syslog Collector service is installed on this computer (then syslog is read from it, and the port is
+    left to it even while it's stopped)."""
+    return syslog_feed.service_installed()
 
 
 def make_syslog_feed(callback):
@@ -462,9 +463,9 @@ class MapWatcher(QObject):
     def start_listening(self):
         if self.listening:
             return
-        # From the Syslog Collector service when it runs on this computer (it has the port), else from the port
+        # From the Syslog Collector service when it's installed on this computer (it has the port), else the port
         self.syslog = syslog_feed.SyslogListener(self.on_syslog, self.subscribe_syslog, self.unsubscribe_syslog,
-                                                 running=syslog_service_running, feed_factory=make_syslog_feed)
+                                                 installed=syslog_service_installed, feed_factory=make_syslog_feed)
         self.syslog_checked = time.time()
         try:
             self.listening.append(self.syslog_text(self.syslog.start()))

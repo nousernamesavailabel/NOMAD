@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.15.2] - 2026-11-30
+
+- **Fixed:** the Syslog Collector service sometimes failed to start while the Map Watcher was running, because the Map Watcher had taken UDP 514. The Map Watcher now leaves the port to the Collector whenever it's installed, even while it's stopped.
+
 ## [2.15.1] - 2026-11-30
 
 - **Fixed:** on some PCs, opening a window or dialog logged an "Unhandled error" ("int too long to convert") and that window kept the light title bar.
