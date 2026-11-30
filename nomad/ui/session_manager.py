@@ -17,6 +17,7 @@ from .common import set_hint
 from .folder_picker import FolderPickerDialog
 from .credential_dialogs import OWN_LOGIN, CredentialsDialog
 from .session_dialog import SerialPortCombo, SessionDialog
+from .ansible_import_dialog import import_ansible_inventory
 from .session_share_dialogs import REMOTE_DESKTOP, TERMINAL, export_sessions_to_share, import_shared_sessions
 from .vault_dialog import SecurityDialog, ensure_unlocked
 from .theme import COLORS
@@ -618,12 +619,15 @@ class SessionManager(QWidget):
                 grandparent = folder.rpartition("/")[0].rpartition("/")[0]
                 actions[menu.addAction("Move Up a Level")] = lambda: self.move_items([], [folder], grandparent)
             actions[menu.addAction("Export Folder to Share...")] = lambda: self.export_to_share([], [folder])
+            actions[menu.addAction("Import Ansible Inventory Here...")] = lambda: self.import_from_ansible(folder)
             actions[menu.addAction("Delete Folder")] = lambda: self.delete_folder(folder)
         menu.addSeparator()
         if not self.launch_only:
             actions[menu.addAction("Import from PuTTY")] = self.import_from_putty
             actions[menu.addAction("Import from SecureCRT...")] = self.import_from_securecrt
         actions[menu.addAction("Import Shared Sessions...")] = self.import_shared
+        if not folder:
+            actions[menu.addAction("Import from Ansible Inventory...")] = self.import_from_ansible
         if not session and not folder:
             actions[menu.addAction("Export Sessions to Share...")] = lambda: self.export_to_share(None, None)
         chosen = menu.exec_(self.tree.viewport().mapToGlobal(position))
@@ -778,6 +782,13 @@ class SessionManager(QWidget):
 
     def import_shared(self):
         if import_shared_sessions(self, self.store) is not None:
+            self.fill_tree()
+
+    def import_from_ansible(self, folder=None):
+        """Import Sessions from Ansible; from a folder's right-click, into that folder."""
+        if import_ansible_inventory(self, self.store, folder) is not None:
+            if folder:
+                self.collapsed.discard(folder)
             self.fill_tree()
 
     def decrypt_securecrt(self, export):

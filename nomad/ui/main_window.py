@@ -302,6 +302,8 @@ class MainWindow(QMainWindow):
                             lambda: self.show_terminal(self.terminal_tab.manager.import_from_putty))
         file_menu.addAction("Import Sessions from &SecureCRT...",
                             lambda: self.show_terminal(self.terminal_tab.manager.import_from_securecrt))
+        file_menu.addAction("Import Sessions from &Ansible...",
+                            lambda: self.show_terminal(self.terminal_tab.manager.import_from_ansible))
         file_menu.addAction("Export SSH Sessions to SecureCRT...", lambda: export_securecrt(self))
         file_menu.addAction("Export Sessions to Share...", lambda: export_sessions_to_share(self, self.session_store))
         file_menu.addAction("Import Shared Sessions...", lambda: import_shared_sessions(self, self.session_store))

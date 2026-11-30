@@ -19,6 +19,7 @@ from .. import __version__
 from .. import inventory
 from ..inventory import EXTENSIONS, FORMAT_NAMES, INI, NONE, PLATFORMS, YAML
 from ..netmap.model import NETWORK_KINDS
+from .ansible_import_dialog import import_ansible_inventory
 from .common import ColumnFitter, SortableTableItem, set_hint
 from .theme import accent_button, monospace_font
 
@@ -201,6 +202,11 @@ class InventoryTab(QWidget):
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
         buttons = QHBoxLayout()
+        self.import_button = QPushButton("Import as Sessions...")
+        self.import_button.setToolTip("Read an Ansible inventory (yours, or one from your team) into saved Terminal "
+                                      "sessions, one folder per group")
+        self.import_button.clicked.connect(self.import_sessions)
+        buttons.addWidget(self.import_button)
         buttons.addStretch()
         self.copy_button = QPushButton("Copy")
         self.copy_button.setToolTip("Copy the inventory to the clipboard")
@@ -530,6 +536,13 @@ class InventoryTab(QWidget):
     def copy_inventory(self):
         QApplication.clipboard().setText(self.preview.toPlainText())
         self.show_status("Copied the inventory to the clipboard.", "info")
+
+    def import_sessions(self):
+        store = self.session_store()
+        if store is None:
+            return
+        if import_ansible_inventory(self, store) is not None and self.sessions_check.isChecked():
+            self.refresh()
 
     def save_inventory(self):
         fmt = self.format_combo.currentData() or YAML

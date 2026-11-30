@@ -4,6 +4,12 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.15.0] - 2026-11-30
+
+- **New:** turn an Ansible inventory into saved sessions with **File** > **Import Sessions from Ansible...**. Each host gets a session in its groups' folders, and you pick the protocol and credential. Import it again later to bring the sessions up to date.
+- **New:** the Network Map's **Overlay** > **Make and Model** colors each device by its maker and shows its make and model on its box.
+- **Changed:** **Color By** gives every value its own look in the key, using stripes and other patterns once the colors run out. Before, everything past nine values was gray and lumped into "others".
+
 ## [2.14.2] - 2026-11-30
 
 - **Changed:** on the Network Map's **Link Speed and Status** overlay, 10 Mb/s links are now pink, so they stand out from 100 Mb/s links (orange).

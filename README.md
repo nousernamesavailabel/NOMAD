@@ -286,6 +286,6 @@ To run the tests and build `dist\NOMAD-<version>.exe`, see [Development](docs/de
 
 Screenshots in these docs use made-up demo data.
 
-NOMAD bundles PyQt5 (GPL), paramiko (LGPL 2.1) for SSH, pyte (LGPL 3) for terminal emulation, pyserial (BSD) for serial ports, openpyxl (MIT) for workbooks, and pywin32 (PSF) for the IPAM server service.
+NOMAD bundles PyQt5 (GPL), paramiko (LGPL 2.1) for SSH, pyte (LGPL 3) for terminal emulation, pyserial (BSD) for serial ports, openpyxl (MIT) for workbooks, PyYAML (MIT) for reading Ansible inventories, and pywin32 (PSF) for the IPAM server service.
 
 Happy troubleshooting!

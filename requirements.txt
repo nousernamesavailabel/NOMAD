@@ -6,3 +6,4 @@ pyserial>=3.5
 openpyxl>=3.1
 pywin32>=306
 fido2>=2.0  # Unlocking saved passwords with a security key (YubiKey) through Windows
+PyYAML>=6.0  # Reading Ansible inventories (YAML) into sessions; safe loading only

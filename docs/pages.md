@@ -222,6 +222,7 @@ Good to know:
 - Passwords are never written to it. Run with `--ask-pass`, or keep them in ansible-vault.
 - Names Ansible would reject are made safe and unique.
 - Anything worth knowing, such as a device with no address or an unknown OS, is listed under the inventory.
+- **Import as Sessions...** goes the other way: it turns an Ansible inventory into saved sessions. See [Import sessions from an Ansible inventory](terminal-scp.md#import-sessions-from-an-ansible-inventory).
 
 ## Capture & Logs
 

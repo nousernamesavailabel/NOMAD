@@ -272,6 +272,7 @@ class ImportChoice:
     shared: SharedSession
     credential_id: str = ""  # "" to ask for a login when connecting
     duplicate: str = SKIP  # When it's already saved here: SKIP, REPLACE or KEEP_BOTH
+    username: str = ""  # A user name to ask the password for when no credential is picked (share files have none)
 
 
 @dataclass
@@ -281,16 +282,22 @@ class ImportResult:
     skipped: int = 0
     with_credential: int = 0
     asking: int = 0  # SSH and RDP sessions that will ask for a login
+    deleted: int = 0  # Saved sessions deleted because they're no longer in what was imported
 
 
-def import_shared(store, choices, prefix="", folders=(), rdp_folders=()):
+def import_shared(store, choices, prefix="", folders=(), rdp_folders=(), delete_ids=()):
     """Add the chosen shared sessions to the store under the prefix folder, each logging in with its credential.
     Sessions already saved are skipped, updated (keeping their own login) or added beside them, as chosen. folders
-    and rdp_folders are the file's empty folders, made too."""
+    and rdp_folders are the file's empty folders, made too. delete_ids are saved sessions to delete first (an
+    import that syncs a folder), all in the one save."""
     root = root_store(store)
     book = root.credentials
     prefix = normalize_folder(prefix)
     result = ImportResult()
+    if delete_ids:
+        delete_ids = set(delete_ids)
+        result.deleted = sum(1 for session in root.sessions if session.id in delete_ids)
+        root.sessions = [session for session in root.sessions if session.id not in delete_ids]
     sessions = list(root.sessions)
     for choice in choices:
         shared = choice.shared.session
@@ -318,6 +325,7 @@ def import_shared(store, choices, prefix="", folders=(), rdp_folders=()):
         elif session.protocol in CREDENTIAL_PROTOCOLS:
             if session.auth != AUTH_AGENT:
                 session.auth = AUTH_PASSWORD
+            session.username = choice.username.strip()
             result.asking += 1
         sessions.append(session)
         result.added += 1

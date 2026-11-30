@@ -20,7 +20,7 @@ Everything for talking to devices and servers, sharing the same saved sessions a
 
 ## Sessions
 
-- **Sessions** are saved in folders. Import them from PuTTY or a SecureCRT export, or [share them](#share-sessions-with-other-people) with other NOMAD users without your logins.
+- **Sessions** are saved in folders. Import them from PuTTY, a SecureCRT export or an [Ansible inventory](#import-sessions-from-an-ansible-inventory), or [share them](#share-sessions-with-other-people) with other NOMAD users without your logins.
 - **Quick connect** takes `admin@10.0.0.1`, `telnet 10.0.0.5`, `raw 10.0.0.9:9100` or `COM3:115200`.
 - With **Serial** picked beside quick connect, the text box becomes a list of this computer's COM ports and a speed list. Pick a port and press Enter. The list looks for ports again each time you open it, so a USB console cable plugged in afterward shows up.
 - **Recent** at the top of the list keeps your last 10 connections.
@@ -156,6 +156,37 @@ Good to know:
 - Telnet, serial and raw TCP sessions don't use credentials.
 - If you already have a session with the same folder, name, host and protocol, the **Already saved** column lets you skip it, update its settings while keeping your login, or keep both.
 - Untick a session to leave it out.
+
+### Import sessions from an Ansible inventory
+
+You can turn an Ansible inventory into saved sessions. NOMAD reads YAML and INI inventory files, the JSON that `ansible-inventory --list` prints, and inventory folders with their `group_vars` and `host_vars`. For a dynamic inventory (a plugin such as AWS or NetBox), run `ansible-inventory -i <inventory> --list > inventory.json` on your control node and import that file.
+
+To import an inventory:
+
+1. Click **File** > **Import Sessions from Ansible...**. You can also right-click the session list and click **Import from Ansible Inventory...**, or click **Import as Sessions...** on the Ansible Inventory page. To import into a folder you already have, right-click it and click **Import Ansible Inventory Here...**.
+2. Click **File...** or **Folder...** and pick the inventory.
+3. Check **Import into folder**. It starts as `Ansible/` and the inventory's name.
+4. Under **Groups as folders**, untick any group that shouldn't be a folder. A group that only sets `ansible_network_os` (such as `ios`) is a good one to untick.
+5. Check each host's **Protocol**. To change all of a group's hosts at once, right-click the group and click **Set Protocol**.
+6. Pick the **Credential for all**, and change any host that logs in differently in its **Credential** column.
+7. Click **Import**.
+
+Good to know:
+
+- A host gets a session in every group it's in. A host in `site1/core` and in `ios` gets one session in each folder. Untick `ios` and it gets just the one.
+- A host with no group left goes in the import folder itself.
+- Each session connects to the host's `ansible_host`, or to its inventory name if that isn't set. The port comes from `ansible_port` when it's the SSH port.
+- The protocol starts from `ansible_connection`. `network_cli`, `ssh`, `netconf` and `httpapi` become SSH, `winrm` and `psrp` become Remote Desktop, and `local` and `docker` hosts are skipped.
+- No passwords are read from the inventory. A host's `ansible_user` is the user name NOMAD asks the password for when the host has no credential.
+- Values that are encrypted with Ansible Vault are left out.
+- Simple templates such as `{{ inventory_hostname }}.corp` are filled in. Anything NOMAD can't fill in is listed in the **Problems** column, and the host connects to its inventory name.
+- Each session's notes list its groups, its `ansible_network_os` and its other host variables, except anything that looks like a password, key or token.
+- Ranges like `web[01:20]` are expanded. NOMAD warns you when one range makes more than 500 hosts.
+
+To bring the sessions up to date after the inventory changes, import it again into the same folder. NOMAD starts with the inventory you imported last.
+
+- Hosts already saved show **Skip**, **Replace settings, keep my login** or **Keep both** in the **Already saved** column.
+- Sessions in the import folder that aren't in the inventory any more are listed under **No longer in the inventory**. Tick the ones to delete. Unticked ones are left alone.
 
 ### Back up and restore
 
