@@ -4,6 +4,13 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.14.2] - 2026-11-30
+
+- **Changed:** on the Network Map's **Link Speed and Status** overlay, 10 Mb/s links are now pink, so they stand out from 100 Mb/s links (orange).
+- **Changed:** the Link Speed key over the map now lists every speed color, even ones no link on your map uses.
+- **Fixed:** you can change which words the terminal highlights from the Terminal page: right-click a session's tab > **Keyword Highlighting...** (this works in popped-out session windows too).
+- **Fixed:** the Network Map's **Overlay** menu no longer takes a few seconds to open on maps with trunk links.
+
 ## [2.14.1] - 2026-11-28
 
 - **Security:** when you open a NOMAD export in Excel, a device or PC name that starts with `=` (or `+`, `-` or `@`) is now shown as text. Before, Excel could treat it as a formula and run it.

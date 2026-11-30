@@ -2017,8 +2017,8 @@ class NetworkMapTab(QWidget):
         shown = self.overlay_shown
         for submenu in (vlan_menu, vrf_menu, subnet_menu):
             menu.addMenu(submenu)
+        items = vlan_info.map_vlans(network_map) if usable else []
         if usable:
-            items = vlan_info.map_vlans(network_map)
             several = len({item.domain for item in items}) > 1
             for item in items[:OVERLAY_ITEMS]:
                 text = f"{item.vlan} {item.name}".strip() + (f"  ({domain_text(item.domain)})" if several else "")
@@ -2087,7 +2087,7 @@ class NetworkMapTab(QWidget):
         action.setEnabled(usable)
         menu.addMenu(stp_menu)
         if usable:
-            numbers = sorted({item.vlan for item in vlan_info.map_vlans(network_map)})
+            numbers = sorted({item.vlan for item in items})
             for vlan in numbers[:OVERLAY_ITEMS]:
                 action = stp_menu.addAction(f"VLAN {vlan}", lambda vlan=vlan: self.read_spanning_tree(vlan))
                 action.setCheckable(True)

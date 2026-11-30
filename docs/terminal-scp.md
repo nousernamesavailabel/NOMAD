@@ -56,7 +56,7 @@ Credentials are encrypted like saved passwords, and travel in NOMAD backups.
 - **Send to All** sends a command (or Ctrl+C, Ctrl+Z, Ctrl+Shift+6...) to every session.
 - **Type in All** mirrors your typing.
 - **Command buttons** send saved commands or blocks of configuration with one click, or with Ctrl+1 to Ctrl+9 (even with the Buttons bar hidden). To change a button's order and hotkey, drag it, or right-click it > Move to Position.
-- **Keyword highlighting** colors down, err-disabled, % Invalid, up, and IP and MAC addresses. Change the rules in **View** > **Terminal Keyword Highlighting...**
+- **Keyword highlighting** colors down, err-disabled, % Invalid, up, and IP and MAC addresses. Change the rules in **View** > **Terminal Keyword Highlighting...**, or right-click a session's tab and click **Keyword Highlighting...** (this also works in a popped-out session window).
 
 ## Stay connected
 

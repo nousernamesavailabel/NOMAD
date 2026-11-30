@@ -225,14 +225,15 @@ def map_vlans(network_map):
 
     for key, device in devices.items():
         domain = domain_of(device)
-        for vlan, name in vlan_names(device).items():
+        names = vlan_names(device)  # Once per device: a trunk allowing 1-4094 asks about every VLAN
+        for vlan, name in names.items():
             item = entry(domain, vlan)
             item.switches.append(key)
             item.names.setdefault(name, []).append(key)
         for port, info in device.port_vlans.items():
             if info.get("mode") == TRUNK:
                 for vlan in allowed(info):
-                    if (domain, vlan) in found or vlan in vlan_names(device):
+                    if (domain, vlan) in found or vlan in names:
                         entry(domain, vlan).trunk_ports.append(
                             (key, port, NATIVE if info.get("native") == vlan else TAGGED))
             else:

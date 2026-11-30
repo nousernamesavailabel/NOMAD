@@ -615,6 +615,11 @@ class SessionTabs(QWidget):
             actions[menu.addAction(label)] = action
         if self.page.store.get(view.session.id) is None:
             actions[menu.addAction("Save as Session...")] = lambda: self.page.save_quick_session(view)
+        page_actions = self.page.page_tab_actions(self.window())
+        if page_actions:
+            menu.addSeparator()
+            for label, action in page_actions:
+                actions[menu.addAction(label)] = action
         menu.addSeparator()
         actions[menu.addAction("Close")] = lambda: self.close_view(view)
         if self.count() > 1:

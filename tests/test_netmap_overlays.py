@@ -337,6 +337,11 @@ def test_link_speed_overlay():
     assert marks[("dist1", "Gi1/0/4")].style == overlays.DASH  # Down at acc2's end
     assert marks[("acc2", "Gi1/0/1")] is None  # Nothing read at either end
     assert "1 not read" in overlay.summary[0] and overlay.tone == "error"
+    # The key names every speed, even those no link on the map runs at (nothing here is 10 Mb/s or 100 Gb/s)
+    assert [name for _, name in overlay.legend[:len(overlays.SPEED_TIERS)]] == [
+        "10 Mb/s or less", "100 Mb/s", "1 Gb/s", "2.5 to 10 Gb/s", "25 to 40 Gb/s", "100 Gb/s and up"]
+    assert overlays.speed_tier(10)[1] != overlays.speed_tier(100)[1]  # 10 and 100 Mb/s look different
+    assert overlays.speed_tier(10)[2] == "10 Mb/s or less" and overlays.speed_tier(45)[2] == "100 Mb/s"
     assert overlays.speed_text(2500) == "2.5 Gb/s" and overlays.speed_text(100) == "100 Mb/s"
 
 

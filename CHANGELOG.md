@@ -6,6 +6,16 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.14.2] - 2026-11-30
+
+### Changed
+- **Link Speed overlay: 10 Mb/s links have their own color.** They were drawn like 100 Mb/s links (orange, "100 Mb/s or less"). Now 10 Mb/s or less is pink and thinner, and the orange tier is "100 Mb/s" (`overlays.SPEED_TIERS`). Speeds in between, such as a 45 Mb/s serial link, still count as 100 Mb/s; the link's tooltip shows the real speed.
+- **The Link Speed key always lists every speed.** The bar over the map showed only the speeds some link on the map ran at, so you couldn't tell what the other colors meant. It now shows all six tiers, plus down, duplex mismatch and speeds differ, every time.
+
+### Fixed
+- **Terminal keyword highlighting can be edited from the Terminal page.** The editor was only under View > Terminal Keyword Highlighting in the main window, so a popped-out session window couldn't reach it at all. Right-clicking a session's tab now has **Keyword Highlighting...** too, in the main window and in pop-outs (`SessionPage.page_tab_actions`).
+- **The Overlay menu on the Network Map opens at once.** It took a few seconds on maps with trunks: building the VLAN list re-read a switch's VLANs for every VLAN its trunks allow (up to 4094 per trunk), about 100,000 times on a 31-device map, and the menu built that list twice. Each switch's VLANs are now read once (`vlans.map_vlans`), and the menu builds the list once. This also speeds up the VLANs tab and anything else that lists the map's VLANs.
+
 ## [2.14.1] - 2026-11-28
 
 ### Security

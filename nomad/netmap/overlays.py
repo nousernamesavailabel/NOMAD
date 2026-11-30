@@ -39,8 +39,9 @@ VERSION_PATTERNS = [re.compile(pattern, re.IGNORECASE) for pattern in (
     r"\bsw[_ ]?version[:=\s]+([\w.\-]+)",
     r"\b(?:firmware|software)[:\s]+v?(\d[\w.\-]+)",
 )]
-# Link Speed: (fastest speed in Mb/s, color, what it's called, line width), slowest first
-SPEED_TIERS = [(100, "#ff9f43", "100 Mb/s or less", 2), (1000, "#58a6ff", "1 Gb/s", 3),
+# Link Speed: (fastest speed in Mb/s, color, what it's called, line width), slowest first. The key shows every tier,
+# used on the map or not
+SPEED_TIERS = [(10, "#ff79c6", "10 Mb/s or less", 1.5), (100, "#ff9f43", "100 Mb/s", 2), (1000, "#58a6ff", "1 Gb/s", 3),
                (10000, "#4ecdc4", "2.5 to 10 Gb/s", 4.5), (40000, "#c792ea", "25 to 40 Gb/s", 5.5),
                (float("inf"), "#e6edf3", "100 Gb/s and up", 6.5)]
 BUSY, FULL = 0.3, 0.7  # Utilization: a link this busy is amber, this busy red
@@ -657,7 +658,7 @@ def link_speed(network_map):
                  "them too)"]
     overlay.summary = [", ".join(parts)]
     overlay.tone = "error" if down or mismatched else ""
-    overlay.legend = [(color, name) for _, color, name, _ in SPEED_TIERS if name in tiers]
+    overlay.legend = [(color, name) for _, color, name, _ in SPEED_TIERS]
     overlay.legend += [("error", "down (dashed), duplex mismatch"), ("warning", "speeds differ")]
     return overlay
 

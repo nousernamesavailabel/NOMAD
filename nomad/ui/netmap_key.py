@@ -289,8 +289,8 @@ SECTIONS = [
         (line(COLORS["warning"], 3, Qt.DashLine), "Amber dashed: VLANs allowed at one end only, in the VRF at one "
                                                   "end only"),
         (line(COLORS["warning"], 3), "Amber: the only link to part of the network"),
-        (line("#58a6ff", 3), "Link Speed: color and thickness by speed (orange 100 Mb/s or less, blue 1 Gb/s, "
-                             "teal 2.5 to 10 Gb/s, purple 25 to 40, white 100 and up)"),
+        (line("#58a6ff", 3), "Link Speed: color and thickness by speed (pink 10 Mb/s or less, orange 100 Mb/s, "
+                             "blue 1 Gb/s, teal 2.5 to 10 Gb/s, purple 25 to 40, white 100 and up)"),
         (line(COLORS["success"], 3), "Utilization (while monitoring): green under 30% busy, amber to 70% (or "
                                      "discarding), red over 70%"),
         (device(mark="#c792ea"), "Color By: one color per model, software version, site... (gray: not known or "

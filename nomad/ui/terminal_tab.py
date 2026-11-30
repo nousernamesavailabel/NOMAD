@@ -56,3 +56,11 @@ class TerminalTab(SessionPage):
         if session.protocol != SSH:
             return []
         return [("Open in SCP", lambda: self.window.scp_tab.open_session(session))]
+
+    def page_tab_actions(self, parent):
+        return [("Keyword Highlighting...", lambda: self.edit_highlighting(parent))]
+
+    def edit_highlighting(self, parent):
+        """The words and colors highlighted in sessions (also View > Terminal Keyword Highlighting)."""
+        from .highlight_dialog import HighlightDialog
+        HighlightDialog(parent, self.highlights).exec_()

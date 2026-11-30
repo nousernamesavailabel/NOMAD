@@ -100,6 +100,11 @@ class SessionPage(QWidget):
         """[(label, action)] for opening a session on the other page (Terminal ↔ SCP), for right-click menus."""
         return []
 
+    def page_tab_actions(self, parent):
+        """[(label, action)] for settings that belong to the whole page, so a session tab's right-click menu reaches
+        them in a pop-out window too (which has no main menu). parent is the window to open a dialog over."""
+        return []
+
     # ----------------------------------------------------------------- Making room
 
     manager_shown = True

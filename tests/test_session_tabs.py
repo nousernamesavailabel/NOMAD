@@ -137,3 +137,33 @@ def test_moving_a_session_to_another_windows_pane(tabs):
     assert layout_of(other) == [[], ["a"]]
     assert other.currentWidget() is view
     other.deleteLater()
+
+
+def test_a_tabs_menu_has_its_pages_settings(tabs, monkeypatch):
+    """Page-wide settings (the Terminal's Keyword Highlighting...) are on every session tab's right-click menu, so a
+    pop-out window, which has no main menu, can reach them."""
+    from PyQt5.QtWidgets import QMenu
+    opened = []
+
+    class Store:
+        def get(self, _id):
+            return object()
+
+    page = tabs.page
+    page.store = Store()
+    page.companion_actions = lambda session: []
+    page.page_tab_actions = lambda parent: [("Keyword Highlighting...", lambda: opened.append(parent))]
+    view = View("R1")
+    view.add_tab_actions = lambda menu, actions: None
+    view.reconnect = view.disconnect_session = lambda: None
+    tabs.add_view(view)
+    chosen = {}
+
+    def exec_(menu, _position):
+        chosen["labels"] = [action.text() for action in menu.actions()]
+        return next(action for action in menu.actions() if action.text() == "Keyword Highlighting...")
+
+    monkeypatch.setattr(QMenu, "exec_", exec_)
+    tabs.show_view_menu(view, None)
+    assert "Keyword Highlighting..." in chosen["labels"]
+    assert opened == [tabs.window()]
