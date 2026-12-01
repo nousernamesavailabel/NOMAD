@@ -133,8 +133,8 @@ class MapWatcherDialog(QDialog):
         column = QVBoxLayout(box)
         note = QLabel("It monitors these too, without the tribe: their devices' status and uptime show on NOMAD's "
                       "map on this computer and on the NOMAD Dashboard. It doesn't watch them for new devices. It "
-                      "keeps a copy of each, with the SNMP credentials set on the Network Map page: click Copy Again "
-                      "after the map changes.")
+                      "keeps a copy of each, with the SNMP credentials NOMAD uses for that map (SNMP Credentials... "
+                      "on the Network Map page): click Copy Again after the map or its credentials change.")
         note.setWordWrap(True)
         column.addWidget(note)
         self.local_list = QListWidget()
@@ -239,10 +239,13 @@ class MapWatcherDialog(QDialog):
         """(entries kept in the config as they are, [(NetworkMap, name, path, credentials JSON)] to copy in)."""
         old = {entry["record_id"]: entry for entry in watch_local.entries(self.configured())}
         kept, copies = [], []
-        secrets = self.window.netmap_tab.tribe_secrets()
+        page = self.window.netmap_tab
         for entry in self.local_entries:
-            if entry["map"] is not None:
-                copies.append((entry["map"], entry["name"], entry["path"], secrets))
+            if entry["map"] is not None:  # With the credentials NOMAD uses for that map
+                network_map = entry["map"]
+                v3_first = network_map.crawl.get("v3_first", page.crawl_defaults.get("v3_first", True))
+                secrets = page.library.secrets_for(network_map.record_id, bool(v3_first))
+                copies.append((network_map, entry["name"], entry["path"], secrets))
             elif entry["record_id"] in old:
                 kept.append(dict(old[entry["record_id"]], name=entry["name"]))
         return kept, copies

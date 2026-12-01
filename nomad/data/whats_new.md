@@ -4,6 +4,14 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.17.0] - 2026-12-01
+
+- **New:** SNMP credentials can be kept to chosen maps. In **SNMP Credentials...**, the **Use on** column sets each community string or SNMPv3 user to **All maps**, **All maps + tribe maps**, **This map**, or the maps you choose. Your current credentials start as **All maps**, so nothing changes until you set some apart.
+- **New:** each map keeps its own scope, timeout, community string version and per-subnet credentials. A new map starts with the last ones you used.
+- **Changed:** opening a map fills in the address it was mapped from, so **Start** maps the same network again.
+- **Changed:** when two people change a tribe map's credentials at the same time, both changes are kept, even if one of them was offline.
+- **Fixed:** opening a tribe map no longer adds its credentials to the maps on your own computer.
+
 ## [2.16.1] - 2026-11-30
 
 - **Fixed:** in a Network Map PDF, the names, addresses and status lines on the devices ran over each other and couldn't be read. The SVG export drew them too small.

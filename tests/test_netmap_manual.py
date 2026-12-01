@@ -589,8 +589,45 @@ def test_the_credentials_dialog_takes_v3_users_and_subnet_users(app):
     with pytest.raises(ValueError, match="at least 8"):
         dialog.values()
     dialog.users_table.removeRow(1)
-    dialog.communities_input.setPlainText("")
+    dialog.communities_table.removeRow(0)
     assert dialog.values()[0] == [] and dialog.values()[4] == [user]  # Users alone are enough
+
+
+def test_the_credentials_dialog_says_which_maps_use_each(app):
+    from nomad.netmap.credlib import ALL, ALL_TRIBE, CHOSEN, UseOn
+    from nomad.snmpv3 import V3User
+    from nomad.ui.netmap_dialogs import CommunitiesDialog, V3UsersTable
+    user = V3User("nomad", "sha", "authpass1", "aes128", "privpass1")
+    here, other = "local:open", "local:other"
+    picked = []
+
+    def choose(use):
+        picked.append(use)
+        return frozenset([here, other, "tribe:4"])
+    dialog = CommunitiesDialog(["public", "lab"], [], V1, 2000, v3_users=[user],
+                               uses={"c:lab": UseOn(CHOSEN, frozenset([other])), "u:nomad": UseOn(ALL_TRIBE)},
+                               here=here, choose_maps=choose, tribe_available=True)
+    table = dialog.communities_table
+    lab = table.cellWidget(1, 1)
+    assert table.cellWidget(0, 1).currentText() == "All maps" and lab.currentText() == "1 chosen map"
+    assert table.item(1, 0).toolTip() == "Not tried on this map."  # Grayed: only on the other map
+    lab.on_activated(lab.findData("this"))
+    assert lab.use == UseOn(CHOSEN, frozenset([here])) and table.item(1, 0).toolTip() == ""
+    lab.on_activated(lab.findData("choose"))
+    assert lab.use.maps == frozenset([here, other, "tribe:4"]) and lab.currentText() == "3 chosen maps"
+    dialog.add_new_community()
+    table.item(2, 0).setText("new")
+    assert table.cellWidget(2, 1).currentText() == "This map"  # One added here is for this map
+    table.setCurrentCell(2, 0)
+    dialog.move_up()
+    rows = dialog.rows()
+    assert [(row.origin, row.credential) for row in rows] == [("c:public", "public"), (None, "new"),
+                                                               ("c:lab", "lab"), ("u:nomad", user)]
+    assert rows[0].use == UseOn(ALL) and rows[2].use.maps == frozenset([here, other, "tribe:4"])
+    assert dialog.users_table.cellWidget(0, len(V3UsersTable.COLUMNS)).currentText() == "All maps + tribe maps"
+    table.item(1, 0).setText("public")
+    with pytest.raises(ValueError, match="twice"):
+        dialog.values()
 
 
 def test_the_credentials_dialog_can_go_on_to_the_switch_config(app, monkeypatch):

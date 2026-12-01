@@ -6,6 +6,23 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.17.0] - 2026-12-01
+
+### Added
+- **SNMP credentials can be kept to chosen maps.** NOMAD keeps one list of community strings and SNMPv3 users (the library, `netmap/credlib.py`, saved encrypted as `netmap/credentials`), and the SNMP Credentials dialog has a **Use on** column for each: **All maps** (every map on this computer, never sent to the tribe on its own), **All maps + tribe maps**, **This map**, or **Choose maps...** (a checklist of this computer's maps and the tribe's, `MapChooserDialog`). Credentials the open map doesn't try are grayed. A map on this computer is known by its record ID, which stays in its file, so renaming or moving it keeps its credentials; every map now gets one when it's first mapped, and a map file chosen without one gets it then. Community strings are now a table, with **Move Up** and **Move Down** for the order they're tried in. The dialog's flow is `ui/netmap_credentials.py`.
+- **All maps + tribe maps.** A credential set to it is shared with every tribe map, and with tribe maps shared later the next time this NOMAD syncs (`Library.give_to_tribe`, from `on_tribe_synced`). Each tribe map gets it once (`tribe_done`), so someone taking it off one isn't undone. Switching it back off takes it off only the tribe maps this computer put it on (`tribe_added`). Before a change shares a credential with tribe maps other than the one open, or takes one off them, NOMAD names them and asks.
+- **Each map keeps how it's crawled.** Scope, hops, devices, devices at once, hosts, traceroute, community string version, timeout and users-first are kept in the map's file (`NetworkMap.crawl`), as tribe maps already kept them on the server, and the map's per-subnet credentials are kept with the library by its record ID. A new map starts with the last ones used. The Map Watcher's copies of maps on this computer are crawled as their files say too (`LocalMaps.load`).
+- **Opening a map puts its start address back.** The box to start mapping from is filled with the addresses the map was crawled from (`NetworkMap.seeds`), as a tribe map's already was. Before, it kept whatever was typed last, so **Start** on another map could map it again from a different network's device. A new map keeps what's typed.
+
+### Changed
+- **Changes to a tribe map's credentials no longer undo others'.** They're kept as edits (a credential added, taken off, the order, the per-subnet ones) and made on the server's credentials as they are when they're sent (`TribeMaps.edit_secrets`, `credlib.apply_edits`, kept in the copy's new `secret_edits` table). Before, the whole set was sent and the last one sent won, so a change made offline wiped out what others had added meanwhile. Fetched while edits wait, the server's credentials show with the edits on top.
+- **The SNMP Config page's Add to Map** adds the credential for the open map only (one already used elsewhere is used on it too). On a tribe map it's shared with that map, as before.
+- **The Map Watcher's copies get each map's own credentials.** **Copy Again** used to give every copy the credentials of whichever map was open on the Network Map page.
+- **Upgrading:** the credentials NOMAD had are all set to **All maps**, and their per-subnet ones apply to every map until a map is given its own, so nothing changes until you set some apart.
+
+### Fixed
+- **A tribe map's credentials leaked onto this computer's maps.** Opening a tribe map replaced the credentials in use with the tribe map's, and they were then saved as this computer's own, so every map opened afterwards tried them. Tribe maps' credentials now stay with the tribe map. A tribe map with none shared yet uses this computer's **All maps** ones, without keeping or sharing them.
+
 ## [2.16.1] - 2026-11-30
 
 ### Fixed

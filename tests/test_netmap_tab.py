@@ -10,7 +10,7 @@ from PyQt5.QtCore import QPoint, QRectF, QSettings, Qt, pyqtSignal  # noqa: E402
 from PyQt5.QtTest import QTest  # noqa: E402
 from PyQt5.QtWidgets import QApplication, QMenu, QWidget  # noqa: E402
 
-from nomad.netmap import export, store  # noqa: E402
+from nomad.netmap import credlib, export, store  # noqa: E402
 from nomad.netmap.crawl import CrawlSettings, Crawler  # noqa: E402
 from nomad.netmap.layout import NODE_WIDTH  # noqa: E402
 from nomad.ui import netmap_tab  # noqa: E402
@@ -198,7 +198,8 @@ def test_exports(tab, crawled, tmp_path):
 def test_settings_round_trip(tab, tmp_path, app):
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat)
     tab.seeds_input.setText("10.0.0.1")
-    tab.communities, tab.overrides = ["public", "backup"], [("10.20.0.0/16", "secret")]
+    tab.library = credlib.Library([credlib.Entry("public"), credlib.Entry("backup")],
+                                  default_overrides=[("10.20.0.0/16", "secret")])
     tab.scope, tab.max_hops = ["10.0.0.0/8"], 3
     tab.save_settings(settings)
     settings.sync()
@@ -214,8 +215,9 @@ def test_v3_users_saved_encrypted_and_tried_in_order(tab, tmp_path, app):
     from nomad.snmpv3 import V3User
     user = V3User("nomad", "sha256", "authpass1", "aes256", "privpass1")
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat)
-    tab.communities, tab.v3_users, tab.v3_first = ["public"], [user], False
-    tab.overrides = [("10.20.0.0/16", user)]
+    tab.library = credlib.Library([credlib.Entry("public"), credlib.Entry(user)],
+                                  default_overrides=[("10.20.0.0/16", user)])
+    tab.v3_first = False
     tab.save_settings(settings)
     settings.sync()
     assert "privpass1" not in (tmp_path / "settings.ini").read_text(encoding="utf-8", errors="replace")
@@ -232,6 +234,8 @@ def test_v3_users_saved_encrypted_and_tried_in_order(tab, tmp_path, app):
     assert other.add_credential(renamed) and other.v3_users == [renamed]
     assert other.overrides == [("10.20.0.0/16", renamed)]  # The subnet's user is the new one
     assert not other.add_credential(renamed)
+    other.new_map(quiet=True)  # "fresh" was added for the map that was open: another map doesn't try it
+    assert "fresh" not in other.communities and other.communities == ["public"] and other.v3_users == [renamed]
 
 
 def test_device_details_list_links_and_hosts(crawled):

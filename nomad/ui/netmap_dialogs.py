@@ -6,10 +6,11 @@ from dataclasses import replace
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, \
-    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QSpinBox, QTableWidget, \
-    QSizePolicy, QTableWidgetItem, QVBoxLayout, QWidget
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, \
+    QRadioButton, QSpinBox, QTableWidget, QSizePolicy, QTableWidgetItem, QVBoxLayout, QWidget
 
 from ..netmap import checks, diff
+from ..netmap.credlib import ALL, ALL_TRIBE, CHOSEN, Row, UseOn, key_of
 from ..netmap.crawl import MAX_WORKERS, WORKERS, parse_networks
 from ..netmap.details import shown_value
 from ..netmap.model import AP, CORRECTED_NAMES, FIREWALL, GROUP_KINDS, KIND_NAMES, PARENT_KIND, ROUTER, SERVER, \
@@ -75,62 +76,184 @@ class V3UsersTable(QTableWidget):
         for row in sorted({index.row() for index in self.selectedIndexes()}, reverse=True):
             self.removeRow(row)
 
-    def users(self):
-        """The users, without empty rows. Raises ValueError for one that isn't valid."""
-        users = []
+    def user_at(self, row):
+        """The user on a row as it's filled in, or None for an empty row."""
+        name = self.cellWidget(row, 0).text().strip()
+        auth = self.cellWidget(row, 1).currentData()
+        priv = self.cellWidget(row, 3).currentData() if auth != "none" else "none"
+        user = V3User(name, auth, self.cellWidget(row, 2).text() if auth != "none" else "", priv,
+                      self.cellWidget(row, 4).text() if priv != "none" else "")
+        if not name and not user.auth_password and not user.priv_password:
+            return None
+        return user
+
+    def user_rows(self):
+        """[(row, V3User)], without empty rows. Raises ValueError for one that isn't valid."""
+        rows = []
         for row in range(self.rowCount()):
-            name = self.cellWidget(row, 0).text().strip()
-            auth = self.cellWidget(row, 1).currentData()
-            priv = self.cellWidget(row, 3).currentData() if auth != "none" else "none"
-            user = V3User(name, auth, self.cellWidget(row, 2).text() if auth != "none" else "", priv,
-                          self.cellWidget(row, 4).text() if priv != "none" else "")
-            if not name and not user.auth_password and not user.priv_password:
+            user = self.user_at(row)
+            if user is None:
                 continue
             problem = user.problem()
             if problem:
                 raise ValueError(problem)
-            if any(other.user == name for other in users):
-                raise ValueError(f"There are two SNMPv3 users named {name}.")
-            users.append(user)
-        return users
+            if any(other.user == user.user for _, other in rows):
+                raise ValueError(f"There are two SNMPv3 users named {user.user}.")
+            rows.append((row, user))
+        return rows
+
+    def users(self):
+        """The users, without empty rows. Raises ValueError for one that isn't valid."""
+        return [user for _, user in self.user_rows()]
 
 
 V3_PREFIX = "v3:"  # A per-subnet entry naming an SNMPv3 user instead of a community string
+THIS, CHOOSE = "this", "choose"  # Use on choices that aren't credlib uses of their own
+USE_TIPS = {
+    ALL: "Tried on every map on this computer. Not sent to the tribe: tribe maps only get it if you choose them.",
+    ALL_TRIBE: "Tried on every map on this computer, and shared with every tribe map (now and later): everyone in "
+               "the tribe can use it.",
+    THIS: "Tried on this map only.",
+    CHOSEN: "Tried on the maps chosen for it.",
+    CHOOSE: "Pick the maps (on this computer, and tribe maps) to try it on.",
+}
+
+
+def chosen_text(use):
+    count = len(use.maps)
+    return "No maps" if not count else f"{count} chosen map{'' if count == 1 else 's'}"
+
+
+class UseOnCombo(QComboBox):
+    """Which maps a credential is used on (a credlib.UseOn), in the SNMP Credentials dialog."""
+    changed = pyqtSignal()
+
+    def __init__(self, use, here, tribe_available=False, choose=None, parent=None):
+        """here: the map key of the map open. choose(UseOn): the maps picked for it (a frozenset of map keys), or None
+        if the picking was cancelled; without it, there's no Choose maps..."""
+        super().__init__(parent)
+        self.use, self.here, self.tribe_available, self.choose = use, here, tribe_available, choose
+        self.fill()
+        self.activated.connect(self.on_activated)
+
+    def fill(self):
+        self.blockSignals(True)
+        self.clear()
+        choices = [("All maps", ALL)]
+        if self.tribe_available or self.use.use == ALL_TRIBE:
+            choices.append(("All maps + tribe maps", ALL_TRIBE))
+        choices.append(("This map", THIS))
+        this_only = self.use.use == CHOSEN and self.use.maps == frozenset([self.here])
+        if self.use.use == CHOSEN and not this_only:
+            choices.append((chosen_text(self.use), CHOSEN))
+        if self.choose is not None:
+            choices.append(("Choose maps...", CHOOSE))
+        for text, data in choices:
+            self.addItem(text, data)
+            self.setItemData(self.count() - 1, USE_TIPS[data], Qt.ToolTipRole)
+        current = THIS if this_only else self.use.use
+        self.setCurrentIndex(max(0, self.findData(current)))
+        self.setToolTip(USE_TIPS[current])
+        self.blockSignals(False)
+
+    def on_activated(self, index):
+        data = self.itemData(index)
+        if data in (ALL, ALL_TRIBE):
+            self.use = UseOn(data, self.use.maps)
+        elif data == THIS:
+            self.use = UseOn(CHOSEN, frozenset([self.here]))
+        elif data == CHOOSE and self.choose is not None:
+            picked = self.choose(self.use)
+            if picked is not None:
+                self.use = UseOn(CHOSEN, frozenset(picked))
+        self.fill()
+        self.changed.emit()
+
+
+class CredentialUsersTable(V3UsersTable):
+    """SNMPv3 users with which maps each is used on, for the SNMP Credentials dialog."""
+    COLUMNS = V3UsersTable.COLUMNS + ["Use on"]
+
+    def __init__(self, users=(), uses=None, make_combo=None, parent=None):
+        super().__init__((), parent)
+        self.uses = uses or {}
+        self.make_combo = make_combo
+        for user in users:
+            self.add_user(user)
+
+    def add_user(self, user=None):
+        super().add_user(user)
+        row = self.rowCount() - 1
+        origin = key_of(user) if user is not None else None
+        self.cellWidget(row, 0).setProperty("origin", origin)
+        if self.make_combo is not None:
+            self.setCellWidget(row, len(V3UsersTable.COLUMNS),
+                               self.make_combo(self.uses.get(origin, UseOn()) if origin else None))
 
 
 class CommunitiesDialog(QDialog):
-    """The map's SNMP credentials: community strings, SNMPv3 users, and which to try first for some subnets."""
+    """The SNMP credentials: this computer's community strings and SNMPv3 users with the maps each is used on, and
+    the map open's per-subnet ones, version and timeout."""
 
     def __init__(self, communities, overrides, version, timeout, parent=None, v3_users=(), v3_first=True,
-                 tribe_map=None):
-        """tribe_map: the name of the tribe map open (its credentials are shared with the tribe), or None."""
+                 tribe_map=None, uses=None, here="", choose_maps=None, tribe_available=False):
+        """communities, v3_users: the credentials to show (this computer's, and those only on the tribe map open).
+        uses: {credlib key: UseOn} for them (one not in it is used on all maps). here: the map key of the map open.
+        choose_maps(UseOn): the maps picked for a credential, or None (see UseOnCombo). tribe_map: the name of the
+        tribe map open, or None. tribe_available: whether this computer has tribe maps (All maps + tribe maps)."""
         super().__init__(parent)
         self.setWindowTitle("SNMP Credentials" if tribe_map is None else f"SNMP Credentials: Tribe Map {tribe_map}")
-        self.resize(680, 640)
+        self.resize(760, 700)
+        self.uses, self.here, self.choose_maps = dict(uses or {}), here, choose_maps
+        self.tribe_available = tribe_available
         layout = QVBoxLayout(self)
+        intro = QLabel("This computer keeps one list of community strings and SNMPv3 users. Use on says which maps "
+                       "try each one. Gray ones aren't tried on this map.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
         if tribe_map is not None:
-            shared = QLabel(f"These are the tribe map {tribe_map}'s credentials, shared with everyone in the tribe: "
-                            "changing them here changes them for everyone who opens or watches it.")
+            shared = QLabel(f"This is the tribe map {tribe_map}. The ones it tries are shared with everyone in the "
+                            "tribe: changing them changes them for everyone who opens or watches it.")
             shared.setWordWrap(True)
             shared.setStyleSheet(f"color: {COLORS['accent']};")
             layout.addWidget(shared)
-        layout.addWidget(QLabel("Community strings (v1/v2c) to try on each device, in order, one per line. The first "
-                                "one that answers is used for that device."))
-        self.communities_input = QPlainTextEdit("\n".join(communities))
-        self.communities_input.setTabChangesFocus(True)
-        layout.addWidget(self.communities_input, 1)
+        layout.addWidget(QLabel("Community strings (v1/v2c), tried on each device in order. The first one that "
+                                "answers is used for that device."))
+        self.communities_table = QTableWidget(0, 2)
+        self.communities_table.setHorizontalHeaderLabels(["Community", "Use on"])
+        self.communities_table.verticalHeader().setVisible(False)
+        self.communities_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.communities_table.horizontalHeader().setStretchLastSection(True)
+        ColumnFitter(self.communities_table)
+        for community in communities:
+            self.add_community(community)
+        self.communities_table.itemChanged.connect(self.refresh_here)
+        layout.addWidget(self.communities_table, 1)
+        community_buttons = QHBoxLayout()
+        add_community = QPushButton("Add")
+        remove_community = QPushButton("Remove")
+        up, down = QPushButton("Move Up"), QPushButton("Move Down")
+        add_community.clicked.connect(self.add_new_community)
+        remove_community.clicked.connect(self.remove_communities)
+        up.clicked.connect(self.move_up)
+        down.clicked.connect(self.move_down)
+        for button in (add_community, remove_community, up, down):
+            community_buttons.addWidget(button)
+        community_buttons.addStretch()
+        layout.addLayout(community_buttons)
 
         layout.addWidget(QLabel("SNMPv3 users to try:"))
-        self.users_table = V3UsersTable(v3_users)
+        self.users_table = CredentialUsersTable(v3_users, self.uses, self.make_use_combo)
         layout.addWidget(self.users_table, 1)
         user_buttons = QHBoxLayout()
         add_user = QPushButton("Add User")
         remove_user = QPushButton("Remove User")
-        add_user.clicked.connect(lambda: self.users_table.add_user())
+        add_user.clicked.connect(self.add_new_user)
         remove_user.clicked.connect(self.users_table.remove_selected)
         self.v3_first_check = QCheckBox("Try SNMPv3 users before community strings")
         self.v3_first_check.setToolTip("A device that doesn't have the user says so at once, while a wrong community "
-                                       "string waits for the timeout, so users first is usually faster.")
+                                       "string waits for the timeout, so users first is usually faster. This map's "
+                                       "own.")
         self.v3_first_check.setChecked(v3_first)
         user_buttons.addWidget(add_user)
         user_buttons.addWidget(remove_user)
@@ -138,8 +261,8 @@ class CommunitiesDialog(QDialog):
         user_buttons.addWidget(self.v3_first_check)
         layout.addLayout(user_buttons)
 
-        layout.addWidget(QLabel(f"Per-subnet credentials, tried first for addresses in the subnet (a community "
-                                f"string, or {V3_PREFIX}user for an SNMPv3 user above):"))
+        layout.addWidget(QLabel(f"This map's per-subnet credentials, tried first for addresses in the subnet (a "
+                                f"community string, or {V3_PREFIX}user for an SNMPv3 user above):"))
         self.table = QTableWidget(0, 2)
         self.table.setHorizontalHeaderLabels(["Subnet", "Community or v3:user"])
         self.table.verticalHeader().setVisible(False)
@@ -170,11 +293,12 @@ class CommunitiesDialog(QDialog):
         self.timeout_input.setSuffix(" ms")
         self.timeout_input.setToolTip("How long to wait for each SNMP answer. Devices that don't answer are tried "
                                       "with each credential, so a long timeout slows the crawl down.")
-        form.addRow("Community string version:", self.version_combo)
-        form.addRow("Timeout:", self.timeout_input)
+        form.addRow("This map's community string version:", self.version_combo)
+        form.addRow("This map's timeout:", self.timeout_input)
         layout.addLayout(form)
-        where = ("Kept encrypted on the tribe server, and on each computer for when the server can't be reached."
-                 if tribe_map is not None else "Saved encrypted for your Windows account.")
+        where = ("Saved encrypted for your Windows account. What a tribe map tries is kept encrypted on the tribe "
+                 "server too, and on each computer for when the server can't be reached."
+                 if tribe_map is not None or tribe_available else "Saved encrypted for your Windows account.")
         note = QLabel(f"{where} Generate SNMP Config builds the switch configuration that sets them up.")
         note.setWordWrap(True)
         note.setEnabled(False)
@@ -188,6 +312,89 @@ class CommunitiesDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        self.refresh_here()
+
+    # ----------------------------------------------------------------- Rows
+
+    def make_use_combo(self, use=None):
+        """A Use on cell: use, or for one added here, this map."""
+        combo = UseOnCombo(use or UseOn(CHOSEN, frozenset([self.here])), self.here, self.tribe_available,
+                           self.choose_maps)
+        combo.changed.connect(self.refresh_here)
+        return combo
+
+    def add_community(self, community, origin=True):
+        table = self.communities_table
+        row = table.rowCount()
+        table.blockSignals(True)
+        table.insertRow(row)
+        item = QTableWidgetItem(community)
+        key = key_of(community) if origin and community else None
+        item.setData(Qt.UserRole, key)
+        table.setItem(row, 0, item)
+        table.blockSignals(False)
+        table.setCellWidget(row, 1, self.make_use_combo(self.uses.get(key, UseOn()) if key else None))
+        return row
+
+    def add_new_community(self):
+        row = self.add_community("", origin=False)
+        self.communities_table.editItem(self.communities_table.item(row, 0))
+
+    def add_new_user(self):
+        self.users_table.add_user()
+        self.refresh_here()
+
+    def remove_communities(self):
+        for row in sorted({index.row() for index in self.communities_table.selectedIndexes()}, reverse=True):
+            self.communities_table.removeRow(row)
+
+    def move_up(self):
+        self.move_community(-1)
+
+    def move_down(self):
+        self.move_community(1)
+
+    def move_community(self, step):
+        table = self.communities_table
+        row = table.currentRow()
+        other = row + step
+        if row < 0 or not 0 <= other < table.rowCount():
+            return
+        texts = [(table.item(number, 0).text(), table.item(number, 0).data(Qt.UserRole)) for number in (row, other)]
+        uses = [table.cellWidget(number, 1).use for number in (row, other)]
+        table.blockSignals(True)
+        for number, (text, origin), use in zip((other, row), texts, uses):
+            table.item(number, 0).setText(text)
+            table.item(number, 0).setData(Qt.UserRole, origin)
+            combo = table.cellWidget(number, 1)
+            combo.use = use
+            combo.fill()
+        table.blockSignals(False)
+        table.setCurrentCell(other, 0)
+        self.refresh_here()
+
+    def refresh_here(self, *_):
+        """Gray the credentials this map doesn't try."""
+        muted = QColor(COLORS["muted"])
+        table = self.communities_table
+        table.blockSignals(True)
+        for row in range(table.rowCount()):
+            item, combo = table.item(row, 0), table.cellWidget(row, 1)
+            if item is None or combo is None:
+                continue
+            used = combo.use.used_on(self.here)
+            item.setForeground(table.palette().text().color() if used else muted)
+            item.setToolTip("" if used else "Not tried on this map.")
+        table.blockSignals(False)
+        column = len(V3UsersTable.COLUMNS)
+        for row in range(self.users_table.rowCount()):
+            combo = self.users_table.cellWidget(row, column)
+            name = self.users_table.cellWidget(row, 0)
+            if combo is None:
+                continue
+            used = combo.use.used_on(self.here)
+            name.setStyleSheet("" if used else f"color: {COLORS['muted']};")
+            name.setToolTip("" if used else "Not tried on this map.")
 
     def add_row(self, subnet, community, edit=False):
         row = self.table.rowCount()
@@ -201,10 +408,36 @@ class CommunitiesDialog(QDialog):
         for row in sorted({index.row() for index in self.table.selectedIndexes()}, reverse=True):
             self.table.removeRow(row)
 
+    # ----------------------------------------------------------------- What it comes to
+
+    def community_rows(self):
+        """[(origin key or None, community, UseOn)], without empty rows."""
+        rows = []
+        table = self.communities_table
+        for row in range(table.rowCount()):
+            item = table.item(row, 0)
+            community = (item.text() if item else "").strip()
+            if community:
+                rows.append((item.data(Qt.UserRole), community, table.cellWidget(row, 1).use))
+        return rows
+
+    def rows(self):
+        """[credlib.Row] of every credential (community strings, then users), as values() checked them."""
+        column = len(V3UsersTable.COLUMNS)
+        rows = [Row(origin, community, use) for origin, community, use in self.community_rows()]
+        for row, user in self.users_table.user_rows():
+            rows.append(Row(self.users_table.cellWidget(row, 0).property("origin"), user,
+                            self.users_table.cellWidget(row, column).use))
+        return rows
+
     def values(self):
-        """(communities, overrides, version, timeout, v3 users, v3 first). Raises ValueError for anything that isn't
-        valid."""
-        communities = [line.strip() for line in self.communities_input.toPlainText().splitlines() if line.strip()]
+        """(communities, overrides, version, timeout, v3 users, v3 first): every community string and user listed
+        (rows() says which maps each is for). Raises ValueError for anything that isn't valid."""
+        communities = [community for _, community, _ in self.community_rows()]
+        duplicate = next((community for number, community in enumerate(communities)
+                          if community in communities[:number]), None)
+        if duplicate is not None:
+            raise ValueError(f"The community string {duplicate} is listed twice.")
         users = self.users_table.users()
         if not communities and not users:
             raise ValueError("Enter at least one community string (such as public) or SNMPv3 user.")
@@ -246,6 +479,48 @@ class CommunitiesDialog(QDialog):
     def accept_and_build(self):
         self.build_config = True
         self.accept()
+
+
+class MapChooserDialog(QDialog):
+    """Which maps a credential is used on: the maps on this computer, and the tribe's."""
+
+    def __init__(self, title, local_maps, tribe_maps, chosen, here, parent=None):
+        """local_maps, tribe_maps: [(map key, name)]. chosen: the map keys ticked to begin with. here: the map
+        open's key (marked)."""
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(460, 480)
+        layout = QVBoxLayout(self)
+        intro = QLabel("Tick the maps to try it on. Ticking a tribe map shares it with everyone in the tribe; "
+                       "unticking one takes it off that tribe map for everyone.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self.list = QListWidget()
+        for heading, maps in (("Maps on this computer", local_maps), ("Tribe maps", tribe_maps)):
+            if not maps:
+                continue
+            header = QListWidgetItem(heading)
+            header.setFlags(Qt.NoItemFlags)
+            font = header.font()
+            font.setBold(True)
+            header.setFont(font)
+            self.list.addItem(header)
+            for key, name in maps:
+                item = QListWidgetItem(name + ("  (open now)" if key == here else ""))
+                item.setData(Qt.UserRole, key)
+                item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+                item.setCheckState(Qt.Checked if key in chosen else Qt.Unchecked)
+                self.list.addItem(item)
+        layout.addWidget(self.list, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def chosen(self):
+        return frozenset(self.list.item(row).data(Qt.UserRole) for row in range(self.list.count())
+                         if self.list.item(row).data(Qt.UserRole)
+                         and self.list.item(row).checkState() == Qt.Checked)
 
 
 class ScopeDialog(QDialog):

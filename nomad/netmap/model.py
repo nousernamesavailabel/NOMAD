@@ -323,9 +323,14 @@ class NetworkMap:
     # Ports whose traffic the Map Watcher keeps for the NOMAD Dashboard's graphs, besides the ports at the ends of
     # links: device key -> [port (short name)]
     graphed: dict = field(default_factory=dict)
-    # What this map's monitoring record goes by (monitor_record), made the first time it's monitored, and carried to
-    # the map made when it's mapped again; "" until then. A tribe map's goes by the tribe's map ID instead.
+    # What this map's monitoring record and its SNMP credentials (credlib) go by: made when it's first mapped (or
+    # monitored, or its credentials set apart, for one saved before then), and carried to the map made when it's
+    # mapped again; "" until then. A tribe map's goes by the tribe's map ID instead.
     record_id: str = ""
+    # How a map on this computer is crawled: scope, max_hops, max_devices, version, timeout, collect_hosts, trace,
+    # workers, v3_first ({} for one saved before it had its own: NOMAD's last-used ones then). A tribe map's are kept
+    # with it on the server instead. Its SNMP credentials are never here: they're NOMAD's own (credlib)
+    crawl: dict = field(default_factory=dict)
 
     def add_link(self, link):
         """Add a link, merging it with the same link seen from the other end (or by the other protocol)."""
@@ -788,6 +793,7 @@ class NetworkMap:
         network_map.host_seen = dict(data.get("host_seen", {}))
         network_map.graphed = {key: [str(port) for port in ports] for key, ports in data.get("graphed", {}).items()
                                if key in network_map.devices and isinstance(ports, list)}
+        network_map.crawl = dict(data["crawl"]) if isinstance(data.get("crawl"), dict) else {}
         network_map.prune_groups()
         return network_map
 

@@ -94,7 +94,7 @@ class LocalMaps:
         if cached is None or cached[0] != modified:
             cached = (modified, store.load(path))
             self.cache[map_id] = cached
-        return cached[1], {}
+        return cached[1], dict(cached[1].crawl)  # How it's crawled (scope, version, timeout...), kept with it
 
     def secrets(self, map_id):
         text = self.entries.get(map_id, {}).get("secrets") or ""

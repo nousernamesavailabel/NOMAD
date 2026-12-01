@@ -33,6 +33,8 @@ Nothing needs installing on the devices, and crawling changes nothing on them.
 
 NOMAD reads the device's CDP and LLDP neighbors, asks each neighbor for its neighbors, and so on.
 
+When you open a saved map, the address box is filled in with the address that map was mapped from, so **Start** maps the same network again.
+
 ### While it maps
 
 - The map is drawn as devices are found. Devices being read are ringed in green, and you can drag things around meanwhile.
@@ -49,9 +51,31 @@ NOMAD reads the device's CDP and LLDP neighbors, asks each neighbor for its neig
 - SNMPv3 users (MD5, SHA-1 or SHA-2 authentication; DES or AES-128/192/256 privacy)
 - credentials for particular subnets, tried first there (type `v3:name` for a user)
 
+NOMAD keeps one list of community strings and SNMPv3 users. The **Use on** column says which maps try each one:
+
+| Use on | Which maps try it |
+|---|---|
+| **All maps** | Every map on this computer. It isn't sent to the tribe. |
+| **All maps + tribe maps** | Every map on this computer, and every tribe map, including tribe maps shared later. Everyone in the tribe can use it. |
+| **This map** | Only the map that's open. On a tribe map, it's shared with that map. |
+| **Choose maps...** | The maps you tick, on this computer and in the tribe. Ticking a tribe map shares it with that map. Unticking one takes it off that map for everyone. |
+
+To keep a credential to one map:
+
+1. Open the map.
+2. Click **SNMP Credentials...**.
+3. Click **Add**, type the community string, and leave **Use on** as **This map**. For a credential already in the list, change its **Use on** to **This map**.
+4. Click **OK**.
+
 Good to know:
 
+- Credentials the open map doesn't try are shown in gray.
+- A new map starts with the **All maps** ones. You can add more for it before you click **Start**.
+- The per-subnet credentials, the community string version, the timeout and **Try SNMPv3 users before community strings** belong to the open map. So does everything under **Scope...**. A new map starts with the last ones you used.
 - Credentials are saved encrypted for your Windows account. A tribe map's are shared with the tribe (see [Tribe maps](#tribe-maps)).
+- Before a change shares a credential with other tribe maps, or takes one off them, NOMAD lists those maps and asks first.
+- Switching **All maps + tribe maps** back to **All maps** takes the credential off only the tribe maps this computer put it on. It stays on maps where someone else added it.
+- The Map Watcher keeps its own copy of each map on this computer it monitors, with that map's credentials. After changing them, click **Copy Again** and **Update Service** in **Tools** > **Map Watcher Service**.
 - SNMPv3 users are tried first unless you untick that. A switch without the user says so at once, while a wrong community string waits for the timeout.
 - On Catalyst switches, per-VLAN MAC tables are read with `community@vlan`, or over v3 in the `vlan-` contexts.
 
@@ -429,7 +453,7 @@ To leave, use **Tools** > **Tribe Management** > **Disconnect from the Tribe...*
 
 What's shared:
 
-- **The map, its SNMP credentials and scope.** Credentials are kept encrypted on the server and on each computer. Changing them with **SNMP Credentials...** changes them for everyone within seconds, including the Map Watcher service.
+- **The map, its SNMP credentials and scope.** Credentials are kept encrypted on the server and on each computer. Changing them with **SNMP Credentials...** changes them for everyone within seconds, including the Map Watcher service. Changes are made on top of what the server has, so two people adding credentials at the same time both keep theirs, even when one of them was offline. A tribe map's credentials are never added to your own maps. If you use **Keep a Copy on This Computer Only**, the copy keeps the tribe map's credentials as its own.
 - **Its IPAM network.** Setting it for a tribe map sets it for everyone. It's always one of the tribe's networks. The IPAM data itself lives in that network, not in the map.
 - **Changes.** Moves, groups, hand-added items, mapping again and what watching finds reach the others within seconds.
 

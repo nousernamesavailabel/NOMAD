@@ -203,6 +203,127 @@ def test_tribe_map_shared_between_two_pages(app, server, tmp_path, monkeypatch):
         bob.shutdown()
 
 
+def test_credentials_chosen_for_one_map_and_crawled_as_each_map_says(app, tmp_path, monkeypatch):
+    network = build_network()
+    page = make_tab(network, tmp_path, monkeypatch)
+    try:
+        page.on_crawled(crawl(network))
+        first, first_path = page.network_map.record_id, page.map_path
+        assert first and store.load(first_path).record_id == first
+        assert page.add_credential("lab-only") and page.communities[0] == "lab-only"
+        page.timeout, page.scope = 3500, ["10.0.0.0/8"]
+        page.save_map_crawl()
+        assert store.load(first_path).crawl["timeout"] == 3500  # Kept in the map's file
+
+        page.new_map(quiet=True)  # A new map: not this one's credential, and crawled as last used
+        assert "lab-only" not in page.communities and page.timeout == 3500
+        page.seeds_input.setText("10.99.0.1")  # Typed for the new map: kept while it's new
+        page.timeout = 1500
+        page.on_crawled(crawl(network))
+        second = page.network_map.record_id
+        assert second and second != first and "lab-only" not in page.communities
+        assert store.load(page.map_path).crawl["timeout"] == 1500
+
+        page.open_path(first_path)  # Back to the first: its credential, how it's crawled and where from
+        assert "lab-only" in page.communities and page.timeout == 3500 and page.scope == ["10.0.0.0/8"]
+        assert page.seeds_input.text() == "10.0.0.1"
+        assert page.snmp_access("10.0.0.11") is not None
+    finally:
+        page.shutdown()
+
+
+def test_credentials_dialog_sets_one_apart_for_the_map_open(app, server, tmp_path, monkeypatch):
+    from nomad.netmap import credlib
+    from nomad.ui import netmap_credentials
+    network = build_network()
+    alice = make_tab(network, tmp_path / "a", monkeypatch, tribe_for(server, tmp_path, "alice"))
+    bob = make_tab(network, tmp_path / "b", monkeypatch, tribe_for(server, tmp_path, "bob"))
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    try:
+        alice.on_crawled(crawl(network))
+        monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("HQ", True))
+        alice.share_with_tribe()
+        hq = alice.tribe_map_id
+        alice.leave_tribe_map()  # Alice works on her own copy; HQ stays the tribe's
+        first = alice.network_map.record_id
+
+        def fill(dialog):
+            row = dialog.add_community("only-here", origin=False)
+            assert dialog.communities_table.cellWidget(row, 1).currentText() == "This map"
+            public = dialog.communities_table.cellWidget(0, 1)
+            public.on_activated(public.findData(credlib.ALL_TRIBE))  # And public on every tribe map
+            dialog.add_row("10.9.0.0/16", "branch")
+            return QDialog.Accepted
+        monkeypatch.setattr(netmap_credentials.CommunitiesDialog, "exec_", fill)
+        asked = []
+        monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: asked.append(args[2]) or QMessageBox.Yes)
+        alice.edit_communities()
+        assert not asked  # HQ has public already: nothing to share
+        assert alice.communities == ["public", "only-here"]
+        assert alice.overrides == [("10.0.0.12/32", "secret"), ("10.9.0.0/16", "branch")]  # HQ's came with it
+        assert alice.library.find("c:public").use == credlib.ALL_TRIBE
+        assert hq in alice.library.find("c:public").tribe_done
+
+        def lab_only(dialog):
+            combo = dialog.communities_table.cellWidget(1, 1)
+            assert combo.currentText() == "This map"
+            combo.on_activated(combo.findData(credlib.ALL_TRIBE))
+            return QDialog.Accepted
+        monkeypatch.setattr(netmap_credentials.CommunitiesDialog, "exec_", lab_only)
+        alice.edit_communities()  # only-here goes to every map: HQ too, after asking
+        assert asked and "only-here" in asked[0] and "HQ" in asked[0]
+        maps = bob.tribe.ensure()
+        assert wait_for(app, lambda: [item["name"] for item in maps.maps()] == ["HQ"])
+        assert wait_for(app, lambda: "only-here" in (bob.tribe.maps.fetch_secrets(hq).get("communities") or []), 15)
+
+        alice.new_map(quiet=True)
+        assert alice.communities == ["public", "only-here"] and alice.overrides == []  # Its own per-subnet ones
+        assert alice.map_record_id() != first
+    finally:
+        alice.shutdown()
+        bob.shutdown()
+
+
+def test_tribe_map_credentials_stay_off_this_computers_maps(app, server, tmp_path, monkeypatch):
+    from nomad.netmap import credlib
+    network = build_network()
+    alice = make_tab(network, tmp_path / "a", monkeypatch, tribe_for(server, tmp_path, "alice"))
+    bob = make_tab(network, tmp_path / "b", monkeypatch, tribe_for(server, tmp_path, "bob"))
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    try:
+        alice.library = credlib.Library([credlib.Entry("public"), credlib.Entry("everywhere", credlib.ALL_TRIBE)])
+        alice.load_credentials()
+        alice.on_crawled(crawl(network))
+        monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("HQ", True))
+        alice.share_with_tribe()
+        maps = bob.tribe.ensure()
+        assert wait_for(app, lambda: [item["name"] for item in maps.maps()] == ["HQ"])
+        bob.open_tribe_map(maps.maps()[0]["id"])
+        assert bob.communities == ["public", "everywhere"]
+
+        # Bob gives HQ a credential of his own: Alice's page uses it on HQ, and nowhere else
+        bob.communities = ["public", "everywhere", "bobs"]
+        bob.credentials_changed()
+        assert wait_for(app, lambda: "bobs" in alice.communities, 15)
+        assert "c:bobs" not in [entry.key for entry in alice.library.entries]
+        alice.new_map(quiet=True)
+        assert alice.communities == ["public", "everywhere"]
+
+        # Bob shares another map: Alice's credential for all maps + tribe maps goes to it too
+        bob.new_map(quiet=True)
+        bob.on_crawled(crawl(network))
+        monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Lab", True))
+        bob.share_with_tribe()
+        lab = bob.tribe_map_id
+        assert "everywhere" not in bob.communities
+        assert wait_for(app, lambda: "everywhere" in bob.communities, 20)
+        assert lab in alice.library.entries[1].tribe_done
+    finally:
+        alice.shutdown()
+        bob.shutdown()
+
 
 def test_tribe_map_groups_collapsed_on_each_page_alone(app, server, tmp_path, monkeypatch):
     network = build_network()

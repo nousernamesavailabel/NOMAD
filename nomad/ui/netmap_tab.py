@@ -8,6 +8,7 @@ import json
 import logging
 import socket
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -23,7 +24,8 @@ from ..ipam.client import ADMIN, current_key, is_tribe_server
 from ..ipam.map_compare import DEVICE as DEVICE_ADDRESS, compare_map
 from ..ipam.reconcile import MAC_DIFFERS, NOT_RECORDED
 from ..ipam.store import IpamError
-from ..netmap import checks, diff, export, hardware, l3, monitor, monitor_record, overlays, shared, store, tunnels
+from ..netmap import checks, credlib, diff, export, hardware, l3, monitor, monitor_record, overlays, shared, store, \
+    tunnels
 from ..netmap import watch
 from ..netmap import vlan_path
 from ..netmap import vlans as vlan_info
@@ -52,6 +54,7 @@ from .integration import IPAM, PLACEMENT, VLAN, MapNetworkDialog, TribeNetworkDi
 from .integration import link as page_link
 from .netmap_key import MapKeyDialog
 from .netmap_counters import LinkCounters
+from .netmap_credentials import edit_credentials
 from .netmap_monitor import NetworkMonitor
 from .netmap_probes import ProbeDialog
 from .netmap_progress import CrawlProgress
@@ -76,6 +79,10 @@ WATCHER_REFRESH_MS = 5000  # How often the Map Watcher's monitoring of the map o
 WATCHER_FETCH_SECONDS = 60  # How often it's fetched from the tribe (a tribe map the Watcher here doesn't monitor)
 UNDO_LIMIT = 100  # Layout changes Undo can go back through
 DEFAULTS = {"max_hops": 6, "max_devices": 500, "timeout": 2000}
+# How a map is crawled, kept with each map (a map on this computer's in its file, a tribe map's on the server, where
+# v3_first goes with its credentials); NOMAD's last-used ones start a new map
+CRAWL_NAMES = ("scope", "max_hops", "max_devices", "version", "timeout", "collect_hosts", "trace", "workers",
+               "v3_first")
 ALIGNMENTS = [("Align Left", LEFT), ("Align Center", CENTER), ("Align Right", RIGHT), None, ("Align Top", TOP),
               ("Align Middle", MIDDLE), ("Align Bottom", BOTTOM)]
 GROUP_LINKS_SHOWN = 20
@@ -185,8 +192,15 @@ class NetworkMapTab(QWidget):
         self.network_map = None
         self.map_path = None
         self.config_notes = {}  # The Editor page's: devices whose configuration changed, or that fail a standard
+        # The map open's SNMP credentials (from the library, or a tribe map's own): what everything that reads SNMP
+        # for the map uses
         self.communities, self.overrides = ["public"], []
         self.v3_users, self.v3_first = [], True  # SNMPv3 users (V3Users) to try too, and whether before communities
+        # This computer's SNMP credentials and the maps each is used on
+        self.library = credlib.Library([credlib.Entry("public")])
+        self.crawl_defaults = {}  # The last-used CRAWL_NAMES values: a new map starts with them
+        # The record ID the map open gets when its credentials are first set apart (a new map's, or one without one)
+        self.new_record_id = uuid.uuid4().hex
         self.answered = {}  # Address -> the community or V3User it answered to (this session's, never in the map file)
         self.version, self.timeout = V2C, DEFAULTS["timeout"]
         self.scope, self.max_hops, self.max_devices = [], DEFAULTS["max_hops"], DEFAULTS["max_devices"]
@@ -776,19 +790,17 @@ class NetworkMapTab(QWidget):
 
     def save_settings(self, settings):
         settings.setValue("netmap/seeds", self.seeds_input.text())
-        try:
-            settings.setValue("netmap/communities", protect(json.dumps(credentials_to_json(
-                self.communities, self.overrides, self.v3_users, self.v3_first))))
-        except CredentialError as error:
-            log.warning("Couldn't save the map's community strings: %s", error)
-        settings.setValue("netmap/version", self.version)
-        settings.setValue("netmap/timeout", self.timeout)
-        settings.setValue("netmap/scope", "\n".join(self.scope))
-        settings.setValue("netmap/max_hops", self.max_hops)
-        settings.setValue("netmap/max_devices", self.max_devices)
-        settings.setValue("netmap/collect_hosts", self.collect_hosts)
-        settings.setValue("netmap/trace", self.trace)
-        settings.setValue("netmap/workers", self.workers)
+        self.save_library(settings)
+        defaults = dict(self.crawl_values(), **self.crawl_defaults)  # The last-used ones, for new maps
+        settings.setValue("netmap/version", defaults["version"])
+        settings.setValue("netmap/timeout", defaults["timeout"])
+        settings.setValue("netmap/scope", "\n".join(defaults["scope"]))
+        settings.setValue("netmap/max_hops", defaults["max_hops"])
+        settings.setValue("netmap/max_devices", defaults["max_devices"])
+        settings.setValue("netmap/collect_hosts", defaults["collect_hosts"])
+        settings.setValue("netmap/trace", defaults["trace"])
+        settings.setValue("netmap/workers", defaults["workers"])
+        settings.setValue("netmap/v3_first", defaults["v3_first"])
         if not self.unopened:  # While the map open last time couldn't be reopened, they're kept for when it is
             for key, value in self.switches().items():
                 settings.setValue(key, value)
@@ -809,14 +821,7 @@ class NetworkMapTab(QWidget):
 
     def restore_settings(self, settings):
         self.seeds_input.setText(settings.value("netmap/seeds", "", str))
-        self.communities = [settings.value("snmp/community", "public", str) or "public"]
-        stored = settings.value("netmap/communities", "", str)
-        if stored:
-            try:
-                self.communities, self.overrides, self.v3_users, self.v3_first = credentials_from_json(
-                    json.loads(unprotect(stored)), self.communities)
-            except (CredentialError, ValueError, TypeError) as error:
-                log.warning("Couldn't read the map's saved community strings: %s", error)
+        self.restore_library(settings)
         self.version = settings.value("netmap/version", V2C, int)
         self.timeout = settings.value("netmap/timeout", DEFAULTS["timeout"], int)
         self.scope = [line for line in settings.value("netmap/scope", "", str).splitlines() if line.strip()]
@@ -825,6 +830,8 @@ class NetworkMapTab(QWidget):
         self.collect_hosts = settings.value("netmap/collect_hosts", True, bool)
         self.trace = settings.value("netmap/trace", True, bool)
         self.workers = max(1, min(MAX_WORKERS, settings.value("netmap/workers", WORKERS, int)))
+        self.v3_first = settings.value("netmap/v3_first", self.v3_first, bool)
+        self.crawl_defaults = self.crawl_values()  # What a new map (or one saved before it had its own) starts with
         style = settings.value("netmap/arrange_style", TOP_DOWN, str)
         self.arrange_style = style if style in STYLE_NAMES else TOP_DOWN
         spacing = settings.value("netmap/arrange_spacing", NORMAL, str)
@@ -838,6 +845,8 @@ class NetworkMapTab(QWidget):
         self.details_check.setChecked(settings.value("netmap/details_shown", True, bool))
         self.show_details_pane(self.details_check.isChecked())  # The splitter's state may have it otherwise
         self.reopen(settings.value("netmap/last_map", "", str))
+        if self.network_map is None:  # A new map: this computer's credentials for every map
+            self.load_credentials()
         interval = settings.value("netmap/monitor_interval", monitor.DEFAULT_INTERVAL, int)
         if interval in monitor.INTERVALS:
             self.interval_combo.setCurrentIndex(monitor.INTERVALS.index(interval))
@@ -885,6 +894,7 @@ class NetworkMapTab(QWidget):
             else:
                 try:
                     self.show_map(store.load(last), Path(last), fit=True)
+                    self.use_local_map()
                 except (OSError, ValueError) as error:
                     log.warning("Couldn't reopen the last network map %s: %s", last, error)
                     problem = f"it couldn't be read ({error})"
@@ -957,25 +967,156 @@ class NetworkMapTab(QWidget):
             self.seeds_input.setText(self.gateway())
 
     def edit_communities(self):
-        tribe_map = None
+        if edit_credentials(self):
+            self.watcher.open_config_builder()
+
+    # ----------------------------------------------------------------- Which credentials the map open uses
+
+    def map_record_id(self, create=False):
+        """The record ID the library knows the map open by (a new map's is the one it gets when it's saved). create:
+        a map without one gets it now (saved in its file)."""
+        if self.network_map is None:
+            return self.new_record_id
+        if not self.network_map.record_id and create:
+            self.network_map.record_id = self.new_record_id
+            if self.map_path is not None and self.tribe_map_id is None:
+                try:
+                    store.save(self.network_map, self.map_path)
+                except OSError as error:
+                    log.warning("Couldn't save the map's record ID: %s", error)
+        return self.network_map.record_id or self.new_record_id
+
+    def map_key(self):
+        """The map open as the library knows it."""
+        if self.tribe_map_id is not None:
+            return credlib.tribe_key(self.tribe_map_id)
+        return credlib.local_key(self.map_record_id())
+
+    def load_credentials(self):
+        """Use the map open's SNMP credentials: a tribe map's own (or, with none yet, this computer's for every map),
+        or for one of this computer's, those the library has for it."""
         if self.tribe_map_id is not None and self.tribe.maps is not None:
-            tribe_map = (self.tribe.maps.map_info(self.tribe_map_id) or {}).get("name", "")
-        dialog = CommunitiesDialog(self.communities, self.overrides, self.version, self.timeout, self,
-                                   v3_users=self.v3_users, v3_first=self.v3_first, tribe_map=tribe_map)
-        if dialog.exec_() == QDialog.Accepted:
-            self.communities, self.overrides, self.version, self.timeout, self.v3_users, self.v3_first = \
-                dialog.values()
-            self.credentials_changed()
-            if dialog.build_config:
-                self.watcher.open_config_builder()
+            if self.apply_tribe_secrets(self.tribe.maps.secrets(self.tribe_map_id)):
+                return
+            self.communities, self.v3_users = self.library.tribe_fallback()
+            self.overrides = []
+            return
+        record = self.map_record_id()
+        self.communities, self.v3_users = self.library.credentials_for(record)
+        self.overrides = self.library.overrides_for(record)
+
+    def restore_library(self, settings):
+        """This computer's SNMP credentials from the settings, or the ones NOMAD kept before maps had their own (all
+        used on every map, so nothing changes until some are set apart)."""
+        stored = settings.value("netmap/credentials", "", str)
+        if stored:
+            try:
+                self.library = credlib.Library.from_json(json.loads(unprotect(stored)))
+                return
+            except (CredentialError, ValueError, TypeError) as error:
+                log.warning("Couldn't read the saved SNMP credentials: %s", error)
+        default = settings.value("snmp/community", "public", str) or "public"
+        self.library = credlib.Library([credlib.Entry(default)])
+        legacy = settings.value("netmap/communities", "", str)
+        if legacy:
+            try:
+                data = json.loads(unprotect(legacy))
+            except (CredentialError, ValueError, TypeError) as error:
+                log.warning("Couldn't read the map's saved community strings: %s", error)
+                return
+            if data.get("communities") or data.get("v3_users"):
+                self.library = credlib.Library.from_legacy(data)
+            self.v3_first = bool(data.get("v3_first", True))
+
+    def save_library(self, settings=None):
+        """Keep the library (encrypted for this Windows account) straight away, or in settings."""
+        settings = settings if settings is not None else getattr(self.window, "settings", None)
+        if not isinstance(settings, QSettings):
+            return
+        try:
+            settings.setValue("netmap/credentials", protect(json.dumps(self.library.to_json())))
+        except CredentialError as error:
+            log.warning("Couldn't save the SNMP credentials: %s", error)
+
+    def crawl_values(self):
+        """How the map open is crawled (CRAWL_NAMES), as a map keeps it."""
+        return {"scope": list(self.scope), "max_hops": self.max_hops, "max_devices": self.max_devices,
+                "version": self.version, "timeout": self.timeout, "collect_hosts": self.collect_hosts,
+                "trace": self.trace, "workers": self.workers, "v3_first": self.v3_first}
+
+    def apply_crawl_values(self, values):
+        """Crawl the map open as values say (those it doesn't say: as last used)."""
+        merged = dict(self.crawl_defaults or self.crawl_values())
+        merged.update({name: value for name, value in (values or {}).items() if name in CRAWL_NAMES})
+        try:
+            self.scope = [str(line) for line in merged.get("scope") or []]
+            for name in ("max_hops", "max_devices", "version", "timeout", "workers"):
+                setattr(self, name, int(merged[name]))
+            for name in ("collect_hosts", "trace", "v3_first"):
+                setattr(self, name, bool(merged[name]))
+        except (KeyError, TypeError, ValueError) as error:
+            log.warning("Couldn't read how the map is crawled: %s", error)
+        self.workers = max(1, min(MAX_WORKERS, self.workers))
+
+    def save_map_crawl(self):
+        """How the map open is crawled changed: keep it with the map (and as the last-used, for new maps)."""
+        self.crawl_defaults = self.crawl_values()
+        if self.network_map is None:
+            return
+        if self.tribe_map_id is not None:
+            self.write_map(self.network_map, None)  # Kept with the tribe's map
+            self.update_tribe_label()
+            return
+        self.network_map.crawl = self.crawl_values()
+        if self.map_path is not None:
+            try:
+                self.write_map(self.network_map, self.map_path)
+            except OSError as error:
+                log.warning("Couldn't save the map: %s", error)
+
+    def use_local_map(self):
+        """A map on this computer was opened: crawl it as it says, from where it was crawled from, with the
+        credentials the library has for it. A new map keeps the start address typed."""
+        self.new_record_id = uuid.uuid4().hex
+        self.apply_crawl_values(self.network_map.crawl if self.network_map is not None else {})
+        if self.network_map is not None and self.network_map.seeds:
+            self.seeds_input.setText(", ".join(self.network_map.seeds))
+        self.load_credentials()
+
+    def give_tribe_credentials(self):
+        """Credentials used on all maps + tribe maps go to the tribe maps that don't have them yet (new ones, or ones
+        shared since), once each."""
+        maps = self.tribe.maps
+        everywhere = [entry for entry in self.library.entries if entry.use == credlib.ALL_TRIBE]
+        if maps is None or not everywhere:
+            return
+        waiting = [item["id"] for item in maps.maps() if any(item["id"] not in entry.tribe_done
+                                                             for entry in everywhere)]
+        if not waiting:
+            return
+        before = self.library.to_json()
+        edits = self.library.give_to_tribe({map_id: maps.secrets(map_id) for map_id in waiting})
+        for map_id, items in edits.items():
+            try:
+                maps.edit_secrets(map_id, items, send=False)
+            except IpamError as error:
+                log.warning("Couldn't give tribe map %s its credentials: %s", map_id, error)
+        if self.library.to_json() != before:
+            self.save_library()
+        if edits:
+            log.info("Shared credentials used on every map with %d tribe map(s)", len(edits))
+            self.tribe.request_sync()
+            if self.tribe_map_id in edits:
+                self.load_credentials()
 
     def credentials_changed(self):
-        """After the credentials change: ask the devices that don't answer SNMP with them, and share them with the
-        tribe map, if it's one (now, or when the server can next be reached)."""
+        """After the credentials of the map open change: ask the devices that don't answer SNMP with them, and
+        share them with the tribe map, if it's one (now, or when the server can next be reached)."""
         self.watcher.recheck_now()
         if self.tribe_map_id is not None:
             try:
-                sent = self.tribe.maps.set_secrets(self.tribe_map_id, self.tribe_secrets())
+                edits = credlib.edits_between(self.tribe.maps.secrets(self.tribe_map_id), self.tribe_secrets())
+                sent = self.tribe.maps.edit_secrets(self.tribe_map_id, edits)
             except IpamError as error:
                 QMessageBox.warning(self, "SNMP Credentials", "The credentials are changed on this computer, but "
                                     f"couldn't be saved with the tribe map:\n\n{error}")
@@ -995,19 +1136,25 @@ class NetworkMapTab(QWidget):
         return ordered_credentials(self.communities, self.v3_users, self.v3_first)
 
     def add_credential(self, credential):
-        """Add a community string or V3User (from the SNMP Config page) to those tried, first. A user with the same
-        name is replaced. Returns whether anything changed."""
-        if is_v3(credential):
-            if credential in self.v3_users:
+        """Add a community string or V3User (from the SNMP Config page) to those the map open tries, first: on a
+        map on this computer, it's used on this map (a credential used elsewhere already is used here too); on a
+        tribe map, it's shared with it. A user with the same name is replaced. Returns whether anything changed."""
+        if self.tribe_map_id is not None and self.tribe.maps is not None:
+            if credential in self.communities or credential in self.v3_users:
                 return False
-            self.v3_users = [credential] + [user for user in self.v3_users if user.user != credential.user]
-            self.overrides = [(subnet, credential if is_v3(item) and item.user == credential.user else item)
-                              for subnet, item in self.overrides]
-        else:
-            if credential in self.communities:
-                return False
-            self.communities = [credential] + list(self.communities)
-        self.credentials_changed()
+            if is_v3(credential):
+                self.v3_users = [credential] + [user for user in self.v3_users if user.user != credential.user]
+                self.overrides = [(subnet, credential if is_v3(item) and item.user == credential.user else item)
+                                  for subnet, item in self.overrides]
+            else:
+                self.communities = [credential] + list(self.communities)
+            self.credentials_changed()
+            return True
+        if not self.library.add(credential, self.map_record_id(create=True)):
+            return False
+        self.save_library()
+        self.load_credentials()
+        self.watcher.recheck_now()
         return True
 
     def edit_scope(self):
@@ -1016,8 +1163,7 @@ class NetworkMapTab(QWidget):
         if dialog.exec_() == QDialog.Accepted:
             self.scope, self.max_hops, self.max_devices, self.collect_hosts, self.trace, self.workers = \
                 dialog.values()
-            if self.tribe_map_id is not None and self.network_map is not None:
-                self.write_map(self.network_map, None)  # Kept with the tribe's map
+            self.save_map_crawl()  # Kept with the map (a tribe map's on the server)
 
     # ----------------------------------------------------------------- Crawling
 
@@ -1110,6 +1256,7 @@ class NetworkMapTab(QWidget):
         self.watcher_applied = None
         self.watcher_timer.stop()
         self.show_details(None)
+        self.use_local_map()  # Crawled as last used, with this computer's credentials for every map
         self.update_tribe_label()
         self.update_watch_label()
         self.update_buttons()
@@ -1265,6 +1412,9 @@ class NetworkMapTab(QWidget):
             network_map.status_log = self.network_map.status_log  # The same network's monitoring history
             network_map.record_id = self.network_map.record_id  # (kept in this record now)
             network_map.ipam_network = self.network_map.ipam_network  # And the same IPAM network
+        if self.tribe_map_id is None:  # The record its credentials are kept by, and how it's crawled, go with it
+            network_map.record_id = network_map.record_id or self.new_record_id
+            network_map.crawl = self.crawl_values()
         self.live_map = None
         path = None
         try:
@@ -3488,6 +3638,8 @@ class NetworkMapTab(QWidget):
         device = put_device(network_map, device, link)
         first = self.network_map is None
         if first:
+            network_map.record_id = network_map.record_id or self.new_record_id  # Its credentials go by it
+            network_map.crawl = self.crawl_values()
             self.show_map(network_map)
         self.map_changed(place={device.key: place} if place else None, select=device.key)
         if first:  # The empty view's scroll, kept by the redraw, would leave it off in a corner
@@ -4509,18 +4661,20 @@ class NetworkMapTab(QWidget):
         if not secrets:
             try:
                 secrets = maps.fetch_secrets(map_id)
-            except Exception as error:  # Offline: the communities already set here are used
+            except Exception as error:  # Offline: this computer's credentials for every map are used
                 log.info("Couldn't fetch a tribe map's community strings: %s", error)
-        self.apply_tribe_settings(settings, secrets)
+        self.apply_crawl_values({})  # What the tribe map doesn't say (users first, with no credentials): last used
+        self.apply_tribe_settings(settings, {})
         self.tribe_map_id, self.tribe_seen = map_id, seen
+        self.load_credentials()
         self.show_map(network_map, None, fit=True)
         self.update_tribe_label()
         if not quiet:
             set_hint(self.status_label, f"Opened the tribe map {info['name']}. Changes made here reach everyone "
                      "with the tribe key (and are sent later if the server can't be reached now)." +
                      ("" if secrets.get("communities") or secrets.get("v3_users") else
-                      " It has no shared SNMP credentials yet, so this computer's own are used: set them with SNMP "
-                      "Credentials... to share them with everyone."), "info")
+                      " It has no shared SNMP credentials yet, so this computer's for every map are used: set them "
+                      "with SNMP Credentials... to share them with everyone."), "info")
             if not network_map.ipam_network:
                 QTimer.singleShot(0, self.ask_tribe_map_network)
         return True
@@ -4561,11 +4715,14 @@ class NetworkMapTab(QWidget):
         self.flush_save()
         self.network_map.positions = self.view.positions()
         self.network_map.l3_positions = self.l3_view.positions()
+        secrets = self.tribe_secrets()
         try:
-            map_id = maps.create(name, self.network_map, self.tribe_settings(), self.tribe_secrets())
+            map_id = maps.create(name, self.network_map, self.tribe_settings(), secrets)
         except IpamError as error:
             QMessageBox.warning(self, "Share with the Tribe", f"Couldn't share the map:\n\n{error}")
             return
+        self.library.note_shared(map_id, secrets)  # This computer put them there
+        self.save_library()
         self.tribe_map_id, self.map_path = map_id, None
         self.tribe_seen = maps.items(map_id)
         self.watched_identity = (map_id, "None", self.network_map.started)  # Same map: watching carries on
@@ -4590,11 +4747,18 @@ class NetworkMapTab(QWidget):
         """Carry on with the map as a file on this computer only."""
         self.flush_save()
         self.network_map.positions = self.view.positions()
+        # Its credentials stay with it, as this computer's for this map, and how it's crawled goes in its file
+        record = self.network_map.record_id or uuid.uuid4().hex
+        self.network_map.record_id = record
+        self.library.keep_for(record, self.communities, self.v3_users, self.overrides)
+        self.save_library()
+        self.network_map.crawl = self.crawl_values()
         self.tribe_map_id, self.tribe_seen = None, None
         try:
             self.map_path = store.save(self.network_map)
         except OSError as error:
             QMessageBox.warning(self, "Tribe Map", f"Couldn't save the map:\n\n{error}")
+        self.load_credentials()
         self.watched_identity = (None, str(self.map_path), self.network_map.started)
         if self.watcher.running:
             self.watcher.map_changed()
@@ -4626,6 +4790,7 @@ class NetworkMapTab(QWidget):
 
     def on_tribe_synced(self, touched):
         self.update_tribe_label()
+        self.give_tribe_credentials()
         map_id = self.tribe_map_id
         if map_id is None or map_id not in touched:
             return
@@ -4642,6 +4807,7 @@ class NetworkMapTab(QWidget):
     def tribe_secrets_changed(self):
         """Someone changed the tribe map's SNMP credentials: use theirs from now on."""
         if not self.apply_tribe_secrets(self.tribe.maps.secrets(self.tribe_map_id)):
+            self.load_credentials()  # Taken off it altogether: this computer's for every map, for now
             return
         self.watcher.recheck_now()
         set_hint(self.status_label, "Someone in the tribe changed this map's SNMP credentials; they're used here "
@@ -4711,6 +4877,7 @@ class NetworkMapTab(QWidget):
         self.tribe_map_id, self.tribe_seen = None, None
         self.update_tribe_label()
         self.show_map(network_map, path, fit=True)
+        self.use_local_map()
         set_hint(self.status_label, f"Opened {path.name} (mapped {network_map.started.replace('T', ' ')}).", "info")
 
     def fill_recent_menu(self):

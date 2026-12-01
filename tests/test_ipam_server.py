@@ -559,6 +559,46 @@ def test_tribe_map_credentials_changed_offline_sent_later(server, tmp_path):
     assert SECRETS in bob.sync()[map_id] and bob.secrets(map_id) == {"communities": ["offline"]}
 
 
+def test_tribe_map_credential_edits_offline_keep_others_changes(server, tmp_path):
+    from nomad.netmap import credlib
+    from nomad.netmap.tribe import TribeMaps
+    key = key_for(server)
+    flaky = FlakyClient(TeamClient(key, user="alice", computer="ALICE"))
+    alice = TribeMaps(key.server_id, flaky, tmp_path / "alice-maps.db")
+    bob = tribe_maps(server, tmp_path, "bob")
+    map_id = alice.create("HQ", small_map(), {}, {"communities": ["public", "old"]})
+    bob.sync()
+
+    flaky.down = True  # Alice adds one and takes one off, offline
+    assert not alice.edit_secrets(map_id, [credlib.add_edit("alices"), credlib.remove_edit("c:old")])
+    assert alice.secrets(map_id)["communities"] == ["public", "alices"] and alice.pending_count(map_id) == 1
+    assert bob.edit_secrets(map_id, [credlib.add_edit("bobs")])  # Bob adds his meanwhile
+
+    flaky.down = False
+    alice.sync()  # Hers are made on the server's as they are now: Bob's stays
+    assert alice.pending_count() == 0
+    assert alice.secrets(map_id)["communities"] == ["public", "bobs", "alices"]
+    bob.sync()
+    assert bob.secrets(map_id)["communities"] == ["public", "bobs", "alices"]
+
+    # Fetched while hers wait: others' changes show here, with hers on top
+    flaky.down = True
+    alice.edit_secrets(map_id, [credlib.remove_edit("c:public")])
+    bob.edit_secrets(map_id, [credlib.add_edit("later")])
+    flaky.down = False
+    assert alice.fetch_secrets(map_id)["communities"] == ["bobs", "alices", "later"]
+    alice.sync()
+    assert bob.fetch_secrets(map_id)["communities"] == ["bobs", "alices", "later"]
+
+    # Setting them all at once still replaces what's queued
+    flaky.down = True
+    alice.edit_secrets(map_id, [credlib.add_edit("queued")])
+    alice.set_secrets(map_id, {"communities": ["whole"]})
+    flaky.down = False
+    alice.sync()
+    assert bob.fetch_secrets(map_id)["communities"] == ["whole"]
+
+
 def test_tribe_copy_from_older_nomad_fetches_credentials_again(server, tmp_path):
     import sqlite3
     from nomad.netmap.tribe import SECRETS, TribeMaps

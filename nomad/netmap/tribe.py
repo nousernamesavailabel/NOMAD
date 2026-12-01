@@ -8,7 +8,8 @@ pending one is sent afterwards, so it wins: the last change made to an item is t
 Each map's SNMP credentials (its secrets) are kept on the server too, encrypted, so everyone in the tribe crawls and
 watches it with the same ones. The copy keeps them (encrypted for this Windows account, or this computer in the
 service) for offline use, fetches them again whenever the server says the map changed, and holds a change made
-offline until it can be sent, like the map's own changes.
+offline until it can be sent, like the map's own changes. Changes made as edits (a credential added or taken off,
+credlib.apply_edits) are made on the server's credentials as they are when they're sent, so others' aren't undone.
 
 Thread-safe: the map page syncs on a worker thread while it reads and saves on the UI thread, and the Map Watcher
 service uses it from its own.
@@ -23,6 +24,7 @@ from pathlib import Path
 from ..ipam.client import LOCK_API, VIEWER_API
 from ..system import log_dir
 from . import shared
+from .credlib import apply_edits
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +38,7 @@ CREATE TABLE IF NOT EXISTS pending (map_id INTEGER NOT NULL, section TEXT NOT NU
                                     seq INTEGER NOT NULL, PRIMARY KEY (map_id, section, key));
 CREATE TABLE IF NOT EXISTS secrets (map_id INTEGER PRIMARY KEY, data TEXT NOT NULL, pending INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS stale_secrets (map_id INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS secret_edits (map_id INTEGER PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS collapsed (map_id INTEGER PRIMARY KEY, groups TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS monitoring (map_id INTEGER PRIMARY KEY, data TEXT NOT NULL);
@@ -43,7 +46,8 @@ CREATE TABLE IF NOT EXISTS monitoring (map_id INTEGER PRIMARY KEY, data TEXT NOT
 
 
 SECRETS = ("secrets", "")  # Among the items sync() says changed on a map: its credentials did
-TABLES = ("maps", "base", "pending", "secrets", "stale_secrets", "collapsed", "monitoring")  # Emptied when the copy starts again
+TABLES = ("maps", "base", "pending", "secrets", "stale_secrets", "secret_edits", "collapsed",
+          "monitoring")  # Emptied when the copy starts again
 
 
 def copy_path():
@@ -302,7 +306,7 @@ class TribeMaps:
 
     def _forget(self, map_id):
         with self._transaction():
-            for table in ("base", "pending", "secrets", "stale_secrets", "collapsed"):
+            for table in ("base", "pending", "secrets", "stale_secrets", "secret_edits", "collapsed"):
                 self.db.execute(f"DELETE FROM {table} WHERE map_id = ?", (int(map_id),))
             self.db.execute("UPDATE maps SET deleted = 1 WHERE id = ?", (int(map_id),))
 
@@ -333,25 +337,75 @@ class TribeMaps:
             row = self.db.execute("SELECT data FROM secrets WHERE map_id = ?", (int(map_id),)).fetchone()
         return {} if row is None else self._decrypt(row["data"])
 
+    def _queued_edits(self, map_id):
+        """(the edits to a map's credentials made here and not sent yet (credlib's), as kept) or ([], None)."""
+        with self.lock:
+            row = self.db.execute("SELECT data FROM secret_edits WHERE map_id = ?", (int(map_id),)).fetchone()
+        if row is None:
+            return [], None
+        edits = self._decrypt(row["data"])
+        return (edits if isinstance(edits, list) else []), row["data"]
+
     def fetch_secrets(self, map_id):
         """Fetch a map's credentials from the server (network) and keep them here. If they were changed here and
-        not sent yet, those are kept and returned instead: they're sent next, so they win."""
+        not sent yet, those are kept and returned instead: they're sent next, so they win. Changed here by edits
+        (edit_secrets), those are made on the server's, so others' changes show too."""
         secrets = self.client.map_secrets(map_id)
+        edits, _ = self._queued_edits(map_id)
         with self._transaction():
             self.db.execute("DELETE FROM stale_secrets WHERE map_id = ?", (int(map_id),))
             row = self.db.execute("SELECT data FROM secrets WHERE map_id = ? AND pending = 1",
                                   (int(map_id),)).fetchone()
+        if edits:
+            secrets = apply_edits(secrets, edits)
+            self._cache_secrets(map_id, secrets, pending=True)
+            return secrets
         if row is not None:
             return self._decrypt(row["data"])
         self._cache_secrets(map_id, secrets)
         return secrets
 
     def set_secrets(self, map_id, secrets):
-        """Change a map's credentials for everyone in the tribe. They're kept here at once and sent now if the
-        server can be reached, else with the next sync. Returns whether they reached the server."""
+        """Change a map's credentials for everyone in the tribe, all of them at once (others' changes not here yet
+        are undone: edit_secrets doesn't). They're kept here at once and sent now if the server can be reached, else
+        with the next sync. Returns whether they reached the server."""
+        with self._transaction():
+            self.db.execute("DELETE FROM secret_edits WHERE map_id = ?", (int(map_id),))
         if not self._cache_secrets(map_id, secrets, pending=True):
             self.client.map_request("secrets", map_id=int(map_id), secrets=secrets)  # Can't be kept: send or fail
             return True
+        try:
+            self._send_secrets(map_id)
+        except Exception as error:
+            log.info("Couldn't send a tribe map's credentials yet: %s", error)
+            return False
+        return True
+
+    def edit_secrets(self, map_id, edits, send=True):
+        """Change some of a map's credentials for everyone in the tribe: edits (credlib's add, remove...) are made
+        on them here at once, and on the server's as they are when they're sent, so changes others made meanwhile
+        stay. Sent now (send) if the server can be reached, else with the next sync. Returns whether they reached
+        the server."""
+        edits = list(edits or [])
+        if not edits:
+            return True
+        with self.lock:
+            queued, _ = self._queued_edits(map_id)
+            try:
+                kept = self.protect(json.dumps(queued + edits))
+            except Exception as error:  # DPAPI unavailable: made on the server's now, or fail
+                log.warning("Couldn't keep a map's credential changes: %s", error)
+                kept = None
+            if kept is None or not self._cache_secrets(map_id, apply_edits(self.secrets(map_id), edits),
+                                                       pending=True):
+                self.client.map_request("secrets", map_id=int(map_id),
+                                        secrets=apply_edits(self.client.map_secrets(map_id), edits))
+                return True
+            with self._transaction():
+                self.db.execute("INSERT OR REPLACE INTO secret_edits (map_id, data) VALUES (?, ?)",
+                                (int(map_id), kept))
+        if not send:
+            return False
         try:
             self._send_secrets(map_id)
         except Exception as error:
@@ -365,6 +419,24 @@ class TribeMaps:
             row = self.db.execute("SELECT data FROM secrets WHERE map_id = ? AND pending = 1",
                                   (int(map_id),)).fetchone()
         if row is None:
+            return
+        edits, kept = self._queued_edits(map_id)
+        if kept is not None:  # Changed by edits: made on the server's as they are now
+            secrets = apply_edits(self.client.map_secrets(map_id), edits)
+            self.client.map_request("secrets", map_id=int(map_id), secrets=secrets)
+            try:
+                data = self.protect(json.dumps(secrets))
+            except Exception:  # Fetched again next time
+                data = None
+            with self._transaction():  # Unless they were changed again meanwhile
+                still = self.db.execute("SELECT data FROM secret_edits WHERE map_id = ?", (int(map_id),)).fetchone()
+                if still is not None and still["data"] == kept:
+                    self.db.execute("DELETE FROM secret_edits WHERE map_id = ?", (int(map_id),))
+                    if data is not None:
+                        self.db.execute("INSERT OR REPLACE INTO secrets (map_id, data, pending) VALUES (?, ?, 0)",
+                                        (int(map_id), data))
+                    else:
+                        self.db.execute("UPDATE secrets SET pending = 0 WHERE map_id = ?", (int(map_id),))
             return
         self.client.map_request("secrets", map_id=int(map_id), secrets=self._decrypt(row["data"]))
         with self._transaction():  # Unless they were changed again meanwhile
@@ -451,7 +523,7 @@ class TribeMaps:
                 self.db.execute("INSERT OR REPLACE INTO maps (id, name, created_by, created, deleted, revision) "
                                 "VALUES (:id, :name, :created_by, :created, :deleted, :revision)", item)
                 if item["deleted"]:
-                    for table in ("base", "pending", "secrets", "stale_secrets"):
+                    for table in ("base", "pending", "secrets", "stale_secrets", "secret_edits"):
                         self.db.execute(f"DELETE FROM {table} WHERE map_id = ?", (item["id"],))
                 else:  # Shared, renamed or its credentials changed: fetch them again (refresh_secrets)
                     self.db.execute("INSERT OR IGNORE INTO stale_secrets (map_id) VALUES (?)", (item["id"],))
