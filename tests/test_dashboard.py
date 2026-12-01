@@ -659,3 +659,85 @@ def test_reviews_page_shows_states_flags_and_notes_never_lines():
     assert header.split(",")[5] == "Changed by" and first.split(",")[5] == "eve"
     old = views.reviews(snapshot_of(small_map()))  # A tribe server too old to keep reviews
     assert not old["available"] and old["changes"] == []
+
+
+# --------------------------------------------------------------------- Map overlays
+
+def test_the_maps_overlays_are_nomads_with_links_by_their_place():
+    network_map = small_map()
+    network_map.links.append(Link("s1", "Gi1/0/3", "s2", "Gi1/0/2"))  # A second link between S1 and S2
+    snapshot = snapshot_of(network_map)
+    drawn = views.topology(snapshot, 1, "l2", now=1000.0)
+    assert drawn["overlay"] is None
+    choices = drawn["choices"]
+    assert [item["value"] for item in choices["subnets"]] == ["10.0.0.0/24", "10.1.0.0/24"]
+    assert "stp" not in [item["value"] for item in choices["checks"]]  # It reads the switches: never here
+    assert {item["value"] for item in choices["color_by"]} >= {"kind", "site"}
+    overlay = views.topology(snapshot, 1, "l2", now=1000.0, overlay="spof")["overlay"]
+    assert overlay["title"] == "Single points of failure"
+    assert set(overlay["links"]) == {"0", "1", "2"} and overlay["devices"]["s1"]["color"] == "error"
+    assert "click a link" in overlay["summary"][-1]  # Not NOMAD's right-click
+    # A failed link takes the links beside it with it, as NOMAD's line stands for both
+    overlay = views.topology(snapshot, 1, "l2", now=1000.0, overlay="impact", link="1")["overlay"]
+    assert overlay["title"] == "If the 2 links between S1 and S2 fail"
+    assert set(overlay["links"]) == {"1", "2"} and overlay["devices"]["s2"]["color"] == "error"
+    overlay = views.topology(snapshot, 1, "l2", now=1000.0, overlay="impact", argument="s1")["overlay"]
+    assert overlay["title"] == "If S1 fails"
+    assert views.topology(snapshot, 1, "l2", overlay="stp")["overlay"] is None
+    assert views.topology(snapshot, 1, "l2", overlay="vrf", argument="gone")["overlay"] is None
+    assert views.topology(snapshot, 1, "l2", overlay="subnet", argument="not a subnet")["overlay"] is None
+    assert views.topology(snapshot, 1, "l3", overlay="spof")["overlay"] is None  # The physical view's only
+    assert views.topology(snapshot, 1, "l2", overlay="impact", link="9")["overlay"] is None
+
+
+def test_highlight_vlan_keeps_devices_their_own_colors():
+    network_map = small_map()
+    trunk = {"mode": "trunk", "native": 1, "allowed": "1-4094"}
+    network_map.devices["s1"].vlans = [[10, "USERS"]]
+    network_map.devices["s1"].port_vlans = {"Gi1/0/2": dict(trunk)}
+    network_map.devices["s2"].vlans = [[10, "USERS"]]
+    network_map.devices["s2"].port_vlans = {"Gi1/0/1": dict(trunk), "Gi1/0/5": {"mode": "access", "vlan": 10}}
+    snapshot = snapshot_of(network_map)
+    assert views.topology(snapshot, 1, "l2")["choices"]["vlans"] == [{"value": "10", "text": "10 USERS"}]
+    overlay = views.topology(snapshot, 1, "l2", overlay="vlan", argument="10")["overlay"]
+    assert overlay["title"] == "Highlighting VLAN 10 USERS" and overlay["fade"]
+    assert overlay["devices"]["s2"] == {"color": "", "note": "VLAN 10: has it, 1 access port"}
+    assert overlay["links"] == {"1": {"color": "link", "note": "VLAN 10: tagged"}}
+    assert views.topology(snapshot, 1, "l2", overlay="vlan", argument="ten")["overlay"] is None
+
+
+def test_utilization_is_from_the_watchers_counters_and_software_from_the_tribes_targets():
+    from nomad.ipam.store import SoftwareTarget
+    network_map = small_map()
+    network_map.devices["r1"].platform, network_map.devices["r1"].software = "ISR4331", "17.3.1"
+    rates = {(1, "r1", "Gi0/0"): {"in_bps": 9e8, "out_bps": 1e8, "speed": 1000, "at": 1.0, "errors": 4,
+                                  "discards": 0},
+             (1, "s1", "Gi1/0/2"): {"in_bps": 1e6, "out_bps": 1e6, "speed": 1000, "at": 1.0}}
+    snapshot = snapshot_of(network_map, rates=rates, watcher={"available": True, "maps": [1],
+                                                              "counter_interval": 300})
+    overlay = views.topology(snapshot, 1, "l2", overlay="util")["overlay"]
+    assert overlay["links"]["0"]["color"] == "error" and overlay["links"]["0"]["style"] == "dash"
+    assert "4 errors" in overlay["links"]["0"]["note"] and "last 300 s" in overlay["links"]["0"]["note"]
+    assert overlay["links"]["1"]["color"] == "success"
+    quiet = snapshot_of(network_map, watcher={"available": True, "maps": [2]})
+    overlay = views.topology(quiet, 1, "l2", overlay="util")["overlay"]
+    assert "isn't monitoring this map" in overlay["summary"][0] and overlay["tone"] == "warning"
+    snapshot.tribe.targets = [SoftwareTarget("t1", "ISR4331", "17.6.4")]
+    overlay = views.topology(snapshot, 1, "l2", overlay="software")["overlay"]
+    assert overlay["devices"]["r1"]["color"] == "warning" and "17.6.4" in overlay["devices"]["r1"]["note"]
+
+
+def test_rates_keep_errors_and_discards_and_older_histories_gain_them(tmp_path):
+    import sqlite3
+    old = sqlite3.connect(tmp_path / "history.db")
+    old.execute("CREATE TABLE rates (map_id INTEGER, device TEXT, port TEXT, at REAL, in_bps REAL, out_bps REAL, "
+                "speed INTEGER)")
+    old.execute("INSERT INTO rates VALUES (1, 'r1', 'Gi0/0', 100.0, 1.0, 2.0, 1000)")
+    old.commit()
+    old.close()
+    history = HistoryStore(tmp_path / "history.db", clock=lambda: 200.0)
+    history.add_rates([{"map_id": 1, "device": "r1", "port": "Gi0/0", "at": 150.0, "in_bps": 3.0, "out_bps": 4.0,
+                        "speed": 1000, "errors": 7, "discards": 2}])
+    latest = history.latest_rates(0)[(1, "r1", "Gi0/0")]
+    assert (latest["in_bps"], latest["errors"], latest["discards"]) == (3.0, 7, 2)
+    history.close()

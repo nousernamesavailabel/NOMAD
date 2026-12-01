@@ -9,6 +9,7 @@ import io
 import ipaddress
 import time
 
+from . import map_overlays
 from .. import __version__, whats_new as whats_new_notes
 from ..configs import review as config_review
 from ..netmap import checks, details, layout, monitor, monitor_record, traffic_history, tunnels as tunnel_module
@@ -563,13 +564,19 @@ def map_list(snapshot):
             for entry in sorted(snapshot.tribe.maps, key=lambda entry: entry.name.lower())]
 
 
-def topology(snapshot, map_id, view="l2", now=None):
-    """The map drawn as the app draws it: {"nodes", "links", "groups", "tunnels"} with positions (centers)."""
+def topology(snapshot, map_id, view="l2", now=None, overlay="", argument="", link=""):
+    """The map drawn as the app draws it: {"nodes", "links", "groups", "tunnels"} with positions (centers), what its
+    Overlay list offers ("choices"), and on the physical view the overlay asked for ("overlay": map_overlays.to_json,
+    or None)."""
     now = time.time() if now is None else now
     entry = next((item for item in snapshot.tribe.maps if item.id == int(map_id)), None)
     if entry is None:
         return {"error": "No such map.", "maps": map_list(snapshot)}
     network_map = entry.network_map
+    found = {"choices": map_overlays.choices(network_map), "overlay": None}
+    if overlay and view != "l3":
+        built = map_overlays.build(snapshot, entry, overlay, argument, link)
+        found["overlay"] = map_overlays.to_json(built, network_map) if built is not None else None
     if view == "l3":
         from ..netmap.l3 import DEVICE, l3_graph
         nodes, links = l3_graph(network_map)
@@ -589,7 +596,8 @@ def topology(snapshot, map_id, view="l2", now=None):
         lines = [{"a": link.a, "b": link.b, "a_port": link.a_port, "b_port": link.b_port, "kind": "l3"}
                  for link in links]
         return {"map": {"id": entry.id, "name": entry.name}, "view": "l3", "nodes": drawn, "links": lines,
-                "groups": [], "tunnels": [], "maps": map_list(snapshot), "freshness": freshness(snapshot, now)}
+                "groups": [], "tunnels": [], "maps": map_list(snapshot), "freshness": freshness(snapshot, now),
+                **found}
     keys = list(network_map.devices)
     root = network_map.root if network_map.root in network_map.devices else None
     positions = layout.merge_positions(keys, network_map.layout_edges(), dict(network_map.positions), root=root,
@@ -619,7 +627,7 @@ def topology(snapshot, map_id, view="l2", now=None):
                for tunnel in tunnel_module.find(network_map, live_tunnels(snapshot, entry.id))]
     return {"map": {"id": entry.id, "name": entry.name}, "view": "l2", "nodes": drawn, "links": lines,
             "groups": group_boxes(network_map, positions), "tunnels": tunnels, "maps": map_list(snapshot),
-            "freshness": freshness(snapshot, now)}
+            "freshness": freshness(snapshot, now), **found}
 
 
 def node_status(snapshot, map_id, key):

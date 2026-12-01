@@ -288,6 +288,8 @@ On a tribe map, locks are shared with everyone, which needs the tribe server upd
 
 **Overlay** on the top bar shows one thing at a time over the physical view. The rest fades (except with Color By), and a bar over the map says what it found and what each color means. **Show All** or Esc puts the map back.
 
+The NOMAD Dashboard's map has the same overlays, except Spanning Tree (see [Overlays on the map](dashboard.md#overlays-on-the-map)).
+
 | Overlay | What it shows |
 | --- | --- |
 | **Highlight VLAN**, **VRF** or **Subnet** | A subnet's gateways, the switches and links carrying its VLAN, and the switches with hosts in it |

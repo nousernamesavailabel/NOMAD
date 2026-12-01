@@ -88,7 +88,7 @@ The service restarts with the new certificate. **Use Self-Signed** goes back to 
 | --- | --- |
 | **Overview** | Counts of devices up, down, being checked and not monitored, the hosts seen in the last hour (the same number as the Hosts page), what's down now, recent events, each map, the hosts in each subnet on each map, the busiest links and the fullest subnets. A map's subnets are the ones its devices have addresses in. Click a count at the top to see what's behind it. **Down**, **Up**, **Checking / can't check** and **Not monitored** open the Devices page showing just those devices. **Hosts seen** opens the Hosts page, **Syslog errors** opens the Syslog page showing the devices that sent an error or worse, **NetFlow** opens the Traffic page at its NetFlow top talkers, and **Config changes to review** opens the Reviews page showing the changes to review or raised. |
 | **Sites** | A tile for each site on each map. A site with a device down is red and lists the devices. Click a tile to open its map. |
-| **Map** | The tribe map as NOMAD lays it out and draws it, in Physical (L2) or Logical (L3). Each device's outline shows its status once it's monitored. Its box shows its address and response time, how long it has been up or down, and its uptime over the last 24 hours. Links are colored by how busy they are. Tunnels are dashed. Drag to move around, use the mouse wheel to zoom, and click a device for its details. They are the same details NOMAD's Network Map shows, with the Map Watcher's status, the uptime over 24 hours, 7 days and 30 days, and when it was last checked. On the Logical (L3) view, click a subnet to see the devices and hosts in it. **Hide Details** gives the map the whole width. **Full Screen** gives it the whole screen; press Esc or **Exit Full Screen** to come back. |
+| **Map** | The tribe map as NOMAD lays it out and draws it, in Physical (L2) or Logical (L3). Each device's outline shows its status once it's monitored. Its box shows its address and response time, how long it has been up or down, and its uptime over the last 24 hours. Links are colored by how busy they are. Tunnels are dashed. Drag to move around, use the mouse wheel to zoom, and click a device for its details. They are the same details NOMAD's Network Map shows, with the Map Watcher's status, the uptime over 24 hours, 7 days and 30 days, and when it was last checked. On the Logical (L3) view, click a subnet to see the devices and hosts in it. Click a link to see its ports and traffic. **Overlay...** shows the same overlays as NOMAD's Overlay menu (see [Overlays on the map](#overlays-on-the-map)). **Hide Details** gives the map the whole width. **Full Screen** gives it the whole screen; press Esc or **Exit Full Screen** to come back. |
 | **Devices** | Every device with its status, its site, building and room, how long it has been that way, its response time, where it's checked from, and its uptime over 24 hours, 7 days and 30 days. A web server checked on a port says so in **Checked from** ("TCP 443"), with why it's down, or its warning in amber when it answers with a server error. Choose a status at the top right to show only those devices. Site, Building and Room are separate columns, so you can filter on each one with the funnel in its header. |
 | **Events** | The last day: devices going down and coming back, new devices and hosts, links not seen lately, and failed config backups. |
 | **Syslog** | How many syslog messages each device sent in the last day, by severity. Choose **Error or worse** or **Warning or worse** at the top right to show only the devices that sent one. The dashboard never shows the messages themselves. |
@@ -133,6 +133,23 @@ The Map Watcher starts reading them on its next round. NOMAD's [Traffic Graphs](
 
 On the map page, a device's details have a **Graph** link beside each port the Map Watcher reads. It opens that port on the Trends page.
 
+## Overlays on the map
+
+The map page's **Overlay...** list shows the same overlays as the **Overlay** menu on NOMAD's Network Map. They're worked out the same way, from the tribe map and what the Map Watcher has read. They show on the Physical (L2) view, so choosing one switches to it.
+
+- **Checks:** Single Points of Failure, Trunk and Port Problems, Link Speed and Status, Utilization and Errors, Software Targets, VPN Tunnels, Wireless, and Make and Model.
+- **Highlight VLAN:** what carries a VLAN stays bright and the rest fades. Its links are colored by how they carry it.
+- **VRF** and **Subnet:** the devices and links in one. **Other Subnet or Address...** lets you type one that isn't listed.
+- **Color By:** color the devices by kind, model, software version, site, VTP domain or mode, spanning tree mode, AP group, or how they were found.
+
+A bar over the map says what the overlay found and shows its key. Hover over a device or link to see what the overlay says about it. **Show All** (or Esc) takes the overlay off.
+
+To see what one failure would cut off, click a device and choose **What If It Fails?** in its details. For a link, click the link and choose **What If It Fails?** there. If there are several links between the same two devices, it shows what happens if all of them fail, as NOMAD does.
+
+Utilization and Errors uses the counters the Map Watcher reads every few minutes, so it shows only on the maps it monitors. Software Targets uses the targets set on NOMAD's Assets page. Spanning Tree isn't offered, because it has to read the switches when you choose it, and the dashboard never asks the network.
+
+The overlay is part of the page's address, so a bookmark or a kiosk can open the map with it showing.
+
 ## Kiosk mode for a wall screen
 
 Kiosk mode hides the menus and goes through chosen pages in turn.
@@ -142,6 +159,8 @@ Kiosk mode hides the menus and goes through chosen pages in turn.
 3. Change the address to `https://<computer name>:8444/#kiosk?pages=overview,sites,map&every=30`.
 
 `pages` lists the pages to show, and `every` is how many seconds each one stays up. To show one map in the rotation, add `&map=<number>`, using the number from the map page's address.
+
+To show the map with an overlay, add `&overlay=` and, for one that needs a choice, `&arg=`. Copy them from the map page's address after choosing the overlay. For example, `#kiosk?pages=map&map=<number>&overlay=util` keeps Utilization and Errors up.
 
 To keep one page up without switching, list only that page. For example, `#kiosk?pages=map&map=<number>` shows just that map. Without `&map=`, it shows the first map. The page still updates itself as things change, and a device you click stays selected. To stop the switching with more than one page listed, use `every=0`, and only the first page is shown.
 

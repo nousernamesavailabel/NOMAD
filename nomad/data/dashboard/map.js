@@ -1,5 +1,6 @@
 // The NOMAD Dashboard's map: the tribe map drawn in SVG as NOMAD lays it out and paints it (app.css has the colors),
-// with each device's status, links colored by how busy they are, tunnels, and the site / building / room boxes.
+// with each device's status, links colored by how busy they are, tunnels, and the site / building / room boxes, and
+// the overlay chosen (NOMAD's Overlay menu's, worked out by the server: dashboard/map_overlays.py) over it.
 // Drag to pan, wheel to zoom.
 "use strict";
 window.NomadMap = (function () {
@@ -8,16 +9,78 @@ window.NomadMap = (function () {
   const KIND_TAGS = {switch: "SW", router: "RTR", firewall: "FW", wlc: "WLC", ap: "AP", server: "SRV", web: "WEB"};
   const GROUP_KINDS = {site: "Site", building: "Building", room: "Room"};
   const MONITORED = new Set(["up", "down", "unknown", "cant"]);
+  const FADED = 0.22;  // What an overlay that fades leaves unmarked, as NOMAD fades it
+  // An overlay's colors: NOMAD's theme colors by name, else "#rrggbb" as it is
+  const THEME = {error: "var(--down)", warning: "var(--warn)", success: "var(--up)", accent: "var(--accent)",
+    link: "var(--link)", muted: "var(--muted)"};
+  const STATUS_COLORS = {up: "var(--up)", down: "var(--down)", cant: "var(--warn)", unknown: "var(--muted)"};
+  const DASHES = {dash: "8 5", dot: "2 4"};
   // The strip down a device's left side: its rounded corners on the left only
   const STRIP_PATH = `M${R},0 H${STRIP} V${H} H${R} A${R},${R} 0 0 1 0,${H - R} V${R} A${R},${R} 0 0 1 ${R},0 Z`;
 
   function el(tag, attrs, text) {
     const node = document.createElementNS(SVG, tag);
     for (const [name, value] of Object.entries(attrs || {})) {
-      if (value !== undefined && value !== null) node.setAttribute(name, String(value));
+      if (value === undefined || value === null) continue;
+      // Styles through the CSSOM: the page's Content-Security-Policy refuses style attributes
+      if (name === "style") node.style.cssText = String(value);
+      else node.setAttribute(name, String(value));
     }
     if (text !== undefined) node.textContent = text;
     return node;
+  }
+
+  function colorOf(name) {
+    return THEME[name] || name || "";
+  }
+
+  // An overlay's pattern (netmap.overlays.PATTERNS) as an SVG <pattern>, drawn in a color: what tells two values of
+  // the same color apart, as NOMAD's map draws them
+  function patternDef(id, pattern, color) {
+    const ink = `stroke: ${colorOf(color)}`, fill = `fill: ${colorOf(color)}`;
+    const make = (size, transform) => el("pattern", {id, patternUnits: "userSpaceOnUse", width: size, height: size,
+      patternTransform: transform});
+    let node = null;
+    if (pattern === "stripes") {
+      node = make(5, "rotate(45)");
+      node.appendChild(el("line", {x1: 0, y1: 0, x2: 0, y2: 5, style: `${ink}; stroke-width: 2.6`}));
+    } else if (pattern === "cross") {
+      node = make(6, "rotate(45)");
+      node.appendChild(el("line", {x1: 0, y1: 0, x2: 0, y2: 6, style: `${ink}; stroke-width: 1.6`}));
+      node.appendChild(el("line", {x1: 0, y1: 0, x2: 6, y2: 0, style: `${ink}; stroke-width: 1.6`}));
+    } else if (pattern === "lines" || pattern === "bars") {
+      node = make(6);
+      node.appendChild(pattern === "lines" ? el("line", {x1: 0, y1: 3, x2: 6, y2: 3, style: `${ink}; stroke-width: 2.2`})
+        : el("line", {x1: 3, y1: 0, x2: 3, y2: 6, style: `${ink}; stroke-width: 2.2`}));
+    } else if (pattern === "dots") {
+      node = make(12);
+      for (const [cx, cy] of [[3, 3], [9, 3], [0, 9], [6, 9], [12, 9]]) node.appendChild(el("circle", {cx, cy, r: 1.9, style: fill}));
+    } else if (pattern === "checks") {
+      node = make(10);
+      node.appendChild(el("rect", {x: 0, y: 0, width: 5, height: 5, style: fill}));
+      node.appendChild(el("rect", {x: 5, y: 5, width: 5, height: 5, style: fill}));
+    }
+    return node;
+  }
+
+  // A key's square for an overlay's legend entry [color, text, pattern?]: the color plain, or its pattern over a
+  // fainter fill
+  let swatches = 0;
+  function swatch(color, pattern) {
+    const svg = el("svg", {class: "swatch", width: 12, height: 12, viewBox: "0 0 12 12", "aria-hidden": "true"});
+    if (!pattern) {
+      svg.appendChild(el("rect", {x: 1, y: 1, width: 10, height: 10, style: `fill: ${colorOf(color)}`}));
+      return svg;
+    }
+    const id = `swatch-${++swatches}`;
+    const def = patternDef(id, pattern, color);
+    if (def) svg.appendChild(el("defs")).appendChild(def);
+    svg.appendChild(el("rect", {x: 0, y: 0, width: 12, height: 12, style: "fill: var(--panel)"}));
+    svg.appendChild(el("rect", {x: 0, y: 0, width: 12, height: 12, style: `fill: ${colorOf(color)}; fill-opacity: .3`}));
+    if (def) svg.appendChild(el("rect", {x: 0, y: 0, width: 12, height: 12, fill: `url(#${id})`}));
+    svg.appendChild(el("rect", {x: 0.75, y: 0.75, width: 10.5, height: 10.5,
+      style: `fill: none; stroke: ${colorOf(color)}; stroke-width: 1.5`}));
+    return svg;
   }
 
   function utilClass(percent) {
@@ -78,12 +141,31 @@ window.NomadMap = (function () {
     return [[address, ""], second];
   }
 
-  function draw(box, data, onSelect, keep, selectedKey) {
+  // onSelect(node or null) when a device is clicked (or the map, to let go of it); onLink(index of the link in
+  // data.links) when a link is
+  function draw(box, data, onSelect, keep, selectedKey, onLink) {
     box.textContent = "";
     const svg = el("svg", {"aria-label": "Network map", role: "img"});
+    const defs = el("defs");
+    svg.appendChild(defs);
     const world = el("g");
     svg.appendChild(world);
     const nodes = new Map(data.nodes.map((node) => [node.key, node]));
+    const overlay = data.overlay || null;
+    const fades = Boolean(overlay && overlay.fade);
+    const deviceMarks = overlay ? overlay.devices || {} : {};
+    const linkMarks = overlay ? overlay.links || {} : {};
+    const patterns = new Map();  // "color pattern" -> the id of its <pattern> ("" when there's none)
+    const patternFill = (color, pattern) => {
+      const name = `${color} ${pattern}`;
+      if (!patterns.has(name)) {
+        const id = `overlay-pattern-${patterns.size}`;
+        const def = patternDef(id, pattern, color);
+        if (def) defs.appendChild(def);
+        patterns.set(name, def ? id : "");
+      }
+      return patterns.get(name) ? `url(#${patterns.get(name)})` : "";
+    };
 
     for (const group of data.groups || []) {
       const g = el("g", {class: `group ${group.kind || "site"}`});
@@ -93,6 +175,7 @@ window.NomadMap = (function () {
         d: `M${x + 10},${y} H${x + w - 10} A10,10 0 0 1 ${x + w},${y + 10} V${y + band} H${x} V${y + 10} A10,10 0 0 1 ${x + 10},${y} Z`}));
       const inside = data.nodes.filter((n) => n.x >= x && n.x <= x + w && n.y >= y && n.y <= y + group.h);
       const down = inside.filter((n) => n.status === "down").length;
+      if (fades && !inside.some((n) => deviceMarks[n.key])) g.setAttribute("opacity", FADED);
       const name = el("text", {class: "group-name", x: x + 12, y: y + 20}, `▾ ${group.name}`);
       name.appendChild(el("tspan", {class: "group-kind", dx: 10},
         `${GROUP_KINDS[group.kind] || ""}  ·  ${inside.length} device${inside.length === 1 ? "" : "s"}`));
@@ -102,24 +185,56 @@ window.NomadMap = (function () {
     }
     const linkLayer = el("g");
     world.appendChild(linkLayer);
-    for (const link of data.links) {
+    const curve = (a, b) => {
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 - Math.max(40, Math.hypot(b.x - a.x, b.y - a.y) / 6);
+      return `M${a.x},${a.y} Q${mx},${my} ${b.x},${b.y}`;
+    };
+    // A line as an overlay marks it: its color, width and dashes, as NOMAD's map draws it
+    const styleLine = (line, mark, width) => {
+      line.style.cssText = (`stroke: ${colorOf(mark.color)}; stroke-width: ${mark.width || width}px;` +
+        (DASHES[mark.style] ? ` stroke-dasharray: ${DASHES[mark.style]};` : "") + " opacity: 1");
+    };
+    data.links.forEach((link, index) => {
       const a = nodes.get(link.a), b = nodes.get(link.b);
-      if (!a || !b) continue;
-      const line = el("line", {class: `link ${link.unseen ? "unseen" : ""} ${utilClass(link.percent)}`,
+      if (!a || !b) return;
+      const mark = linkMarks[String(index)];
+      const line = el("line", {class: `link ${link.unseen ? "unseen" : ""} ${overlay ? "" : utilClass(link.percent)}`,
         x1: a.x, y1: a.y, x2: b.x, y2: b.y});
+      if (mark) styleLine(line, mark, 3);
+      else if (fades) line.setAttribute("opacity", FADED);
       const tip = `${a.label} ${link.a_port || ""} – ${b.label} ${link.b_port || ""}` +
         (link.percent !== null && link.percent !== undefined ? `\n${link.percent}% used` : "") +
-        (link.unseen ? "\nNot seen on the last read" : "");
-      line.appendChild(el("title", {}, tip));
+        (link.unseen ? "\nNot seen on the last read" : "") + (mark && mark.note ? `\n${mark.note}` : "");
       linkLayer.appendChild(line);
-    }
-    for (const tunnel of data.tunnels || []) {
+      // Wider than the line and unseen, so a link is easy to click
+      const hit = el("line", {class: "link-hit", x1: a.x, y1: a.y, x2: b.x, y2: b.y});
+      hit.appendChild(el("title", {}, tip));
+      hit.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (selected) selected.classList.remove("selected");
+        selected = null;
+        if (onLink) onLink(index);
+      });
+      linkLayer.appendChild(hit);
+    });
+    // The map's tunnels; while VPN Tunnels shows, its own lines stand for them
+    const vpnOverlay = Boolean(overlay && overlay.kind === "vpns");
+    for (const tunnel of vpnOverlay ? [] : data.tunnels || []) {
       const a = nodes.get(tunnel.a), b = nodes.get(tunnel.b);
       if (!a || !b) continue;
-      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 - Math.max(40, Math.hypot(b.x - a.x, b.y - a.y) / 6);
-      const path = el("path", {class: `tunnel ${tunnel.state}`, d: `M${a.x},${a.y} Q${mx},${my} ${b.x},${b.y}`});
+      const path = el("path", {class: `tunnel ${tunnel.state}`, d: curve(a, b), opacity: fades ? FADED : null});
       path.appendChild(el("title", {}, tunnel.text));
       linkLayer.appendChild(path);
+    }
+    // Lines an overlay draws that aren't links: VPN tunnels (curved, as tunnels are) and APs to their controllers
+    for (const extra of overlay ? overlay.lines || [] : []) {
+      const a = nodes.get(extra.a), b = nodes.get(extra.b);
+      if (!a || !b) continue;
+      const line = vpnOverlay ? el("path", {class: "overlay-line", d: curve(a, b)})
+        : el("line", {class: "overlay-line", x1: a.x, y1: a.y, x2: b.x, y2: b.y});
+      styleLine(line, extra, 2.5);
+      if (extra.note) line.appendChild(el("title", {}, extra.note));
+      linkLayer.appendChild(line);
     }
     const nodeLayer = el("g");
     world.appendChild(nodeLayer);
@@ -129,27 +244,41 @@ window.NomadMap = (function () {
       const monitored = !isSubnet && MONITORED.has(node.status);
       const classes = isSubnet ? "subnet" : `kind-${node.kind || "unknown"} ${node.status || "unmonitored"}` +
         (monitored ? " monitored" : "") + (node.stale_text ? " stale" : "");
-      const g = el("g", {class: `node ${classes}`, transform: `translate(${node.x - W / 2},${node.y - H / 2})`,
-        tabindex: 0});
+      // An overlay's mark: its color outranks the kind's and the status's (the status dot still says up or down)
+      const mark = isSubnet ? null : deviceMarks[node.key];
+      const marked = Boolean(mark && mark.color);
+      const g = el("g", {class: `node ${classes}${marked ? " marked" : ""}${mark && mark.pattern ? " patterned" : ""}`,
+        transform: `translate(${node.x - W / 2},${node.y - H / 2})`, tabindex: 0,
+        opacity: fades && !mark ? FADED : null, style: marked ? `color: ${colorOf(mark.color)}` : null});
       g.appendChild(el("rect", {class: "box", width: W, height: H, rx: R}));
       if (isSubnet) {
         g.appendChild(el("text", {class: "name", x: 10, y: 22}, trim(node.label, 22)));
         g.appendChild(el("text", {class: "sub", x: 10, y: 42}, trim(node.detail, 26)));
       } else {
         g.appendChild(el("path", {class: "strip", d: STRIP_PATH}));
-        g.appendChild(el("text", {class: "tag", x: STRIP / 2, y: H / 2 + 4}, KIND_TAGS[node.kind] || "?"));
+        const tag = KIND_TAGS[node.kind] || "?";
+        if (mark && mark.pattern) {  // Its pattern over the strip, and a backing so the tag reads over it
+          const fill = patternFill(mark.color, mark.pattern);
+          if (fill) g.appendChild(el("path", {class: "strip-pattern", d: STRIP_PATH, fill}));
+          const width = tag.length * 7 + 6;
+          g.appendChild(el("rect", {class: "tag-backing", x: (STRIP - width) / 2, y: H / 2 - 8, width, height: 16, rx: 3}));
+        }
+        g.appendChild(el("text", {class: "tag", x: STRIP / 2, y: H / 2 + 4}, tag));
         g.appendChild(el("rect", {class: "tint", width: W, height: H, rx: R}));
         g.appendChild(el("text", {class: "name", x: STRIP + 6, y: 18}, trim(node.label, monitored ? 16 : 18)));
-        detailLines(node).forEach(([text, tone], row) => {
+        const lines = detailLines(node);
+        if (mark && mark.label) lines[1] = [mark.label, ""];  // Make and Model: what it is, under its address
+        lines.forEach(([text, tone], row) => {
           g.appendChild(el("text", {class: `sub ${tone}`, x: STRIP + 6, y: 34 + row * 15}, trim(text, 22)));
         });
         if (monitored) {
           g.appendChild(el("circle", {class: `dot${node.status === "up" && node.problem ? " warn" : ""}`,
-            cx: W - 10, cy: 10, r: 5.5}));
+            cx: W - 10, cy: 10, r: 5.5, style: marked ? `color: ${STATUS_COLORS[node.status] || "var(--muted)"}` : null}));
         }
       }
       const uptimeTip = node.uptime !== null && node.uptime !== undefined ? `\nUp ${node.uptime}% of the last 24 hours` : "";
-      g.appendChild(el("title", {}, node.label + (node.status_text ? ` – ${node.status_text}` : "") + uptimeTip));
+      g.appendChild(el("title", {}, node.label + (node.status_text ? ` – ${node.status_text}` : "") + uptimeTip +
+        (mark && mark.note ? `\n${mark.note}` : "")));
       if (selectedKey && node.key === selectedKey) {
         g.classList.add("selected");
         selected = g;
@@ -178,7 +307,7 @@ window.NomadMap = (function () {
     apply();
     let drag = null;
     svg.addEventListener("pointerdown", (event) => {
-      if (event.target.closest && event.target.closest(".node")) return;
+      if (event.target.closest && event.target.closest(".node, .link-hit")) return;
       drag = {x: event.clientX, y: event.clientY, view: {...view}};
       svg.classList.add("dragging");
       svg.setPointerCapture(event.pointerId);
@@ -218,5 +347,5 @@ window.NomadMap = (function () {
     };
   }
 
-  return {draw};
+  return {draw, swatch, colorOf};
 })();

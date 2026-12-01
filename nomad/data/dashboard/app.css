@@ -211,12 +211,18 @@ th .funnel.active { opacity: 1; color: var(--accent); }
 .map-layout.no-details > .details { display: none; }
 .map-box { position: relative; height: calc(100vh - 190px); min-height: 420px; background: var(--bg);
   border: 1px solid var(--line); border-radius: 3px; overflow: hidden; }
-.map-box svg { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
-.map-box svg.dragging { cursor: grabbing; }
-.map-controls { position: absolute; right: 10px; top: 10px; display: flex; gap: 6px; flex-wrap: wrap;
-  justify-content: flex-end; }
+.map-box > svg { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+.map-box > svg.dragging { cursor: grabbing; }
+.map-overlay svg.swatch { width: 12px; height: 12px; flex: none; }
+/* Over the map's top: its name (full screen only) and the buttons in a row, and under them the overlay's bar */
+.map-top { position: absolute; left: 10px; right: 10px; top: 10px; display: flex; flex-direction: column; gap: 8px;
+  pointer-events: none; }
+.map-top > * { pointer-events: auto; }
+.map-top-row { display: flex; gap: 8px; align-items: flex-start; pointer-events: none; }
+.map-top-row > * { pointer-events: auto; }
+.map-controls { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
 .map-controls .gap { width: 6px; }
-.map-title { display: none; position: absolute; left: 10px; top: 10px; background: var(--panel); border: 1px solid var(--line);
+.map-title { display: none; background: var(--panel); border: 1px solid var(--line);
   border-radius: 3px; padding: 4px 10px; font-weight: 600; }
 .map-legend { position: absolute; left: 10px; bottom: 10px; background: var(--panel); border: 1px solid var(--line);
   border-radius: 3px; padding: 6px 10px; font-size: 12px; display: flex; gap: 12px; flex-wrap: wrap; }
@@ -303,6 +309,27 @@ svg .link.unseen { stroke-dasharray: 6 4 2 4 2 4; opacity: .45; }
 svg .link.util-low { stroke: var(--up); stroke-width: 2; }
 svg .link.util-mid { stroke: var(--warn); stroke-width: 3; }
 svg .link.util-high { stroke: var(--down); stroke-width: 4; }
+svg .link-hit { stroke: transparent; stroke-width: 12; cursor: pointer; }
+svg .link-hit:hover { stroke: var(--selection); stroke-opacity: .12; }
+
+/* Overlays (NOMAD's Overlay menu): a marked device takes the overlay's color, its pattern over the strip; marked
+   links and the overlay's own lines are styled inline; what isn't marked fades */
+svg .node.marked .box { stroke-width: 3; }
+svg .node.marked .strip { fill-opacity: .55; }
+svg .node.patterned .strip { fill-opacity: .27; }
+svg .node.marked .tag { fill: var(--text); }
+svg .node .tag-backing { fill: var(--panel); }
+svg .overlay-line { fill: none; stroke-linecap: round; }
+.map-overlay { align-self: flex-start; max-width: 760px; background: var(--panel); border: 1px solid var(--line); border-radius: 3px; padding: 6px 10px; font-size: 12px;
+  display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: center; }
+.map-overlay .overlay-title { font-weight: 600; }
+.map-overlay .overlay-title.warning { color: var(--warn); }
+.map-overlay .overlay-title.error { color: var(--down); }
+.map-overlay .overlay-key { display: flex; gap: 4px 12px; flex-wrap: wrap; flex-basis: 100%; }
+.map-overlay .overlay-key span { display: inline-flex; align-items: center; gap: 5px; }
+.map-overlay button { padding: 2px 9px; font-size: 12px; margin-left: auto; }
+.map-controls select { max-width: 220px; }
+.details .actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
 svg .tunnel { stroke: var(--up); stroke-width: 2; stroke-dasharray: 7 5; fill: none; stroke-linecap: round; }
 svg .tunnel.down { stroke: var(--down); }
 svg .tunnel.negotiating { stroke: var(--warn); }

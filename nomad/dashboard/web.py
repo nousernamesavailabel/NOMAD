@@ -5,7 +5,7 @@
     POST /api/login {"user", "password"}  signs in: sets the session cookie (HttpOnly, Secure, SameSite=Strict)
     POST /api/logout                    signs out
     GET  /api/me                        who's signed in
-    GET  /api/page/<page>?...           a page's data (views.py)
+    GET  /api/page/<page>?...           a page's data (views.py); the map's takes overlay=, arg= and link= too
     GET  /api/details?map=&key=         a device's (or L3 subnet's) details, as NOMAD's map details pane has them
     GET  /api/series/<port|subnet>?...  a trend's points
     GET  /api/stream                    Server-Sent Events: "revision" each time the data changes
@@ -117,7 +117,9 @@ class DashboardServer:
             if not query.get("id"):
                 return {"maps": maps, "nodes": [], "links": [], "groups": [], "tunnels": [],
                         "freshness": views.freshness(snapshot, time.time())}
-            return views.topology(snapshot, int(query["id"]), query.get("view", "l2"))
+            return views.topology(snapshot, int(query["id"]), query.get("view", "l2"),
+                                  overlay=query.get("overlay", ""), argument=query.get("arg", ""),
+                                  link=query.get("link", ""))
         if name == "trends":
             return views.trends(snapshot)
         if name == "reviews":

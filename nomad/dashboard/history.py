@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS changes (id INTEGER PRIMARY KEY AUTOINCREMENT, map_id
 CREATE INDEX IF NOT EXISTS changes_device ON changes(map_id, key, at);
 CREATE INDEX IF NOT EXISTS changes_at ON changes(at);
 CREATE TABLE IF NOT EXISTS rates (map_id INTEGER, device TEXT, port TEXT, at REAL, in_bps REAL, out_bps REAL,
-    speed INTEGER);
+    speed INTEGER, errors INTEGER, discards INTEGER);
 CREATE INDEX IF NOT EXISTS rates_port ON rates(map_id, device, port, at);
 CREATE INDEX IF NOT EXISTS rates_at ON rates(at);
 CREATE TABLE IF NOT EXISTS rates_hourly (map_id INTEGER, device TEXT, port TEXT, hour INTEGER, sum_in REAL,
@@ -59,6 +59,11 @@ def connect(path, readonly=False):
                 connection.execute("INSERT OR IGNORE INTO subnet_hosts_hourly SELECT '', subnet, hour, sum_total, "
                                    "max_total, samples FROM host_counts_hourly")
                 connection.execute("DROP TABLE host_counts_hourly")
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(rates)")}
+        for column in ("errors", "discards"):  # Up to 2.15.2 it kept neither (the Utilization overlay shows them)
+            if column not in columns:
+                with connection:
+                    connection.execute(f"ALTER TABLE rates ADD COLUMN {column} INTEGER")
     connection.row_factory = sqlite3.Row
     return connection
 
@@ -108,12 +113,15 @@ class HistoryStore:
                 self.db.executemany("INSERT OR IGNORE INTO gaps VALUES (:start_at, :end_at)", gaps)
 
     def add_rates(self, rates):
-        """The watcher's rates ({map_id, device, port, at, in_bps, out_bps, speed}): kept, and added to their hour."""
+        """The watcher's rates ({map_id, device, port, at, in_bps, out_bps, speed}, and errors and discards in the
+        interval when it gives them): kept, and added to their hour."""
         if not rates:
             return
         with self.lock, self.db:
-            self.db.executemany("INSERT INTO rates VALUES (:map_id, :device, :port, :at, :in_bps, :out_bps, :speed)",
-                                rates)
+            self.db.executemany("INSERT INTO rates (map_id, device, port, at, in_bps, out_bps, speed, errors, discards) "
+                                "VALUES (:map_id, :device, :port, :at, :in_bps, :out_bps, :speed, :errors, :discards)",
+                                [dict(rate, errors=rate.get("errors"), discards=rate.get("discards"))
+                                 for rate in rates])
             for rate in rates:
                 hour = int(rate["at"] // 3600)
                 self.db.execute(

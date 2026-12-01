@@ -46,6 +46,7 @@ class TribeData:
     # Config change reviews: {"changes", "reviews", "to_review", "raised", "allow_acknowledge"} (no config text), or
     # {} from a server too old to keep them
     reviews: dict = field(default_factory=dict)
+    targets: list = field(default_factory=list)  # [ipam.targets.SoftwareTarget]: the Software Targets overlay's
     online: bool = False
     error: str = ""
     synced_at: float = 0.0
@@ -138,7 +139,13 @@ class TribeView:
                 subnets.append(SubnetEntry(network.id, subnet.cidr, subnet.name or "", max(1, size),
                                            copy.count_addresses(network.id, block),
                                            str((subnet.fields or {}).get("VLAN", "") or ""), swept))
-        return TribeData(maps=maps, networks=networks, subnets=subnets, sightings=sightings, **extra)
+        try:
+            from ..ipam.targets import TargetStore
+            targets = TargetStore(copy).targets()
+        except Exception as error:  # A copy from before software targets
+            log.debug("No software targets: %s", error)
+            targets = []
+        return TribeData(maps=maps, networks=networks, subnets=subnets, sightings=sightings, targets=targets, **extra)
 
     def wait(self, stop_event):
         """Block until the tribe changes (or about WAIT_SECONDS pass). Returns whether something changed."""

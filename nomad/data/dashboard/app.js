@@ -4,7 +4,7 @@
 (function () {
   const main = document.getElementById("main");
   const state = {page: "", params: {}, sort: {}, filters: {}, picks: {}, picker: null, map: null, mapKeep: {}, refreshTimer: null,
-    kiosk: null, loading: false, selected: null, mapFull: false, browserFull: false, selectTouched: 0,
+    kiosk: null, loading: false, selected: null, selectedLink: null, mapFull: false, browserFull: false, selectTouched: 0,
     detailsHidden: readPref("map-details-hidden") === "1", detailsCache: null};
 
   // This browser's own choices (whether the map's details are hidden): may be refused, so never relied on
@@ -488,8 +488,10 @@
         onclick: () => { location.hash = `#map?id=${id}&view=${code}`; }}, label);
       const box = h("div", {class: "map-box"});
       const details = h("div", {class: "panel details"}, h("h2", {}, "Details"),
-        h("p", {class: "muted"}, "Click a device to see its details."));
+        h("p", {class: "muted"}, "Click a device or link to see its details."));
       const controls = h("div", {class: "map-controls"},
+        overlaySelect(data),
+        h("span", {class: "gap"}),
         h("button", {class: "plain", title: "Zoom in", onclick: () => state.map && state.map.zoom(1 / 1.3)}, "+"),
         h("button", {class: "plain", title: "Zoom out", onclick: () => state.map && state.map.zoom(1.3)}, "−"),
         h("button", {class: "plain", title: "Fit the map", onclick: () => state.map && state.map.fit()}, "Fit"),
@@ -503,19 +505,21 @@
         h("span", {}, status("up", "Up")), h("span", {}, status("down", "Down")),
         h("span", {}, status("unknown", "Checking")), h("span", {}, status("unmonitored", "Not monitored")),
         h("span", {class: "muted"}, "Boxes: up or down for how long (+: at least) · uptime over 24 h"),
-        view === "l2" ? h("span", {class: "muted"}, "Links: green < 50%, amber < 80%, red busier; faint: not seen lately; dashed: tunnels") : null);
+        view === "l2" && !data.overlay ? h("span", {class: "muted"}, "Links: green < 50%, amber < 80%, red busier; faint: not seen lately; dashed: tunnels") : null);
       const wrapper = h("div", {class: `map-layout ${state.detailsHidden ? "no-details" : ""}`}, h("div", {}, box), details);
       setTimeout(() => {
         const keepKey = `${id}:${view}`;
         state.map = window.NomadMap.draw(box, data, (node) => showDetails(details, node), state.mapKeep[keepKey],
-          state.selected);
+          state.selected, (index) => showLink(details, data, index));
         state.mapKeepKey = keepKey;
-        box.appendChild(title);
-        box.appendChild(controls);
+        box.appendChild(h("div", {class: "map-top"}, h("div", {class: "map-top-row"}, title, controls), overlayBar(data)));
         box.appendChild(legend);
+        const link = state.selectedLink;
         if (state.selected) {
           const node = data.nodes.find((item) => item.key === state.selected);
           if (node) showDetails(details, node);
+        } else if (link && link.map === String(id) && link.view === view && data.links[link.index]) {
+          showLink(details, data, link.index);
         }
       });
       return [...notices(data.freshness),
@@ -788,11 +792,12 @@
 
   function showDetails(box, node) {
     if (!node) {
-      state.selected = null;
-      box.replaceChildren(h("h2", {}, "Details"), h("p", {class: "muted"}, "Click a device to see its details."));
+      state.selected = state.selectedLink = null;
+      box.replaceChildren(h("h2", {}, "Details"), h("p", {class: "muted"}, "Click a device or link to see its details."));
       return;
     }
     state.selected = node.key;
+    state.selectedLink = null;
     if (node.node === "hop" || node.node === "star") {  // Traceroute hops: just what the map says of them
       box.replaceChildren(h("h2", {}, node.label), node.detail ? h("p", {class: "muted"}, node.detail) : null);
       return;
@@ -816,6 +821,11 @@
   // A device's details as sections of paragraphs, bold lines and two-column tables, as the app draws them
   function drawDetails(box, node, data, mapId = state.params.id) {
     const parts = [h("h2", {}, data.title)];
+    if (node.node === "device") {  // As the right-click on NOMAD's map offers it
+      parts.push(h("div", {class: "actions"}, h("button", {class: "plain",
+        title: "Show what would be cut off if this device failed (Overlay)",
+        onclick: () => goMap({overlay: "impact", arg: node.key, link: "", view: "l2"})}, "What If It Fails?")));
+    }
     for (const section of data.sections) {
       if (section.title) parts.push(h("h3", {}, section.title));
       for (const block of section.blocks) {
@@ -834,6 +844,107 @@
       }
     }
     box.replaceChildren(...parts);
+  }
+
+  // A link's details (what the map and the Map Watcher know of it, and what the overlay says), with What If It
+  // Fails? for it and the links beside it, as NOMAD's right-click on a line offers it
+  function showLink(box, data, index) {
+    const link = data.links[index];
+    const nodes = new Map(data.nodes.map((node) => [node.key, node]));
+    const a = nodes.get(link.a), b = nodes.get(link.b);
+    if (!a || !b) return;
+    state.selected = null;
+    state.selectedLink = {map: String(state.params.id), view: data.view || "l2", index};
+    const rows = [[a.label, link.a_port || ""], [b.label, link.b_port || ""]];
+    if (link.percent !== null && link.percent !== undefined) rows.push(["Used", `${link.percent}%`]);
+    if (link.in_bps !== null && link.in_bps !== undefined) rows.push(["In / out", `${fmtBits(link.in_bps)} / ${fmtBits(link.out_bps)}`]);
+    if (link.unseen) rows.push(["Seen", "Not on the last read"]);
+    if (link.manual) rows.push(["Added", "By hand"]);
+    const mark = data.overlay && (data.overlay.links || {})[String(index)];
+    const parallel = data.links.filter((other) => (other.a === link.a && other.b === link.b) || (other.a === link.b && other.b === link.a)).length;
+    const parts = [h("h2", {}, `${a.label} – ${b.label}`)];
+    if (data.view !== "l3") {
+      parts.push(h("div", {class: "actions"}, h("button", {class: "plain",
+        title: "Show what would be cut off if this connection failed (Overlay)",
+        onclick: () => goMap({overlay: "impact", arg: "", link: String(index), view: "l2"})},
+      parallel > 1 ? `What If All ${parallel} Links Fail?` : "What If It Fails?")));
+    }
+    parts.push(h("table", {class: "detail-rows labels"}, rows.map(([left, right]) => h("tr", {}, h("td", {}, left), h("td", {}, right)))));
+    if (mark && mark.note) parts.push(h("h3", {}, data.overlay.title), h("p", {class: "detail-text"}, mark.note));
+    box.replaceChildren(...parts);
+  }
+
+  // ----------------------------------------------------------------- Map: overlays
+
+  // Go to another map, view or overlay. On a kiosk the address stays #kiosk... (so the wall screen comes back to it
+  // after a reload): the page just loads with them
+  function goMap(changes) {
+    const params = {...state.params, ...changes};
+    for (const [name, value] of Object.entries(params)) if (value === "" || value === null || value === undefined) delete params[name];
+    if (document.body.classList.contains("kiosk")) {
+      state.params = params;
+      load();
+      return;
+    }
+    location.hash = `#map?${new URLSearchParams(params)}`;
+  }
+
+  function clearOverlay() { goMap({overlay: "", arg: "", link: ""}); }
+
+  // The Overlay list: what NOMAD's Overlay menu offers that the dashboard can show (everything but Spanning Tree,
+  // which reads the switches when it's chosen)
+  function overlaySelect(data) {
+    const choices = data.choices || {};
+    const kind = state.params.overlay || "", arg = state.params.arg || "";
+    const current = kind ? JSON.stringify([kind, arg]) : "";
+    const option = (value, argument, text, tip) => {
+      const code = JSON.stringify([value, argument]);
+      return h("option", {value: code, selected: code === current, title: tip}, text);
+    };
+    const group = (label, items) => items.length ? h("optgroup", {label}, items) : null;
+    const listed = (items) => items.some((item) => JSON.stringify(["subnet", item.value]) === current);
+    const subnets = (choices.subnets || []).map((item) => option("subnet", item.value, item.text));
+    if (kind === "subnet" && arg && !listed(choices.subnets || [])) subnets.unshift(option("subnet", arg, arg));
+    subnets.push(option("subnet", "*", "Other Subnet or Address..."));
+    const vlans = (choices.vlans || []).map((item) => option("vlan", item.value, item.text));
+    if (choices.more_vlans) vlans.push(h("option", {disabled: true}, `...and ${choices.more_vlans} more`));
+    const select = h("select", {"aria-label": "Overlay", title: "Show an overlay on the physical view, as NOMAD's Overlay menu does",
+      onchange: () => {
+        if (!select.value) { clearOverlay(); return; }
+        const [value, argument] = JSON.parse(select.value);
+        if (value === "subnet" && argument === "*") {
+          const typed = window.prompt("Subnet or address to show (10.1.2.0/24, or 10.1.2.5):", "");
+          if (typed && typed.trim()) goMap({overlay: "subnet", arg: typed.trim(), link: "", view: "l2"});
+          else render(state.data);  // Back to what's showing
+          return;
+        }
+        goMap({overlay: value, arg: argument, link: "", view: "l2"});
+      }},
+      h("option", {value: ""}, kind ? "Show All (no overlay)" : "Overlay..."),
+      kind === "impact" && data.overlay ? h("option", {value: current, selected: true, disabled: true}, data.overlay.title) : null,
+      group("Checks", (choices.checks || []).map((item) => option(item.value, "", item.text, item.tip))),
+      group("Highlight VLAN", vlans),
+      group("VRF", (choices.vrfs || []).map((item) => option("vrf", item.value, item.text))),
+      group("Subnet", subnets),
+      group("Color By", (choices.color_by || []).map((item) => option("color", item.value, item.text))));
+    return select;
+  }
+
+  // The bar over the map while an overlay shows: what it is, what it found, its key, and Show All (as NOMAD's bar)
+  function overlayBar(data) {
+    if (!state.params.overlay) return null;
+    const close = h("button", {class: "plain", title: "Take the overlay off (Esc)", onclick: clearOverlay}, "Show All");
+    const shown = data.overlay;
+    if (!shown) {
+      return h("div", {class: "map-overlay"}, h("span", {class: "overlay-title warning"},
+        data.view === "l3" ? "Overlays show on the physical (L2) view" : "That overlay can't be shown on this map"), close);
+    }
+    return h("div", {class: "map-overlay", role: "status"},
+      h("span", {}, h("span", {class: `overlay-title ${shown.tone || ""}`}, shown.title),
+        shown.summary.length ? `: ${shown.summary.join(" · ")}` : ""),
+      close,
+      shown.legend.length ? h("div", {class: "overlay-key"}, shown.legend.map(([color, text, pattern]) =>
+        h("span", {}, window.NomadMap.swatch(color, pattern || ""), text))) : null);
   }
 
   // ----------------------------------------------------------------- Map: details and full screen
@@ -865,7 +976,9 @@
     }
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && state.mapFull && !document.fullscreenElement) setMapFull(false);
+    if (event.key !== "Escape") return;
+    if (state.mapFull && !document.fullscreenElement) setMapFull(false);
+    else if (state.page === "map" && state.params.overlay && !state.picker && !selectBusy()) clearOverlay();
   });
 
   // ----------------------------------------------------------------- Routing and refreshing
@@ -943,7 +1056,7 @@
     state.page = pages[page] ? page : "overview";
     state.params = params;
     state.jump = params.at || "";
-    if (changed) { state.selected = null; main.replaceChildren(h("p", {class: "muted"}, "Loading...")); }
+    if (changed) { state.selected = state.selectedLink = null; main.replaceChildren(h("p", {class: "muted"}, "Loading...")); }
     for (const link of document.querySelectorAll("#nav a")) {
       link.classList.toggle("current", link.dataset.page === state.page);
     }
@@ -997,8 +1110,12 @@
     const show = () => {
       if (state.picker || selectBusy()) return;  // Someone is choosing a filter or from a dropdown: stay until they're done
       state.page = list[index % list.length];
-      state.params = state.page === "map" && params.map ? {id: params.map} : {};
-      state.selected = null;
+      state.params = {};
+      if (state.page === "map" && params.map) {
+        state.params.id = params.map;
+        for (const name of ["view", "overlay", "arg"]) if (params[name]) state.params[name] = params[name];
+      }
+      state.selected = state.selectedLink = null;
       load();
       index++;
     };

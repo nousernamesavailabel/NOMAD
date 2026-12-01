@@ -4,6 +4,11 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.16.0] - 2026-11-30
+
+- **New:** the NOMAD Dashboard's map has the Network Map's overlays. Choose one from **Overlay...** over the map: Single Points of Failure, Trunk and Port Problems, Link Speed, Utilization and Errors, Software Targets, VPN Tunnels, Wireless, Make and Model, Highlight VLAN, a VRF, a subnet, or Color By. Spanning Tree stays in NOMAD.
+- **New:** on the dashboard's map, click a device or a link and choose **What If It Fails?** to see what would be cut off.
+
 ## [2.15.2] - 2026-11-30
 
 - **Fixed:** the Syslog Collector service sometimes failed to start while the Map Watcher was running, because the Map Watcher had taken UDP 514. The Map Watcher now leaves the port to the Collector whenever it's installed, even while it's stopped.

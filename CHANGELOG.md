@@ -6,6 +6,18 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.16.0] - 2026-11-30
+
+### Added
+- **The NOMAD Dashboard's map has the Network Map's overlays.** An **Overlay...** list in the map's buttons offers what NOMAD's Overlay menu does: Single Points of Failure, Trunk and Port Problems, Link Speed and Status, Utilization and Errors, Software Targets, VPN Tunnels, Wireless, Make and Model, Highlight VLAN, a VRF, a subnet (or one typed in), and Color By. The server works each one out with NOMAD's own code (`netmap.overlays`, `vlans.focus`) in the new `dashboard/map_overlays.py`, and sends it with the map (`/api/page/map?...&overlay=&arg=&link=`). `map.js` draws it as NOMAD does: marked devices take the overlay's color (the status dot still says up or down), patterns over the strip past ten values, marked links styled, the rest faded, and the overlay's own lines (VPN tunnels, APs to their controllers). A bar over the map gives its title, what it found and its key, with **Show All** (or Esc). Overlays show on the physical view, like NOMAD's.
+- **What If It Fails? on the dashboard.** A device's details have a **What If It Fails?** button. Links can now be clicked: the details pane shows the link's ports and traffic, with **What If It Fails?** (or **What If All N Links Fail?** for parallel links, as NOMAD's line stands for them all).
+- **Overlays in kiosk mode.** `#kiosk?pages=map&map=<n>&overlay=<kind>&arg=<choice>` keeps a map up with an overlay. Choosing an overlay on a kiosk keeps its `#kiosk` address.
+
+### Changed
+- The dashboard's history keeps each port reading's errors and discards (the Map Watcher already read them), so Utilization and Errors marks links with errors. An older `history.db` gains the two columns when the service starts.
+- The dashboard's tribe copy reads the software targets for the Software Targets overlay (`TribeData.targets`).
+- Spanning Tree isn't offered on the dashboard: it reads the switches when it's chosen, and the dashboard never asks the network.
+
 ## [2.15.2] - 2026-11-30
 
 ### Fixed
