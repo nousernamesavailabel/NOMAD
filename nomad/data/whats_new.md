@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.16.1] - 2026-11-30
+
+- **Fixed:** in a Network Map PDF, the names, addresses and status lines on the devices ran over each other and couldn't be read. The SVG export drew them too small.
+
 ## [2.16.0] - 2026-11-30
 
 - **New:** the NOMAD Dashboard's map has the Network Map's overlays. Choose one from **Overlay...** over the map: Single Points of Failure, Trunk and Port Problems, Link Speed, Utilization and Errors, Software Targets, VPN Tunnels, Wireless, Make and Model, Highlight VLAN, a VRF, a subnet, or Color By. Spanning Tree stays in NOMAD.

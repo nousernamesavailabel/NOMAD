@@ -14,7 +14,6 @@ from ..exporting import saving
 from .netmap_view import SWATCH_SIZE, print_colors, printed_html, swatch_image
 from .theme import COLORS
 
-RESOLUTION = 300  # Dots per inch the page is laid out in (the map itself is vector shapes at any zoom)
 MARGIN = 0.4  # Inches round the page's edge
 GAP = 0.12  # Inches between the heading, the bar's text, the key and the map
 
@@ -74,7 +73,10 @@ def write_pdf(view, path, title, bar_html="", legend=(), printing=False):
     source = view.scene().itemsBoundingRect().adjusted(-30, -30, 30, 30)
     with saving(path) as temporary:
         writer = QPdfWriter(temporary)
-        writer.setResolution(RESOLUTION)
+        # Laid out at the screen's dots per inch: the map's fonts are in points, which a device turns into dots by
+        # its own resolution, so at any other the labels come out bigger or smaller than the boxes drawn round them
+        # and run over each other. Everything is vector shapes, so this costs no sharpness.
+        writer.setResolution(view.logicalDpiX())
         writer.setTitle(title)
         writer.setCreator("NOMAD")
         writer.setPageLayout(QPageLayout(page_size(), orientation(source), QMarginsF(0, 0, 0, 0)))

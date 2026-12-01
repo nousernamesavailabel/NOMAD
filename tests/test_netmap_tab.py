@@ -1350,6 +1350,33 @@ def test_pdf_page_draws_a_patterned_key(tab, crawled, tmp_path):
     assert image.pixelColor(5, 5).alpha() == 255  # The background fills the page
 
 
+def test_exports_measure_the_maps_text_as_the_screen_does(tab, crawled, tmp_path, monkeypatch):
+    """The map's fonts are in points; a page or picture at another resolution than the screen's drew every label
+    about 3x the size of its box on the PDF (300 dpi), so names, addresses and status lines ran over each other."""
+    from PyQt5.QtGui import QFont, QFontMetricsF
+    from nomad.ui import netmap_pdf
+    tab.on_crawled(crawled)
+    font = QFont()
+    font.setPointSizeF(9.0)
+    on_screen = QFontMetricsF(font, tab.view).horizontalAdvance("11AB_HSMC_JBER 10.10.10.107")
+    devices = []
+    real_paint = netmap_pdf.paint
+    monkeypatch.setattr(netmap_pdf, "paint", lambda painter, writer, *args: (devices.append(writer),
+                                                                             real_paint(painter, writer, *args)))
+    netmap_pdf.write_pdf(tab.view, tmp_path / "map.pdf", "Lab")
+    seen = []
+    real_render = tab.view.render_scene
+    monkeypatch.setattr(tab.view, "render_scene", lambda painter, *args: (seen.append(painter.device()),
+                                                                          real_render(painter, *args)))
+    tab.view.render_image()
+    tab.view.render_svg(tmp_path / "map.svg")
+    devices += seen[:2]
+    assert len(devices) == 3
+    for device in devices:
+        assert QFontMetricsF(font, device).horizontalAdvance("11AB_HSMC_JBER 10.10.10.107") == \
+            pytest.approx(on_screen, rel=0.02)
+
+
 def test_a_pdf_that_cant_be_saved_says_so(tab, crawled, tmp_path, monkeypatch):
     tab.on_crawled(crawled)
     monkeypatch.setattr(tab, "export_path", lambda *args: tmp_path / "missing" / "map.pdf")

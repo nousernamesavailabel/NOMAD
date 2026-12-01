@@ -6,6 +6,11 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.16.1] - 2026-11-30
+
+### Fixed
+- **Map PDFs were unreadable: labels ran over each other.** The page was laid out at 300 dpi, and the map's fonts are in points, which Qt turns into dots by the device's own resolution, so every label on the map came out about three times the size of the box drawn round it: names, addresses and status lines printed over one another. The page is now laid out at the screen's dots per inch (`write_pdf`), which costs nothing as the map is vector shapes. The SVG export had the same fault the other way (QSvgGenerator's own 72 dpi drew labels at three quarters size) and the PNG on a display scaled past 100%; both now take the screen's resolution too (`MapView.match_screen_dpi`).
+
 ## [2.16.0] - 2026-11-30
 
 ### Added

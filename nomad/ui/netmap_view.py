@@ -2278,6 +2278,7 @@ class MapView(QGraphicsView):
         rect = self.scene().itemsBoundingRect().adjusted(-30, -30, 30, 30)
         size = QSize(max(1, math.ceil(rect.width() * scale)), max(1, math.ceil(rect.height() * scale)))
         image = QImage(size, QImage.Format_ARGB32)
+        self.match_screen_dpi(image)
         image.fill(QColor(COLORS["background"]))
         painter = QPainter(image)
         painter.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
@@ -2292,11 +2293,20 @@ class MapView(QGraphicsView):
         generator.setFileName(str(path))
         generator.setSize(QSize(math.ceil(rect.width()), math.ceil(rect.height())))
         generator.setViewBox(QRectF(0, 0, rect.width(), rect.height()))
+        generator.setResolution(self.logicalDpiX())  # Not its own 72: see match_screen_dpi
         generator.setTitle("Network map")
         painter = QPainter(generator)
         painter.fillRect(QRectF(0, 0, rect.width(), rect.height()), QColor(COLORS["background"]))
         self.render_scene(painter, QRectF(0, 0, rect.width(), rect.height()), rect)
         painter.end()
+
+    def match_screen_dpi(self, image):
+        """Give a picture the screen's dots per inch before the map is drawn on it. The map's fonts are in points,
+        which a device turns into dots by its own resolution, so on any other the labels come out bigger or smaller
+        than the boxes drawn round them (scaling the whole picture up is a transform, which is fine)."""
+        dots_per_meter = round(self.logicalDpiX() / 0.0254)
+        image.setDotsPerMeterX(dots_per_meter)
+        image.setDotsPerMeterY(dots_per_meter)
 
     def render_scene(self, painter, target, source):
         selected = self.scene().selectedItems()
