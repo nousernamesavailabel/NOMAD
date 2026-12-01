@@ -18,6 +18,7 @@ from PyQt5.QtWidgets import QAbstractItemView, QActionGroup, QApplication, QChec
     QAction, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, \
     QShortcut, QSplitter, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget
 
+from ..exporting import write_csv as write_rows_csv
 from ..ipam.client import ADMIN, current_key, is_tribe_server
 from ..ipam.map_compare import DEVICE as DEVICE_ADDRESS, compare_map
 from ..ipam.reconcile import MAC_DIFFERS, NOT_RECORDED
@@ -43,7 +44,7 @@ from ..snmp import V2C
 from ..snmpv3 import is_v3
 from ..terminal.credentials import CredentialError, protect, unprotect
 from .common import OneLineLabel, SortableTableItem, StoppableThread, add_submenu, drop_empty_submenus, \
-    read_only_table, release_thread, run_in_background, set_hint
+    read_only_table, release_thread, run_in_background, set_hint, table_contents
 from .export_progress import error_text, run_export
 from .host_menu import FIND_PORT, HostActions
 from .map_ipam_dialog import RecordDialog
@@ -303,11 +304,15 @@ class NetworkMapTab(QWidget):
         self.export_menu = QMenu(self.export_button)
         self.export_menu.addAction("Picture (PNG)...", self.export_png)
         self.export_menu.addAction("Drawing (SVG)...", self.export_svg)
+        self.export_menu.addAction("Page (PDF)...", self.export_pdf)
+        self.export_menu.addAction("Page for Printing (PDF)...", self.export_print_pdf)
         self.export_menu.addAction("draw.io / Visio (.drawio)...", self.export_drawio)
         self.export_menu.addSeparator()
         self.export_menu.addAction("Devices (CSV)...", lambda: self.export_csv("devices"))
         self.export_menu.addAction("Links (CSV)...", lambda: self.export_csv("links"))
         self.export_menu.addAction("Hosts (CSV)...", lambda: self.export_csv("hosts"))
+        self.export_menu.addAction("VLANs (CSV)...", self.export_vlans_csv)
+        self.export_menu.addAction("VLAN Notes and Warnings (CSV)...", self.export_vlan_checks_csv)
         self.export_button.setMenu(self.export_menu)
         self.compare_button = QToolButton()
         self.compare_button.setText("Compare")
@@ -510,6 +515,7 @@ class NetworkMapTab(QWidget):
         self.vlan_panel.read_requested.connect(self.read_vlans_again)
         self.vlan_panel.vlans_page_requested.connect(self.show_vlans_page)
         self.vlan_panel.carry_requested.connect(self.carry_vlan_from_panel)
+        self.vlan_panel.export_requested.connect(self.export_table)
 
         self.gateway_button.clicked.connect(self.use_gateway)
         self.communities_button.clicked.connect(self.edit_communities)
@@ -2863,9 +2869,9 @@ class NetworkMapTab(QWidget):
             folder = "/".join(group.name.replace("/", "-") for group in self.network_map.group_path(host.device))
         return {"aliases": [host.name] if host.name else [], "name": host.name, "folder": folder}
 
-    def show_device_menu(self, key, position):
+    def show_device_menu(self, key, position, table=None):
         """Right-click on a device: its host actions, then the map's own, grouped into submenus of like items so the
-        menu fits on the screen."""
+        menu fits on the screen. table: the table it was right-clicked in, offered for export."""
         shown = self.displayed_map()
         device = shown.devices.get(key) if shown else None
         if device is None:
@@ -2993,6 +2999,8 @@ class NetworkMapTab(QWidget):
         actions[menu.addAction("Copy Name")] = lambda: QApplication.clipboard().setText(device.label)
         if device.mgmt_ip:
             actions[menu.addAction("Copy Address")] = lambda: QApplication.clipboard().setText(device.mgmt_ip)
+        if table is not None:
+            self.add_table_export(menu, actions, table)
         chosen = menu.exec_(position)
         if chosen in actions:
             actions[chosen]()
@@ -3044,24 +3052,32 @@ class NetworkMapTab(QWidget):
     def show_devices_table_menu(self, position):
         item = self.devices_table.itemAt(position)
         if item is None:
+            menu = QMenu(self)
+            actions = {}
             if self.worker is None:
-                menu = QMenu(self)
-                menu.addAction("Add Device...", lambda: self.add_device())
-                menu.exec_(self.devices_table.viewport().mapToGlobal(position))
+                actions[menu.addAction("Add Device...")] = self.add_device
+            self.add_table_export(menu, actions, self.devices_table)
+            chosen = menu.exec_(self.devices_table.viewport().mapToGlobal(position))
+            if chosen in actions:
+                actions[chosen]()
             return
         self.devices_table.selectRow(item.row())
         key = self.devices_table.item(item.row(), 0).data_object
-        self.show_device_menu(key, self.devices_table.viewport().mapToGlobal(position))
+        self.show_device_menu(key, self.devices_table.viewport().mapToGlobal(position), self.devices_table)
 
     def show_links_table_menu(self, position):
         item = self.links_table.itemAt(position)
         if self.network_map is None:
             return
         if item is None:
+            menu = QMenu(self)
+            actions = {}
             if self.worker is None and len(self.network_map.devices) > 1:
-                menu = QMenu(self)
-                menu.addAction("Add Link...", lambda: self.add_link())
-                menu.exec_(self.links_table.viewport().mapToGlobal(position))
+                actions[menu.addAction("Add Link...")] = self.add_link
+            self.add_table_export(menu, actions, self.links_table)
+            chosen = menu.exec_(self.links_table.viewport().mapToGlobal(position))
+            if chosen in actions:
+                actions[chosen]()
             return
         if not self.links_table.item(item.row(), 0).isSelected():
             self.links_table.clearSelection()
@@ -3084,6 +3100,7 @@ class NetworkMapTab(QWidget):
         if self.worker is None:
             menu.addSeparator()
             self.add_link_actions(menu, actions, [self.links_table.item(row, 0).data_object.link for row in rows])
+        self.add_table_export(menu, actions, self.links_table)
         chosen = menu.exec_(self.links_table.viewport().mapToGlobal(position))
         if chosen in actions:
             actions[chosen]()
@@ -3160,6 +3177,7 @@ class NetworkMapTab(QWidget):
         news = [f"host:{host.mac}" for host in hosts if f"host:{host.mac}" in self.network_map.news]
         if news:
             actions[menu.addAction("Mark as Seen")] = lambda: self.mark_seen(news)
+        self.add_table_export(menu, actions, self.hosts_table)
         chosen = menu.exec_(self.hosts_table.viewport().mapToGlobal(position))
         if chosen in actions:
             actions[chosen]()
@@ -4770,6 +4788,62 @@ class NetworkMapTab(QWidget):
         table = list(rows(self.network_map))  # Read here: the map belongs to the UI thread
         run_export(self, f"Export {which.title()}", lambda progress: export.write_csv(path, columns, table, progress),
                    lambda _: self.window.show_status(f"Saved {path}."),
+                   lambda error: QMessageBox.critical(self, "Export",
+                                                      f"Couldn't save the file:\n\n{error_text(error)}"),
+                   lambda: self.window.show_status("Export cancelled: nothing was saved.", "info"))
+
+    def export_print_pdf(self):
+        self.export_pdf(printing=True)
+
+    def export_pdf(self, printing=False):
+        """The view showing as a PDF page, with the overlay or VLAN showing on it and what the bar over the map says
+        of it (the physical view is drawn while a table's showing, as for the picture). printing: white, for paper."""
+        from .netmap_pdf import write_pdf
+        view = self.current_view()
+        path = self.export_path("Export PDF", " (print).pdf" if printing else ".pdf", "PDF files (*.pdf)")
+        if not path:
+            return
+        name = Path(self.map_path).stem if self.map_path else "Network map"
+        title = f"{name}: {'Logical (L3)' if view is self.l3_view else 'Physical (L2)'}"
+        bar_html, legend = "", []
+        if view is self.view and not self.vlan_bar.isHidden():  # An overlay or VLAN shows on the physical view only
+            bar_html = self.vlan_label.text()
+            if self.view.overlay is not None and patterned(self.view.overlay.legend):
+                legend = list(self.view.overlay.legend)
+        try:
+            write_pdf(view, path, title, bar_html, legend, printing)
+        except OSError as error:
+            QMessageBox.critical(self, "Export PDF", f"Couldn't save the file:\n\n{error_text(error)}")
+            return
+        self.window.show_status(f"Saved the map as {path}.")
+
+    def export_vlans_csv(self):
+        self.export_table(self.vlan_panel.table, "VLANs", shown_only=False)
+
+    def export_vlan_checks_csv(self):
+        self.export_table(self.vlan_panel.checks, "VLAN notes and warnings", shown_only=False)
+
+    def add_table_export(self, menu, actions, table, name=None):
+        """Export to CSV... at the bottom of a table's right-click: the rows it's showing, as it shows them."""
+        shown = sum(not table.isRowHidden(row) for row in range(table.rowCount()))
+        if not shown:
+            return
+        menu.addSeparator()
+        label = "Export to CSV..." if shown == table.rowCount() else f"Export {shown} Shown Rows to CSV..."
+        name = name or self.table_names.get(table, "Table")
+        actions[menu.addAction(label)] = lambda: self.export_table(table, name)
+
+    def export_table(self, table, name, shown_only=True):
+        """Save a table's rows (only those a filter leaves showing, when shown_only) to a CSV file."""
+        header, rows = table_contents(table, shown_only)  # Read here: the table belongs to the UI thread
+        if not rows:
+            self.window.show_status(f"There's nothing in {name} to export.", "info")
+            return
+        path = self.export_path(f"Export {name}", f" {name.lower()}.csv", "CSV files (*.csv)")
+        if not path:
+            return
+        run_export(self, f"Export {name}", lambda progress: write_rows_csv(path, rows, header, progress),
+                   lambda count: self.window.show_status(f"Saved {count} rows to {path}."),
                    lambda error: QMessageBox.critical(self, "Export",
                                                       f"Couldn't save the file:\n\n{error_text(error)}"),
                    lambda: self.window.show_status("Export cancelled: nothing was saved.", "info"))

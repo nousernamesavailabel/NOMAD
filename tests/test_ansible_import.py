@@ -4,16 +4,17 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PyQt5.QtCore import QSettings, Qt
-from PyQt5.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
+from PyQt5.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox, QWidget
 
 from nomad.terminal import ansible_import
-from nomad.terminal.ansible_import import RANGE_WARNING, SKIP_PROTOCOL, AnsibleImportError, Vaulted, \
-    default_folder, expand_pattern, folders_for, host_notes, make_hosts, read_inventory, shared_sessions, \
-    split_port, stale_sessions
+from nomad.terminal.ansible_import import RANGE_WARNING, SKIP_PROTOCOL, AnsibleImportError, Arrangement, Vaulted, \
+    all_folders, default_folder, expand_pattern, folders_for, host_notes, make_hosts, read_inventory, \
+    shared_sessions, split_port, stale_sessions
 from nomad.terminal.sessions import AUTH_PASSWORD, RDP, SSH, TELNET, Credential, Session, SessionStore
 from nomad.terminal.share import REPLACE, SKIP, ImportChoice, import_shared
 from nomad.ui import ansible_import_dialog
-from nomad.ui.ansible_import_dialog import AnsibleImportDialog, LAST_PATH_KEY
+from nomad.ui.ansible_import_dialog import FOLDER, HOST, HOST_ROLE, KIND_ROLE, LAST_PATH_KEY, PATH_ROLE, \
+    AnsibleImportDialog, ArrangeTree
 
 INI = """
 # A comment
@@ -292,6 +293,121 @@ def row_of(dialog, name):
     return next(row for row in dialog.rows if row.host.name == name)
 
 
+def tree_items(dialog):
+    items, stack = [], [dialog.tree.topLevelItem(index) for index in range(dialog.tree.topLevelItemCount())]
+    while stack:
+        item = stack.pop()
+        items.append(item)
+        stack.extend(item.child(index) for index in range(item.childCount()))
+    return items
+
+
+def tree_item(dialog, kind, path, host=None):
+    return next(item for item in tree_items(dialog) if item.data(0, KIND_ROLE) == kind
+                and item.data(0, PATH_ROLE) == path and (host is None or item.data(0, HOST_ROLE) == host))
+
+
+def folders_of(dialog, name, included_only=False):
+    return [placement.folder for placement in row_of(dialog, name).placements
+            if placement.included or not included_only]
+
+
+def test_tree_ticks_choose_what_is_imported(parent, store, tmp_path):
+    path = write(tmp_path / "lab", "hosts", INI)
+    dialog = make_dialog(parent, store, path)
+    root = dialog.tree.topLevelItem(0)
+    assert root.text(0) == "Ansible/lab" and root.checkState(0) == Qt.Checked
+    assert not tree_item(dialog, HOST, "containers", "box1").flags() & Qt.ItemIsUserCheckable  # Skip: nothing to tick
+    # One of core-sw1's two sessions left out: its folder and the host's box are half ticked
+    tree_item(dialog, HOST, "ios/core", "core-sw1.corp").setCheckState(0, Qt.Unchecked)
+    assert folders_of(dialog, "core-sw1.corp", included_only=True) == ["site1/core"]
+    assert tree_item(dialog, FOLDER, "ios/core").checkState(0) == Qt.PartiallyChecked
+    assert root.checkState(0) == Qt.PartiallyChecked
+    position = dialog.positions_by_name()["core-sw1.corp"]
+    assert dialog.table.item(position, dialog.NAME).checkState() == Qt.PartiallyChecked
+    # A whole folder out
+    tree_item(dialog, FOLDER, "site1").setCheckState(0, Qt.Unchecked)
+    assert not row_of(dialog, "acc-a").wanted and not row_of(dialog, "core-sw1.corp").wanted
+    assert dialog.table.item(position, dialog.NAME).checkState() == Qt.Unchecked
+    # Ticking the host in the list brings all its sessions back
+    dialog.table.item(position, dialog.NAME).setCheckState(Qt.Checked)
+    assert folders_of(dialog, "core-sw1.corp", included_only=True) == ["site1/core", "ios/core"]
+    dialog.undo()
+    assert not row_of(dialog, "core-sw1.corp").wanted
+    dialog.do_import()
+    names = {session.name for session in store.sessions}
+    assert "core-sw1.corp" not in names and "acc-a" not in names and "win1" in names
+
+
+def test_dragging_moves_sessions_and_folders(parent, store, tmp_path, monkeypatch):
+    path = write(tmp_path / "lab", "hosts", INI)
+    dialog = make_dialog(parent, store, path)
+    # A session dropped on a folder, and a folder dropped on another
+    dialog.on_dropped([(HOST, "", "jump1")], "windows")
+    assert folders_of(dialog, "jump1") == ["windows"]
+    dialog.on_dropped([(FOLDER, "legacy", "")], "site1")
+    assert folders_of(dialog, "old-sw") == ["site1/legacy"]
+    assert tree_item(dialog, FOLDER, "site1/legacy").isSelected()
+    # Into itself does nothing
+    assert not ArrangeTree.can_drop("site1/legacy", [(FOLDER, "site1", "")])
+    # Rename, a new folder, and a move into it
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Old Gear", True))
+    dialog.rename_folder("site1/legacy")
+    assert folders_of(dialog, "old-sw") == ["site1/Old Gear"]
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Firewalls", True))
+    dialog.new_folder("")
+    assert tree_item(dialog, FOLDER, "Firewalls").text(1) == ""
+    dialog.on_dropped([(HOST, "fw", "pa1")], "Firewalls")
+    assert folders_of(dialog, "pa1") == ["Firewalls"]
+    dialog.do_import()
+    saved = {(session.folder, session.name) for session in store.sessions}
+    assert {("Ansible/lab/windows", "jump1"), ("Ansible/lab/site1/Old Gear", "old-sw"),
+            ("Ansible/lab/Firewalls", "pa1")} <= saved
+    # Importing again starts as arranged, so nothing is new or stale
+    again = make_dialog(parent, store, path)
+    assert folders_of(again, "old-sw") == ["site1/Old Gear"] and again.arranged_label.isVisibleTo(again)
+    assert again.stale_box.isHidden() and all(row.saved for row in again.rows if row.copies)
+    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.Yes)
+    again.reset_arrangement()
+    assert folders_of(again, "old-sw") == ["legacy"] and not again.undo_button.isEnabled()
+
+
+def test_arrangement_changes():
+    host = ansible_import.AnsibleHost(name="sw1", address="sw1", port=0, user="", connection="", network_os="",
+                                      protocol=SSH, groups=["core", "site1", "ios"], paths=[["site1", "core"],
+                                                                                           ["ios", "core"]],
+                                      notes_vars=[])
+    lone = ansible_import.AnsibleHost(name="r1", address="r1", port=0, user="", connection="", network_os="",
+                                      protocol=SSH, groups=["ios"], paths=[["ios"]], notes_vars=[])
+    arrangement = Arrangement()
+    state, made = arrangement.play([host, lone])
+    assert [item.folder for item in state["sw1"]] == ["site1/core", "ios/core"]
+    # Removing ios: sw1 keeps only its site1 session, r1 (nowhere else) moves up to the top
+    assert arrangement.add(state, made, ["remove", "ios"]) == {"sw1", "r1"}
+    assert [item.folder for item in state["sw1"]] == ["site1/core"] and [item.folder for item in state["r1"]] == [""]
+    # A folder moved into itself, or a move to where it already is, isn't kept
+    assert arrangement.add(state, made, ["move_folder", "site1", "site1/core"]) is None
+    assert arrangement.add(state, made, ["move", "r1", "", ""]) is None
+    # Two sessions landing in one folder become one
+    arrangement.add(state, made, ["move", "r1", "", "site1/core"])
+    arrangement.add(state, made, ["rename", "site1", "HQ"])
+    assert [item.folder for item in state["r1"]] == ["HQ/core"]
+    arrangement.add(state, made, ["tick", "r1", "HQ/core", False])
+    arrangement.add(state, made, ["new_folder", "Spare"])
+    assert made == ["Spare"] and sorted(all_folders(state, made)) == ["hq", "hq/core", "spare"]
+    # Played back over the inventory again (with a new host in site1/core), it ends the same
+    newer = ansible_import.AnsibleHost(name="sw2", address="sw2", port=0, user="", connection="", network_os="",
+                                       protocol=SSH, groups=["core", "site1"], paths=[["site1", "core"]],
+                                       notes_vars=[])
+    again, made_again = Arrangement(json.loads(json.dumps(arrangement.ops))).play([host, lone, newer])
+    assert [item.folder for item in again["sw2"]] == ["HQ/core"]  # Follows the renamed group
+    assert [(item.folder, item.included) for item in again["r1"]] == [("HQ/core", False)]
+    assert made_again == ["Spare"]
+    # Undo takes back the last change only
+    arrangement.undo()
+    assert Arrangement(arrangement.ops).play([host, lone])[1] == []
+
+
 def test_dialog_imports_with_folders_protocols_and_credentials(parent, store, tmp_path):
     path = write(tmp_path / "lab", "hosts", INI)
     tacacs = Credential("TACACS", username="jsmith", saved_password=store.vault.protect("pw"))
@@ -299,12 +415,10 @@ def test_dialog_imports_with_folders_protocols_and_credentials(parent, store, tm
     dialog = make_dialog(parent, store, path)
     assert dialog.prefix() == "Ansible/lab" and len(dialog.rows) == 13
     assert row_of(dialog, "box1").copies == []  # Skipped: a docker container
-    # Leave the ios group out: core switches only in site1/core
-    item = next(item for item in dialog.group_items() if item.data(0, Qt.UserRole) == "ios")
-    item.setCheckState(0, Qt.Unchecked)
+    # Remove the ios folder: core switches only in site1/core
+    dialog.change([["remove", "ios"]])
     assert [copy.session.folder for copy in row_of(dialog, "core-sw1.corp").copies] == ["site1/core"]
-    assert all(other.checkState(0) == Qt.Unchecked for other in dialog.group_items()
-               if other.data(0, Qt.UserRole) == "ios")
+    assert "ios" not in [item.data(0, PATH_ROLE) for item in tree_items(dialog)]
     # Every host in access over Telnet, by group
     dialog.set_protocol([row for row in dialog.rows if "access" in row.host.groups], TELNET)
     assert row_of(dialog, "acc-a").combo is None and row_of(dialog, "acc-a").copies[0].session.port == 23
@@ -382,3 +496,49 @@ def test_nomad_own_inventories_read_back_the_same_in_both_formats(tmp_path):
     assert results[0]["core-sw1"] == ("10.0.0.1", 22, "admin", SSH, ("hq/hq_bldg_a",))
     assert results[0]["pa-fw1"] == ("10.0.0.5", 22, "netops", SSH, ("",))
     assert results[0]["lab-box"] == ("198.51.100.7", 2222, "netops", SSH, ("lab",))
+
+
+class FakeDrop:
+    """What ArrangeTree.dropEvent reads from a QDropEvent (a real one only comes from a mouse drag)."""
+
+    def __init__(self, tree, position):
+        self.tree, self.position, self.action, self.accepted = tree, position, None, False
+
+    def source(self):
+        return self.tree
+
+    def pos(self):
+        return self.position
+
+    def setDropAction(self, action):
+        self.action = action
+
+    def accept(self):
+        self.accepted = True
+
+    def ignore(self):
+        self.accepted = False
+
+
+def test_a_drop_on_the_tree_moves_the_selection(parent, store, tmp_path):
+    path = write(tmp_path / "lab", "hosts", INI)
+    dialog = make_dialog(parent, store, path)
+    dialog.show()
+    tree = dialog.tree
+    tree_item(dialog, HOST, "", "jump1").setSelected(True)
+    tree_item(dialog, HOST, "fw", "pa1").setSelected(True)
+    target = tree_item(dialog, FOLDER, "windows")
+    drop = FakeDrop(tree, tree.visualItemRect(target).center())
+    tree.dropEvent(drop)
+    assert drop.accepted and drop.action == Qt.CopyAction  # Copy: Qt mustn't remove the dragged items itself
+    QApplication.processEvents()
+    assert folders_of(dialog, "jump1") == ["windows"] and folders_of(dialog, "pa1") == ["windows"]
+    dialog.undo()  # The two moved together, so one undo puts both back
+    assert folders_of(dialog, "jump1") == [""] and folders_of(dialog, "pa1") == ["fw"]
+    # A folder dropped on a folder inside it stays put
+    tree.clearSelection()
+    tree_item(dialog, FOLDER, "site1").setSelected(True)
+    inside = tree_item(dialog, FOLDER, "site1/core")
+    tree.dropEvent(FakeDrop(tree, tree.visualItemRect(inside).center()))
+    QApplication.processEvents()
+    assert folders_of(dialog, "core-sw1.corp") == ["site1/core", "ios/core"]

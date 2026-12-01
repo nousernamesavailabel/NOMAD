@@ -166,15 +166,19 @@ To import an inventory:
 1. Click **File** > **Import Sessions from Ansible...**. You can also right-click the session list and click **Import from Ansible Inventory...**, or click **Import as Sessions...** on the Ansible Inventory page. To import into a folder you already have, right-click it and click **Import Ansible Inventory Here...**.
 2. Click **File...** or **Folder...** and pick the inventory.
 3. Check **Import into folder**. It starts as `Ansible/` and the inventory's name.
-4. Under **Groups as folders**, untick any group that shouldn't be a folder. A group that only sets `ansible_network_os` (such as `ios`) is a good one to untick.
-5. Check each host's **Protocol**. To change all of a group's hosts at once, right-click the group and click **Set Protocol**.
-6. Pick the **Credential for all**, and change any host that logs in differently in its **Credential** column.
-7. Click **Import**.
+4. Under **Sessions to import**, untick any session or folder you don't want. Unticking a folder leaves out everything in it.
+5. Arrange the sessions the way you want them. Drag a session or a folder onto another folder to move it, or onto empty space to put it in the import folder itself. Right-click a folder to rename it, make a folder inside it, or remove it. A folder that only sets `ansible_network_os` (such as `ios`) is a good one to remove.
+6. Check each host's **Protocol**. To change all the hosts in a folder at once, right-click the folder and click **Set Protocol**.
+7. Pick the **Credential for all**, and change any host that logs in differently in its **Credential** column.
+8. Click **Import**.
 
 Good to know:
 
-- A host gets a session in every group it's in. A host in `site1/core` and in `ios` gets one session in each folder. Untick `ios` and it gets just the one.
-- A host with no group left goes in the import folder itself.
+- A host gets a session in every group it's in. A host in `site1/core` and in `ios` gets one session in each folder. Untick one of them to import just the other.
+- When you remove a folder, its sessions move up into the folder above it. A host that also has a session ticked in another folder just loses the one in the removed folder.
+- Click **Undo** (or press Ctrl+Z) to take back the last move, rename or tick. Click **Reset** to put every session back in its group's folder.
+- NOMAD remembers how you arranged an inventory when you import it. The next time you import it, the sessions start where you put them, and new hosts follow their group (so a new host in a group you renamed goes in the renamed folder).
+- Unticking a host in the list on the right leaves out all its sessions.
 - Each session connects to the host's `ansible_host`, or to its inventory name if that isn't set. The port comes from `ansible_port` when it's the SSH port.
 - The protocol starts from `ansible_connection`. `network_cli`, `ssh`, `netconf` and `httpapi` become SSH, `winrm` and `psrp` become Remote Desktop, and `local` and `docker` hosts are skipped.
 - No passwords are read from the inventory. A host's `ansible_user` is the user name NOMAD asks the password for when the host has no credential.

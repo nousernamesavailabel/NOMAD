@@ -26,6 +26,7 @@ class VlanPanel(QWidget):
     read_requested = pyqtSignal()  # Read VLANs Again
     vlans_page_requested = pyqtSignal(int, str)  # VLAN, VTP domain: show it on Manage > VLANs
     carry_requested = pyqtSignal(int, str)  # VLAN, VTP domain: Carry VLAN to a switch
+    export_requested = pyqtSignal(object, str)  # A table, what to call it: save the rows it shows to a CSV file
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -175,36 +176,51 @@ class VlanPanel(QWidget):
 
     def show_vlan_menu(self, position):
         cell = self.table.itemAt(position)
-        if cell is None:
-            return
-        self.table.selectRow(cell.row())
         menu = QMenu(self)
         actions = {}
-        for button in (self.highlight_button, self.vlans_page_button, self.database_button):
-            action = menu.addAction(button.text())
-            action.setEnabled(button.isEnabled())
-            actions[action] = button.click
-        menu.addSeparator()
-        actions[menu.addAction("Carry It to a Switch...")] = self.carry_selected
+        if cell is not None:
+            self.table.selectRow(cell.row())
+            for button in (self.highlight_button, self.vlans_page_button, self.database_button):
+                action = menu.addAction(button.text())
+                action.setEnabled(button.isEnabled())
+                actions[action] = button.click
+            menu.addSeparator()
+            actions[menu.addAction("Carry It to a Switch...")] = self.carry_selected
+        self.add_export(menu, actions, self.table, "VLANs")
+        if not actions:
+            return
         chosen = menu.exec_(self.table.viewport().mapToGlobal(position))
         if chosen in actions:
             actions[chosen]()
 
     def show_checks_menu(self, position):
         cell = self.checks.itemAt(position)
-        if cell is None:
-            return
-        self.checks.selectRow(cell.row())
-        finding = self.checks.item(cell.row(), 0).data_object
         menu = QMenu(self)
-        show = menu.addAction("Show on Map")
-        show.setEnabled(finding is not None and bool(finding.device))
-        expand = menu.addAction(self.expand_checks_button.text())
+        actions = {}
+        if cell is not None:
+            self.checks.selectRow(cell.row())
+            finding = self.checks.item(cell.row(), 0).data_object
+            show = menu.addAction("Show on Map")
+            show.setEnabled(finding is not None and bool(finding.device))
+            if show.isEnabled():
+                actions[show] = lambda: self.show_finding(cell)
+            actions[menu.addAction(self.expand_checks_button.text())] = self.expand_checks_button.click
+        self.add_export(menu, actions, self.checks, "VLAN notes and warnings")
+        if not actions:
+            return
         chosen = menu.exec_(self.checks.viewport().mapToGlobal(position))
-        if chosen is show and show.isEnabled():
-            self.show_finding(cell)
-        elif chosen is expand:
-            self.expand_checks_button.click()
+        if chosen in actions:
+            actions[chosen]()
+
+    def add_export(self, menu, actions, table, name):
+        """Export to CSV... (the rows the table shows), when it shows any."""
+        shown = sum(not table.isRowHidden(row) for row in range(table.rowCount()))
+        if not shown:
+            return
+        if actions:
+            menu.addSeparator()
+        label = "Export to CSV..." if shown == table.rowCount() else f"Export {shown} Shown Rows to CSV..."
+        actions[menu.addAction(label)] = lambda: self.export_requested.emit(table, name)
 
     def carry_selected(self):
         item = self.selected_item()

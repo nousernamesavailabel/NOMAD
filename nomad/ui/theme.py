@@ -29,6 +29,44 @@ COLORS = {
     "selection": "#ffffff",  # What's selected on the network map: unlike any status or device color there
 }
 
+# The same names for paper: a white page, dark text, and darker accents that read on white and print in gray
+PRINT_COLORS = {
+    "background": "#ffffff",
+    "panel": "#f6f8fa",
+    "panel_alt": "#eaeef2",
+    "input": "#ffffff",
+    "hover": "#eaeef2",
+    "border": "#afb8c1",
+    "text": "#1f2328",
+    "muted": "#57606a",
+    "disabled": "#8c959f",
+    "accent": "#1a7f37",
+    "accent_hover": "#2da44e",
+    "accent_dim": "#aceebb",
+    "on_accent": "#ffffff",
+    "success": "#1a7f37",
+    "warning": "#9a6700",
+    "error": "#cf222e",
+    "link": "#0969da",
+    "warning_background": "#fff8c5",
+    "success_background": "#dafbe1",
+    "selection": "#000000",
+}
+# Bright colors used outside COLORS (device kinds, overlay values, link speeds) and their darker print versions
+PRINT_EXTRA = {
+    "#c792ea": "#8250df", "#4ecdc4": "#0e7c76", "#ff9f43": "#bc4c00", "#f78fb3": "#bf3989", "#a3e635": "#4d7c0f",
+    "#ff79c6": "#d6336c", "#9aa5ff": "#4c56c4",
+}
+
+
+def print_ink():
+    """{dark color: its print color}, lower case "#rrggbb": COLORS' values mapped to PRINT_COLORS', plus
+    PRINT_EXTRA. Built from the dark scheme's values, so call it while COLORS still has them."""
+    ink = {COLORS[name].lower(): PRINT_COLORS[name] for name in COLORS if name in PRINT_COLORS}
+    ink.update(PRINT_EXTRA)
+    return ink
+
+
 STYLESHEET = """
 QMainWindow, QDialog {{ background: {background}; }}
 QToolTip {{ background: {panel_alt}; color: {text}; border: 1px solid {border}; padding: 4px; }}

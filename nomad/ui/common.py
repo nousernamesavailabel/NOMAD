@@ -108,6 +108,26 @@ def fitting_held(view):
     return fitter.held() if fitter is not None else contextlib.nullcontext()
 
 
+def table_contents(table, shown_only=True):
+    """(header, rows) of a QTableWidget as it's showing: its columns that aren't hidden, and its rows in the order
+    they're sorted, leaving out those a filter hides when shown_only. Cells are their text, as the table shows it."""
+    columns = [column for column in range(table.columnCount()) if not table.isColumnHidden(column)]
+    header = []
+    for column in columns:
+        item = table.horizontalHeaderItem(column)
+        header.append(item.text() if item is not None else "")
+    rows = []
+    for row in range(table.rowCount()):
+        if shown_only and table.isRowHidden(row):
+            continue
+        cells = []
+        for column in columns:
+            item = table.item(row, column)
+            cells.append(item.text() if item is not None else "")
+        rows.append(cells)
+    return header, rows
+
+
 def read_only_table(columns):
     """A table of results: rows are selected whole, one at a time, and can't be edited."""
     table = QTableWidget(0, len(columns))

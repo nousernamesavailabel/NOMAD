@@ -1276,3 +1276,140 @@ def test_closing_the_map_watcher_window_while_it_installs(tab, monkeypatch, tmp_
     QThreadPool.globalInstance().waitForDone(5000)
     QApplication.instance().processEvents()  # Its "done" finds no window, and nothing breaks
     main.deleteLater()
+
+
+def test_pdf_export_has_the_overlay_and_its_key(tab, crawled, tmp_path, monkeypatch):
+    from nomad.netmap import overlays
+    from nomad.ui import netmap_pdf
+    tab.on_crawled(crawled)
+    tab.show_overlay(overlays.SPOF)
+    target = tmp_path / "map.pdf"
+    monkeypatch.setattr(tab, "export_path", lambda *args: target)
+    written = []
+    real = netmap_pdf.write_pdf
+    monkeypatch.setattr(netmap_pdf, "write_pdf", lambda *args: (written.append(args), real(*args)))
+    tab.tabs.setCurrentWidget(tab.devices_table)  # A table showing: the physical view is drawn, with its overlay
+    tab.export_pdf()
+    view, path, title, bar_html, legend, printing = written[0]
+    assert not printing
+    assert view is tab.view and path == target and title.endswith(": Physical (L2)")
+    assert "Single Points of Failure" in bar_html or tab.view.overlay.title in bar_html
+    data = target.read_bytes()
+    assert data.startswith(b"%PDF") and b"%%EOF" in data[-32:]
+    assert not list(tmp_path.glob("*.part"))
+    tab.tabs.setCurrentWidget(tab.l3_view)  # The logical view has no overlay
+    tab.export_pdf()
+    assert written[1][0] is tab.l3_view and written[1][2].endswith(": Logical (L3)") and written[1][3] == ""
+    tab.tabs.setCurrentWidget(tab.view)
+    tab.export_print_pdf()
+    assert written[2][1] == target and written[2][5] is True
+
+
+def test_printing_draws_in_print_colors_and_puts_the_screens_back(tab, crawled, tmp_path, monkeypatch):
+    from nomad.netmap import overlays
+    from nomad.ui import netmap_pdf, netmap_view
+    from nomad.ui.theme import COLORS, PRINT_COLORS
+    tab.on_crawled(crawled)
+    tab.show_overlay(overlays.SPEED)
+    screen = dict(COLORS), dict(netmap_view.KIND_COLORS), dict(netmap_view.PATH_STYLES), netmap_view.PATH_GAP
+    seen = []
+    real_paint = netmap_pdf.paint
+
+    def paint(painter, writer, view, source, title, bar_html, legend):
+        seen.append((COLORS["background"], netmap_view.KIND_COLORS[netmap_view.SWITCH], netmap_view.PATH_GAP[0],
+                     netmap_view.mark_color("#ff9f43").name(), bar_html))
+        real_paint(painter, writer, view, source, title, bar_html, legend)
+
+    monkeypatch.setattr(netmap_pdf, "paint", paint)
+    netmap_pdf.write_pdf(tab.view, tmp_path / "print.pdf", "Lab", f"<span style='color:{COLORS['link']}'>x</span>",
+                         printing=True)
+    background, switch, gap, orange, bar_html = seen[0]
+    assert background == PRINT_COLORS["background"] and switch == PRINT_COLORS["link"]
+    assert gap == PRINT_COLORS["error"] and orange == "#bc4c00" and PRINT_COLORS["link"] in bar_html
+    assert (tmp_path / "print.pdf").read_bytes().startswith(b"%PDF")
+    assert (dict(COLORS), dict(netmap_view.KIND_COLORS), dict(netmap_view.PATH_STYLES), netmap_view.PATH_GAP) == screen
+    assert not netmap_view.PRINTING and netmap_view.mark_color("#ff9f43").name() == "#ff9f43"
+    with pytest.raises(RuntimeError), netmap_view.print_colors():  # Put back after an error too
+        raise RuntimeError
+    assert dict(COLORS) == screen[0] and not netmap_view.PRINTING
+
+
+def test_pdf_page_draws_a_patterned_key(tab, crawled, tmp_path):
+    from PyQt5.QtGui import QImage, QPainter
+    from nomad.ui import netmap_pdf
+    tab.on_crawled(crawled)
+    legend = [("#2f81f7", f"Model {number}", "" if number < 10 else "stripes") for number in range(14)]
+    netmap_pdf.write_pdf(tab.view, tmp_path / "key.pdf", "Lab: Physical (L2)", "<b>Color By</b>: 14 models", legend)
+    assert (tmp_path / "key.pdf").read_bytes().startswith(b"%PDF")
+    image = QImage(1100, 850, QImage.Format_ARGB32)  # The same page on a picture, to check it's drawn at all
+    image.fill(0)
+    painter = QPainter(image)
+    source = tab.view.scene().itemsBoundingRect()
+    netmap_pdf.paint(painter, image, tab.view, source, "Lab", "<b>Color By</b>", legend)
+    painter.end()
+    assert image.pixelColor(5, 5).alpha() == 255  # The background fills the page
+
+
+def test_a_pdf_that_cant_be_saved_says_so(tab, crawled, tmp_path, monkeypatch):
+    tab.on_crawled(crawled)
+    monkeypatch.setattr(tab, "export_path", lambda *args: tmp_path / "missing" / "map.pdf")
+    errors = []
+    monkeypatch.setattr(netmap_tab.QMessageBox, "critical", lambda *args: errors.append(args[2]))
+    tab.export_pdf()
+    assert errors and "Couldn't save" in errors[0]
+
+
+def test_table_csv_export_saves_the_rows_shown(tab, crawled, tmp_path, monkeypatch):
+    from nomad.ui.export_progress import wait_for_exports
+    tab.on_crawled(crawled)
+    target = tmp_path / "devices.csv"
+    monkeypatch.setattr(tab, "export_path", lambda *args: target)
+    tab.table_filters[tab.devices_table].set_text("core")
+    shown = [row for row in range(tab.devices_table.rowCount()) if not tab.devices_table.isRowHidden(row)]
+    assert 0 < len(shown) < tab.devices_table.rowCount()
+    menu, actions = QMenu(), {}
+    tab.add_table_export(menu, actions, tab.devices_table)
+    assert [action.text() for action in actions] == [f"Export {len(shown)} Shown Rows to CSV..."]
+    next(iter(actions.values()))()
+    assert wait_for_exports()
+    lines = target.read_text(encoding="utf-8-sig").splitlines()
+    assert lines[0] == ",".join(export.DEVICE_COLUMNS) and len(lines) == 1 + len(shown)
+    assert "core" in lines[1].lower()
+
+
+def test_vlan_tables_export_to_csv(tab, crawled, tmp_path, monkeypatch):
+    from nomad.ui.export_progress import wait_for_exports
+    from nomad.ui.netmap_vlans import CHECK_COLUMNS, VLAN_COLUMNS
+    tab.on_crawled(crawled)
+    assert tab.vlan_panel.table.rowCount()
+    targets = iter([tmp_path / "vlans.csv", tmp_path / "checks.csv"])
+    monkeypatch.setattr(tab, "export_path", lambda *args: next(targets))
+    tab.export_vlans_csv()
+    assert wait_for_exports()
+    lines = (tmp_path / "vlans.csv").read_text(encoding="utf-8-sig").splitlines()
+    assert lines[0] == ",".join(VLAN_COLUMNS) and len(lines) == 1 + tab.vlan_panel.table.rowCount()
+    if tab.vlan_panel.checks.rowCount():
+        tab.export_vlan_checks_csv()
+        assert wait_for_exports()
+        assert (tmp_path / "checks.csv").read_text(encoding="utf-8-sig").startswith(",".join(CHECK_COLUMNS))
+    requested = []
+    tab.vlan_panel.export_requested.disconnect()
+    tab.vlan_panel.export_requested.connect(lambda table, name: requested.append((table, name)))
+    menu, actions = QMenu(), {}
+    tab.vlan_panel.add_export(menu, actions, tab.vlan_panel.table, "VLANs")
+    next(iter(actions.values()))()
+    assert requested == [(tab.vlan_panel.table, "VLANs")]
+
+
+def test_table_contents_leaves_out_hidden_columns_and_rows(app):
+    from nomad.ui.common import read_only_table, table_contents
+    from PyQt5.QtWidgets import QTableWidgetItem
+    table = read_only_table(["A", "B", "C"])
+    table.setRowCount(2)
+    for row in range(2):
+        for column in range(3):
+            table.setItem(row, column, QTableWidgetItem(f"{row}{column}"))
+    table.setColumnHidden(1, True)
+    table.setRowHidden(0, True)
+    assert table_contents(table) == (["A", "C"], [["10", "12"]])
+    assert table_contents(table, shown_only=False)[1] == [["00", "02"], ["10", "12"]]

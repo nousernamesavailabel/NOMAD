@@ -1,7 +1,9 @@
 """The drawing on the Network Map page: devices as boxes you can drag, links with the port at each end, each
 switch's hosts behind a badge that opens into one box per port, and sites and buildings as boxes round their
 devices that can be collapsed into one."""
+import contextlib
 import math
+import re
 import time
 from collections import namedtuple
 
@@ -20,7 +22,7 @@ from ..netmap.monitor_record import not_checked_text, percent_text, short_durati
 from ..netmap.vlans import ACCESS, NATIVE, ONE_END, TAGGED
 from ..netmap.model import AP, AP_DOWN, BUILDING, FIREWALL, GROUP_KINDS, KIND_NAMES, NO_SNMP, ROOM, ROUTER, \
     SERVER, SHARED_PORT_HOSTS, SITE, SNMP, SWITCH, UNREACHABLE, WEB, WLC
-from .theme import COLORS
+from .theme import COLORS, PRINT_COLORS, print_ink
 
 KIND_COLORS = {SWITCH: COLORS["link"], ROUTER: COLORS["accent"], FIREWALL: "#ff9f43", WLC: "#f78fb3",
                AP: "#c792ea", SERVER: "#4ecdc4", WEB: "#9aa5ff"}
@@ -72,9 +74,59 @@ OVERLAY_ORDER = ["error", "warning"]  # A line standing for several links shows 
 DrawingState = namedtuple("DrawingState", "expanded devices groups ports", defaults=((), ()))
 
 
+PRINTING = {}  # While print_colors() draws for paper: {dark color: its print color}
+
+
 def mark_color(name):
-    """An overlay mark's color: a theme color's name ("error") or "#rrggbb"."""
-    return QColor(COLORS.get(name, name))
+    """An overlay mark's color: a theme color's name ("error") or "#rrggbb" (its print color while printing)."""
+    color = COLORS.get(name, name)
+    return QColor(PRINTING.get(color.lower(), color) if isinstance(color, str) else color)
+
+
+def printed(value, ink):
+    """A color table's value (a color, or a tuple starting with one) in its print color."""
+    if isinstance(value, str):
+        return ink.get(value.lower(), value)
+    if isinstance(value, tuple) and value and isinstance(value[0], str):
+        return (ink.get(value[0].lower(), value[0]),) + value[1:]
+    return value
+
+
+HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}(?![0-9a-fA-F])")
+
+
+def printed_html(text):
+    """Rich text made with the dark colors (the bar over the map) in their print colors."""
+    ink = PRINTING or print_ink()
+    return HEX_COLOR.sub(lambda match: ink.get(match.group(0).lower(), match.group(0)), text)
+
+
+@contextlib.contextmanager
+def print_colors():
+    """Draw the map for paper while inside: a white background, dark text and darker colors (the theme's
+    PRINT_COLORS, and the color tables here mapped the same way). Everything is put back after, even on an error;
+    nothing on screen redraws in between, as it's all on the UI thread."""
+    global PATH_GAP, SWATCHES
+    if PRINTING:  # Already printing
+        yield
+        return
+    ink = print_ink()
+    tables = (KIND_COLORS, STATUS_COLORS, VLAN_LINK_COLORS, PATH_STYLES)
+    saved = dict(COLORS), [dict(table) for table in tables], PATH_GAP, SWATCHES
+    COLORS.update(PRINT_COLORS)
+    for table in tables:
+        for key, value in table.items():
+            table[key] = printed(value, ink)
+    PATH_GAP, SWATCHES = printed(PATH_GAP, ink), {}  # Swatches have the panel color in them: made again
+    PRINTING.update(ink)
+    try:
+        yield
+    finally:
+        PRINTING.clear()
+        COLORS.update(saved[0])
+        for table, values in zip(tables, saved[1]):
+            table.update(values)
+        PATH_GAP, SWATCHES = saved[2], saved[3]
 
 
 def draw_pattern(painter, rect, pattern, color, scale=1.0):
@@ -296,7 +348,7 @@ class NodeItem(QGraphicsItem):
         if self.highlight:
             ring = QPainterPath()
             ring.addRoundedRect(rect.adjusted(-6, -6, 6, 6), radius + 4, radius + 4)
-            painter.setPen(QPen(QColor(self.highlight), 5))
+            painter.setPen(QPen(mark_color(self.highlight), 5))
             painter.drawPath(ring)
 
     def draw_selection(self, painter, path, rect, radius):

@@ -1,21 +1,26 @@
 """Import Sessions from Ansible: an inventory file or folder read into terminal (and Remote Desktop) sessions.
 
-Each host becomes a session in every group folder it's in. Groups can be left out of the folders (ones that only set
-ansible_network_os, say), the protocol each host connects with starts as guessed from ansible_connection and can be
-changed by host or by group, and logins work as Import Shared Sessions' do: one saved credential for all, with
-exceptions. Importing the same inventory again matches what's already saved, and lists the sessions in the import
-folder that aren't in the inventory any more, to delete if ticked."""
+Each host becomes a session in every group folder it's in. The tree on the left shows those sessions in their folders:
+tick what to import, and drag sessions or folders to arrange them (or rename, remove and make folders from the
+right-click). Those changes are kept per inventory, so importing it again later puts everything back in the same place.
+The protocol each host connects with starts as guessed from ansible_connection and can be changed by host or by folder,
+and logins work as Import Shared Sessions' do: one saved credential for all, with exceptions. Importing the same
+inventory again matches what's already saved, and lists the sessions in the import folder that aren't in it any more,
+to delete if ticked."""
+import json
 import os
 import time
 from dataclasses import dataclass, field
 
-from PyQt5.QtCore import QSettings, Qt
+from PyQt5.QtCore import QItemSelectionModel, QSettings, Qt, QTimer, pyqtSignal
 from PyQt5.QtWidgets import QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, \
-    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, \
-    QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+    QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, \
+    QPushButton, QSizePolicy, QSplitter, QStyle, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, \
+    QVBoxLayout, QWidget
 
-from ..terminal.ansible_import import CHOICES, FILE_FILTER, SKIP_PROTOCOL, SPECIAL_GROUPS, AnsibleImportError, \
-    default_folder, folders_for, host_notes, make_hosts, read_inventory, shared_sessions, stale_sessions
+from ..terminal.ansible_import import CHOICES, FILE_FILTER, SKIP_PROTOCOL, AnsibleImportError, Arrangement, \
+    all_folders, default_folder, folder_name, host_notes, make_hosts, parent_folder, read_inventory, \
+    shared_sessions, stale_sessions, under
 from ..terminal.sessions import CREDENTIAL_PROTOCOLS, RDP, TELNET, normalize_folder, validate_session
 from ..terminal.share import DUPLICATE_ACTIONS, KEEP_BOTH, MAX_SESSIONS, REPLACE, SKIP, ImportChoice, \
     import_shared, join_folder, root_store, usable_credential
@@ -25,14 +30,53 @@ from .session_share_dialogs import ASK_TEXT, FOLLOW, plural
 
 TITLE = "Import Sessions from Ansible"
 LAST_PATH_KEY = "ansible_import/last_path"
-GROUP_ROLE = Qt.UserRole
+ARRANGEMENTS_KEY = "ansible_import/arrangements"
+MAX_ARRANGEMENTS = 20  # Inventories whose arrangement is remembered
 GUESSED = "\x00guessed"  # Set Protocol: back to what ansible_connection says
 PROTOCOL_TEXT = {SKIP_PROTOCOL: "Skip (don't import)"}
+TOP_TEXT = "(top)"
+
+# The tree: what each item is
+KIND_ROLE = Qt.UserRole
+PATH_ROLE = Qt.UserRole + 1  # A folder's path, or the folder a session is in ("" for the import folder itself)
+HOST_ROLE = Qt.UserRole + 2
+ROOT, FOLDER, HOST = "root", "folder", "host"
 
 
 def remembered():
     """Where the last inventory imported is kept, so importing it again (to sync) starts from it."""
     return QSettings()
+
+
+def _arrangements():
+    try:
+        data = json.loads(str(remembered().value(ARRANGEMENTS_KEY, "") or "{}"))
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def saved_arrangement(path):
+    """The sessions as arranged by hand when this inventory was last imported, or None."""
+    entry = _arrangements().get(os.path.normcase(path))
+    if not isinstance(entry, dict) or not isinstance(entry.get("ops"), list) or not entry["ops"]:
+        return None
+    return Arrangement(entry["ops"])
+
+
+def save_arrangement(path, arrangement):
+    try:
+        data = _arrangements()
+        key = os.path.normcase(path)
+        if arrangement.ops:
+            data[key] = {"ops": arrangement.ops, "when": time.time()}
+        else:
+            data.pop(key, None)
+        newest = sorted(data.items(), key=lambda item: -float(item[1].get("when", 0) if isinstance(item[1], dict)
+                                                             else 0))[:MAX_ARRANGEMENTS]
+        remembered().setValue(ARRANGEMENTS_KEY, json.dumps(dict(newest)))
+    except Exception:  # noqa: BLE001 - remembering the arrangement is a convenience only
+        pass
 
 
 @dataclass
@@ -41,16 +85,100 @@ class HostRow:
     protocol: str
     choice: str = FOLLOW  # FOLLOW, "" to ask when connecting, or a credential id
     duplicate: str = SKIP  # For its sessions already saved
-    included: bool = True
-    copies: list = field(default_factory=list)  # SharedSession, one per folder
+    placements: list = field(default_factory=list)  # Placement: where each of its sessions goes, and if imported
+    copies: list = field(default_factory=list)  # SharedSession, one per placement ([] when skipped)
+    flags: list = field(default_factory=list)  # Whether each copy is imported
     existing: list = field(default_factory=list)  # The saved session each copy matches, or None
     combo: object = None
     protocol_combo: object = None
     duplicate_combo: object = None
 
     @property
+    def wanted(self):
+        return sum(1 for on in self.flags if on)
+
+    @property
     def saved(self):
-        return [item for item in self.existing if item is not None]
+        """The saved sessions its imported copies match."""
+        return [item for item, on in zip(self.existing, self.flags) if item is not None and on]
+
+    def placement(self, folder):
+        folder = folder.lower()
+        return next((item for item in self.placements if item.folder.lower() == folder), None)
+
+
+class ArrangeTree(QTreeWidget):
+    """The sessions to import, in their folders: tick what to import, drag sessions and folders to move them. A drop
+    never moves the items itself: it says what was dropped where (dropped), and the dialog draws the tree again."""
+    dropped = pyqtSignal(list, str)  # [(kind, path, host)], the folder they go in
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.pending = None
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.InternalMove)
+        self.setDefaultDropAction(Qt.MoveAction)
+
+    def dragged(self):
+        """The selected sessions and folders, as (kind, path, host): ones inside a selected folder go with it."""
+        items = [item for item in self.selectedItems() if item.data(0, KIND_ROLE) in (FOLDER, HOST)]
+        folders = [item.data(0, PATH_ROLE) for item in items if item.data(0, KIND_ROLE) == FOLDER]
+        result = []
+        for item in items:
+            kind, path = item.data(0, KIND_ROLE), item.data(0, PATH_ROLE)
+            if kind == FOLDER and any(under(path, other) and other.lower() != path.lower() for other in folders):
+                continue
+            if kind == HOST and any(under(path, other) for other in folders):
+                continue
+            result.append((kind, path, item.data(0, HOST_ROLE) or ""))
+        return result
+
+    def drop_target(self, position):
+        """The folder a drop at position goes in: the folder dropped on, a session's folder, or between folders their
+        parent. Empty space is the import folder itself."""
+        item = self.itemAt(position)
+        if item is None:
+            return ""
+        kind, path = item.data(0, KIND_ROLE), item.data(0, PATH_ROLE) or ""
+        if kind == ROOT:
+            return ""
+        if kind == HOST or self.dropIndicatorPosition() == QAbstractItemView.OnItem:
+            return path
+        return parent_folder(path)
+
+    @staticmethod
+    def can_drop(target, moving):
+        return bool(moving) and not any(kind == FOLDER and under(target, path) for kind, path, _ in moving)
+
+    def dragMoveEvent(self, event):
+        super().dragMoveEvent(event)
+        if event.source() is self and self.can_drop(self.drop_target(event.pos()), self.dragged()):
+            event.setDropAction(Qt.MoveAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        if event.source() is not self:
+            event.ignore()
+            return
+        target, moving = self.drop_target(event.pos()), self.dragged()
+        # As QTreeWidget does after moving items itself: Copy, so the drag doesn't remove the items it started from
+        event.setDropAction(Qt.CopyAction)
+        event.accept()
+        self.setState(QAbstractItemView.NoState)
+        self.viewport().update()
+        if self.can_drop(target, moving):
+            self.pending = (moving, target)
+            QTimer.singleShot(0, self.send_drop)  # Draw the tree again once the drag has finished with its items
+
+    def send_drop(self):
+        pending, self.pending = self.pending, None
+        if pending is not None:
+            self.dropped.emit(*pending)
 
 
 class AnsibleImportDialog(QDialog):
@@ -66,16 +194,20 @@ class AnsibleImportDialog(QDialog):
         self.inventory = None
         self.path = ""
         self.rows = []
-        self.left_out = set()  # Group names that make no folder
+        self.row_by_name = {}
+        self.arrangement = Arrangement()
+        self.made = []  # Empty folders made by hand
+        self.collapsed = set()  # Folders closed in the tree (lower-case paths), kept closed when it's drawn again
         self.stale_ticks = set()  # Session ids ticked to delete
         self.import_result = None
         self.when = time.time()
         self.setWindowTitle(TITLE)
-        self.resize(1150, 760)
+        self.resize(1200, 760)
         layout = QVBoxLayout(self)
-        intro = QLabel("Each host becomes a session in every group it's in, in the group's folder. Untick groups "
-                       "that shouldn't be folders (such as ones that only set ansible_network_os). No passwords are "
-                       "read: pick a saved credential for all the hosts, then change any that log in differently.")
+        intro = QLabel("Each host becomes a session in every group it's in, in the group's folder. On the left, tick "
+                       "the sessions to import, and drag sessions or folders to arrange them (right-click a folder "
+                       "to rename or remove it). No passwords are read: pick a saved credential for all the hosts, "
+                       "then change any that log in differently.")
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
@@ -95,7 +227,7 @@ class AnsibleImportDialog(QDialog):
         self.folder_button.clicked.connect(self.pick_folder)
         source.addWidget(self.folder_button)
         self.reload_button = QPushButton("Reload")
-        self.reload_button.setToolTip("Read the inventory again")
+        self.reload_button.setToolTip("Read the inventory again. Sessions you moved or unticked stay that way.")
         self.reload_button.clicked.connect(self.load_typed)
         source.addWidget(self.reload_button)
         layout.addLayout(source)
@@ -127,22 +259,38 @@ class AnsibleImportDialog(QDialog):
         layout.addLayout(form)
 
         splitter = QSplitter(Qt.Horizontal)
-        groups_box = QWidget()
-        groups_layout = QVBoxLayout(groups_box)
-        groups_layout.setContentsMargins(0, 0, 0, 0)
-        groups_layout.addWidget(QLabel("Groups as folders:"))
-        self.group_tree = QTreeWidget()
-        self.group_tree.setHeaderLabels(["Group", "Hosts"])
-        self.group_tree.setToolTip("Untick a group to make no folder for it: its hosts stay in their other groups' "
-                                   "folders (or the import folder itself). Right-click to set its hosts' protocol.")
-        self.group_tree.setContextMenuPolicy(Qt.CustomContextMenu)
-        groups_layout.addWidget(self.group_tree, 1)
-        splitter.addWidget(groups_box)
+        tree_box = QWidget()
+        tree_layout = QVBoxLayout(tree_box)
+        tree_layout.setContentsMargins(0, 0, 0, 0)
+        tree_bar = QHBoxLayout()
+        tree_bar.addWidget(QLabel("Sessions to import:"), 1)
+        self.undo_button = QPushButton("Undo")
+        self.undo_button.setToolTip("Undo the last move, rename or tick in the tree (Ctrl+Z)")
+        self.undo_button.setShortcut("Ctrl+Z")
+        self.undo_button.clicked.connect(self.undo)
+        tree_bar.addWidget(self.undo_button)
+        self.reset_button = QPushButton("Reset")
+        self.reset_button.setToolTip("Put every session back in its inventory group's folder, all ticked")
+        self.reset_button.clicked.connect(self.reset_arrangement)
+        tree_bar.addWidget(self.reset_button)
+        tree_layout.addLayout(tree_bar)
+        self.arranged_label = QLabel()
+        self.arranged_label.setWordWrap(True)
+        self.arranged_label.hide()
+        tree_layout.addWidget(self.arranged_label)
+        self.tree = ArrangeTree()
+        self.tree.setHeaderLabels(["Folder or session", "Imported"])
+        self.tree.setToolTip("Tick the sessions to import; a folder's tick covers everything in it. Drag sessions or "
+                             "folders onto another folder to move them (onto empty space for the import folder "
+                             "itself). Right-click for more.")
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        tree_layout.addWidget(self.tree, 1)
+        splitter.addWidget(tree_box)
         hosts_box = QWidget()
         hosts_layout = QVBoxLayout(hosts_box)
         hosts_layout.setContentsMargins(0, 0, 0, 0)
         self.filter_input = QLineEdit()
-        self.filter_input.setPlaceholderText("Filter hosts: name, address, group, protocol")
+        self.filter_input.setPlaceholderText("Filter hosts: name, address, group, folder, protocol")
         self.filter_input.setClearButtonEnabled(True)
         self.filter_input.textChanged.connect(self.apply_filter)
         hosts_layout.addWidget(self.filter_input)
@@ -160,7 +308,7 @@ class AnsibleImportDialog(QDialog):
         splitter.addWidget(hosts_box)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 3)
-        splitter.setSizes([260, 840])
+        splitter.setSizes([380, 820])
         layout.addWidget(splitter, 1)
 
         self.stale_box = QGroupBox("No longer in the inventory")
@@ -192,9 +340,14 @@ class AnsibleImportDialog(QDialog):
         self.folder_combo.editTextChanged.connect(self.folder_changed)
         self.table.customContextMenuRequested.connect(self.show_menu)
         self.table.itemChanged.connect(self.on_item_changed)
-        self.group_tree.itemChanged.connect(self.on_group_changed)
-        self.group_tree.customContextMenuRequested.connect(self.show_group_menu)
+        self.tree.itemChanged.connect(self.on_tree_changed)
+        self.tree.customContextMenuRequested.connect(self.show_tree_menu)
+        self.tree.dropped.connect(self.on_dropped)
+        self.tree.itemExpanded.connect(self.on_expanded)
+        self.tree.itemCollapsed.connect(self.on_collapsed)
+        self.tree.currentItemChanged.connect(self.on_tree_current)
         self.stale_list.itemChanged.connect(self.on_stale_changed)
+        self.update_arrange_buttons()
         self.update_summary()
         if not path:
             last = str(remembered().value(LAST_PATH_KEY, "") or "")
@@ -236,8 +389,10 @@ class AnsibleImportDialog(QDialog):
             set_hint(self.warning_label, str(error).split("\n")[0], "warning")
             self.warning_label.show()
             return False
+        new_path = os.path.normpath(os.path.abspath(path))
+        same = bool(self.path) and os.path.normcase(new_path) == os.path.normcase(self.path)
         self.inventory = inventory
-        self.path = os.path.normpath(os.path.abspath(path))
+        self.path = new_path
         try:
             remembered().setValue(LAST_PATH_KEY, self.path)
         except Exception:  # noqa: BLE001 - remembering the path is a convenience only
@@ -246,6 +401,14 @@ class AnsibleImportDialog(QDialog):
             self.folder_combo.blockSignals(True)
             self.folder_combo.setEditText(default_folder(self.path))
             self.folder_combo.blockSignals(False)
+        if not same:  # Reloading keeps what was arranged; another inventory starts from how it was last imported
+            saved = saved_arrangement(self.path)
+            self.arrangement = saved or Arrangement()
+            self.collapsed = set()
+            if saved is not None:
+                set_hint(self.arranged_label, "Arranged as when you last imported this inventory. Click Reset to "
+                                              "start again from its groups.", "info")
+            self.arranged_label.setVisible(saved is not None)
         hosts = make_hosts(inventory)
         old = {row.host.name: row for row in self.rows}
         self.rows = []
@@ -253,13 +416,14 @@ class AnsibleImportDialog(QDialog):
             previous = old.get(host.name)
             row = HostRow(host, host.protocol)
             if previous is not None:  # Reload keeps what was changed by hand
-                row.protocol, row.choice = previous.protocol, previous.choice
-                row.duplicate, row.included = previous.duplicate, previous.included
+                row.protocol, row.choice, row.duplicate = previous.protocol, previous.choice, previous.duplicate
             self.rows.append(row)
-        self.left_out &= set(inventory.groups)
+        self.row_by_name = {row.host.name: row for row in self.rows}
+        self.play()
         self.show_warnings()
-        self.fill_groups()
         self.fill_table()
+        self.fill_tree()
+        self.update_arrange_buttons()
         return True
 
     def show_warnings(self):
@@ -276,85 +440,303 @@ class AnsibleImportDialog(QDialog):
         else:
             self.warning_label.hide()
 
-    # --- Groups
+    # --- Arranging: where the sessions go, and which are imported
 
-    def fill_groups(self):
-        inventory = self.inventory
-        counts = {}
+    def state(self):
+        return {row.host.name: row.placements for row in self.rows}
+
+    def play(self):
+        """Every session placed as the inventory's groups say, with the changes made by hand played over them."""
+        state, self.made = self.arrangement.play([row.host for row in self.rows])
         for row in self.rows:
-            for group in row.host.groups:
-                counts[group] = counts.get(group, 0) + 1
-        self.group_tree.blockSignals(True)
-        self.group_tree.clear()
-        made = [0]
+            row.placements = state[row.host.name]
 
-        def add(parent_item, name, seen):
-            group = inventory.groups.get(name)
-            if group is None or name in seen or made[0] > 5000:
-                return
-            made[0] += 1
-            item = QTreeWidgetItem([name, str(counts.get(name, 0))])
-            item.setData(0, GROUP_ROLE, name)
-            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-            item.setCheckState(0, Qt.Unchecked if name in self.left_out else Qt.Checked)
-            if parent_item is None:
-                self.group_tree.addTopLevelItem(item)
+    def change(self, ops, select=None):
+        """Apply changes made by hand (several at once are undone together). Returns False when nothing changed."""
+        op = ops[0] if len(ops) == 1 else ["batch", ops]
+        changed = self.arrangement.add(self.state(), self.made, op)
+        if changed is None:
+            self.update_tree_checks()  # A tick that changed nothing (an empty folder) goes back
+            return False
+        rows = [self.row_by_name[name] for name in changed if name in self.row_by_name]
+        self.refresh_copies(rows)
+        if all(item[0].startswith("tick") for item in ops):
+            self.update_tree_checks()
+        else:
+            self.fill_tree(select)
+        self.update_arrange_buttons()
+        return True
+
+    def undo(self):
+        if not self.arrangement.ops:
+            return
+        self.arrangement.undo()
+        self.after_replay()
+
+    def reset_arrangement(self):
+        if not self.arrangement.ops:
+            return
+        reply = QMessageBox.question(self, TITLE, "Put every session back in its inventory group's folder, all "
+                                                  "ticked? Every move, rename and untick is undone.",
+                                     QMessageBox.Yes | QMessageBox.No)
+        if reply != QMessageBox.Yes:
+            return
+        self.arrangement = Arrangement()
+        self.arranged_label.hide()
+        self.after_replay()
+
+    def after_replay(self):
+        self.play()
+        self.refresh_copies()
+        self.fill_tree()
+        self.update_arrange_buttons()
+
+    def update_arrange_buttons(self):
+        self.undo_button.setEnabled(bool(self.arrangement.ops))
+        self.reset_button.setEnabled(bool(self.arrangement.ops))
+
+    # --- The tree
+
+    def fill_tree(self, select=None):
+        """Draw the tree from the placements. select: [("host", name, folder) or ("folder", path)] to select."""
+        tree = self.tree
+        scroll = tree.verticalScrollBar().value()
+        tree.blockSignals(True)
+        tree.clear()
+        if self.inventory is None:
+            tree.blockSignals(False)
+            return
+        folder_icon = self.style().standardIcon(QStyle.SP_DirIcon)
+        root = QTreeWidgetItem([self.prefix() or TOP_TEXT, ""])
+        root.setData(0, KIND_ROLE, ROOT)
+        root.setData(0, PATH_ROLE, "")
+        root.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDropEnabled | Qt.ItemIsUserCheckable)
+        root.setCheckState(0, Qt.Checked)
+        root.setIcon(0, folder_icon)
+        root.setToolTip(0, "The import folder. Drop sessions or folders here to put them in it directly.")
+        tree.addTopLevelItem(root)
+        items = {"": root}
+        folders = all_folders(self.state(), self.made)
+        for key in sorted(folders, key=lambda name: name.split("/")):  # Parents before their folders
+            path = folders[key]
+            item = QTreeWidgetItem([folder_name(path), ""])
+            item.setData(0, KIND_ROLE, FOLDER)
+            item.setData(0, PATH_ROLE, path)
+            item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled | Qt.ItemIsDropEnabled
+                          | Qt.ItemIsUserCheckable)
+            item.setCheckState(0, Qt.Checked)
+            item.setIcon(0, folder_icon)
+            items.get(parent_folder(key), root).addChild(item)
+            items[key] = item
+        hosts = {}
+        gray = self.palette().placeholderText()
+        for row in self.rows:
+            skip = row.protocol == SKIP_PROTOCOL
+            target = row.copies[0].session.target() if row.copies else row.host.address
+            details = "Skip" if skip else f"{row.protocol} {target}"
+            for placement in row.placements:
+                item = QTreeWidgetItem([row.host.name, details])
+                item.setData(0, KIND_ROLE, HOST)
+                item.setData(0, PATH_ROLE, placement.folder)
+                item.setData(0, HOST_ROLE, row.host.name)
+                flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled
+                if skip:
+                    item.setForeground(0, gray)
+                    item.setForeground(1, gray)
+                    item.setToolTip(0, "Its protocol is Skip, so it isn't imported. Change its protocol to import "
+                                       "it.")
+                else:
+                    flags |= Qt.ItemIsUserCheckable
+                    item.setCheckState(0, Qt.Checked if placement.included else Qt.Unchecked)
+                item.setFlags(flags)
+                hosts.setdefault(placement.folder.lower(), []).append(item)
+        for key, children in hosts.items():
+            items.get(key, root).addChildren(children)
+        root.setExpanded(True)
+        for key, item in items.items():
+            if key:
+                item.setExpanded(key not in self.collapsed)
+        self.update_tree_checks()
+        tree.blockSignals(False)
+        tree.resizeColumnToContents(0)
+        chosen = self.find_tree_items(items, select or [])
+        if chosen:
+            for item in chosen:
+                item.setSelected(True)
+            tree.setCurrentItem(chosen[0], 0, QItemSelectionModel.NoUpdate)
+            tree.scrollToItem(chosen[0])
+        else:
+            tree.doItemsLayout()
+            tree.verticalScrollBar().setValue(scroll)
+
+    @staticmethod
+    def find_tree_items(items, select):
+        found = []
+        for wanted in select:
+            if wanted[0] == FOLDER:
+                item = items.get(wanted[1].lower())
+                if item is not None:
+                    found.append(item)
             else:
-                parent_item.addChild(item)
-            for child in group.children:
-                add(item, child, (*seen, name))
+                parent = items.get(wanted[2].lower())
+                if parent is None:
+                    continue
+                for index in range(parent.childCount()):
+                    child = parent.child(index)
+                    if child.data(0, KIND_ROLE) == HOST and child.data(0, HOST_ROLE) == wanted[1]:
+                        found.append(child)
+                        break
+        return found
 
-        for name in inventory.groups["all"].children:
-            if name not in SPECIAL_GROUPS:
-                add(None, name, ("all",))
-        self.group_tree.expandAll()
-        self.group_tree.resizeColumnToContents(0)
-        self.group_tree.blockSignals(False)
+    def update_tree_checks(self):
+        """Every tick in the tree from the placements: a folder is ticked when everything in it is, half when some."""
+        root = self.tree.topLevelItem(0)
+        if root is None:
+            return
+        blocked = self.tree.blockSignals(True)
+        self.check_item(root)
+        self.tree.blockSignals(blocked)
 
-    def group_items(self):
-        items, stack = [], [self.group_tree.topLevelItem(index) for index in range(self.group_tree.topLevelItemCount())]
-        while stack:
-            item = stack.pop()
-            items.append(item)
-            stack.extend(item.child(index) for index in range(item.childCount()))
-        return items
+    def check_item(self, item):
+        """(imported, total) sessions in item, setting its tick."""
+        if item.data(0, KIND_ROLE) == HOST:
+            row = self.row_by_name.get(item.data(0, HOST_ROLE))
+            placement = row.placement(item.data(0, PATH_ROLE)) if row is not None else None
+            if placement is None or row.protocol == SKIP_PROTOCOL:
+                return 0, 0
+            state = Qt.Checked if placement.included else Qt.Unchecked
+            if item.checkState(0) != state:
+                item.setCheckState(0, state)
+            return int(placement.included), 1
+        included = total = 0
+        for index in range(item.childCount()):
+            done, count = self.check_item(item.child(index))
+            included += done
+            total += count
+        state = Qt.Unchecked if not included else Qt.Checked if included == total else Qt.PartiallyChecked
+        if item.checkState(0) != state:
+            item.setCheckState(0, state)
+        item.setText(1, f"{included} of {total}" if total else "")
+        return included, total
 
-    def on_group_changed(self, item, column):
+    def on_tree_changed(self, item, column):
         if column != 0:
             return
-        name = item.data(0, GROUP_ROLE)
-        ticked = item.checkState(0) == Qt.Checked
-        if ticked:
-            self.left_out.discard(name)
+        kind, path = item.data(0, KIND_ROLE), item.data(0, PATH_ROLE) or ""
+        on = item.checkState(0) != Qt.Unchecked
+        if kind == HOST:
+            self.change([["tick", item.data(0, HOST_ROLE), path, on]])
         else:
-            self.left_out.add(name)
-        self.group_tree.blockSignals(True)
-        for other in self.group_items():  # A group with several parents shows more than once
-            if other.data(0, GROUP_ROLE) == name:
-                other.setCheckState(0, Qt.Checked if ticked else Qt.Unchecked)
-        self.group_tree.blockSignals(False)
-        self.refresh_copies()
+            self.change([["tick_folder", path, on]])
 
-    def show_group_menu(self, position):
-        item = self.group_tree.itemAt(position)
+    def on_dropped(self, moving, target):
+        self.move_items(moving, target)
+
+    def move_items(self, moving, target):
+        target = normalize_folder(target)
+        ops, select = [], []
+        for kind, path, host in moving:
+            if kind == HOST:
+                ops.append(["move", host, path, target])
+                select.append((HOST, host, target))
+            else:
+                ops.append(["move_folder", path, target])
+                select.append((FOLDER, join_folder(target, folder_name(path))))
+        if ops:
+            self.change(ops, select)
+
+    def on_expanded(self, item):
+        if item.data(0, KIND_ROLE) == FOLDER:
+            self.collapsed.discard(item.data(0, PATH_ROLE).lower())
+
+    def on_collapsed(self, item):
+        if item.data(0, KIND_ROLE) == FOLDER:
+            self.collapsed.add(item.data(0, PATH_ROLE).lower())
+
+    def on_tree_current(self, item, _previous):
+        """A session picked in the tree shows its host in the list."""
+        if item is None or item.data(0, KIND_ROLE) != HOST:
+            return
+        index = self.positions_by_name().get(item.data(0, HOST_ROLE))
+        if index is not None and not self.table.isRowHidden(index):
+            self.table.selectRow(index)
+            self.table.scrollToItem(self.table.item(index, self.NAME))
+
+    def positions_by_name(self):
+        return {row.host.name: index for index, row in enumerate(self.rows)}
+
+    def rows_in(self, path):
+        return [row for row in self.rows if any(under(placement.folder, path) for placement in row.placements)]
+
+    def show_tree_menu(self, position):
+        item = self.tree.itemAt(position)
         if item is None:
             return
-        name = item.data(0, GROUP_ROLE)
-        rows = [row for row in self.rows if name in row.host.groups]
+        kind, path = item.data(0, KIND_ROLE), item.data(0, PATH_ROLE) or ""
+        selected = self.tree.dragged()
         menu = QMenu(self)
         actions = {}
-        protocols = add_submenu(menu, f"Set Protocol for {name}'s Hosts")
-        self.add_protocol_actions(protocols, actions, rows)
-        menu.addSeparator()
-        if name in self.left_out:
-            actions[menu.addAction("Make a Folder for It")] = lambda: item.setCheckState(0, Qt.Checked)
+        if kind in (ROOT, FOLDER):
+            rows = self.rows_in(path)
+            what = "All Hosts" if kind == ROOT else f"{folder_name(path)}'s Hosts"
+            self.add_protocol_actions(add_submenu(menu, f"Set Protocol for {what}"), actions, rows)
+            menu.addSeparator()
+            actions[menu.addAction("New Folder Inside...")] = lambda: self.new_folder(path)
+            if kind == FOLDER:
+                actions[menu.addAction("Rename Folder...")] = lambda: self.rename_folder(path)
+                remove = menu.addAction("Remove Folder, Keep Its Sessions")
+                remove.setToolTip("Its sessions move up a folder. A host that's also imported from another folder "
+                                  "just loses this session.")
+                actions[remove] = lambda: self.change([["remove", path]])
+            menu.addSeparator()
+            actions[menu.addAction("Import Everything in It")] = lambda: self.change([["tick_folder", path, True]])
+            actions[menu.addAction("Leave Everything in It Out")] = \
+                lambda: self.change([["tick_folder", path, False]])
         else:
-            actions[menu.addAction("Make No Folder for It")] = lambda: item.setCheckState(0, Qt.Unchecked)
-        actions[menu.addAction(f"Import Its Hosts ({len(rows)})")] = lambda: self.set_included(rows, True)
-        actions[menu.addAction("Leave Its Hosts Out")] = lambda: self.set_included(rows, False)
-        chosen = menu.exec_(self.group_tree.viewport().mapToGlobal(position))
+            sessions = [entry for entry in selected if entry[0] == HOST] or \
+                [(HOST, path, item.data(0, HOST_ROLE))]
+            rows = list({id(row): row for row in (self.row_by_name.get(host) for _, _, host in sessions)
+                         if row is not None}.values())
+            self.add_protocol_actions(add_submenu(menu, "Set Protocol"), actions, rows)
+            menu.addSeparator()
+            actions[menu.addAction("Import These")] = \
+                lambda: self.change([["tick", host, folder, True] for _, folder, host in sessions])
+            actions[menu.addAction("Leave These Out")] = \
+                lambda: self.change([["tick", host, folder, False] for _, folder, host in sessions])
+        if selected:
+            menu.addSeparator()
+            actions[menu.addAction("Move to Folder...")] = lambda: self.ask_move(selected)
+        if self.arrangement.ops:
+            menu.addSeparator()
+            actions[menu.addAction("Undo")] = self.undo
+        chosen = menu.exec_(self.tree.viewport().mapToGlobal(position))
         if chosen in actions:
             actions[chosen]()
+
+    def folder_choices(self):
+        return [TOP_TEXT] + sorted(all_folders(self.state(), self.made).values(), key=str.lower)
+
+    def ask_move(self, moving):
+        target, ok = QInputDialog.getItem(self, TITLE, "Move to the folder (inside the import folder). Type a new "
+                                                       "one to make it:", self.folder_choices(), 0, True)
+        if not ok:
+            return
+        target = "" if target.strip() == TOP_TEXT else normalize_folder(target)
+        if not ArrangeTree.can_drop(target, moving):
+            QMessageBox.warning(self, TITLE, "A folder can't go inside itself.")
+            return
+        self.move_items(moving, target)
+
+    def new_folder(self, parent):
+        name, ok = QInputDialog.getText(self, TITLE, "New folder's name:")
+        if ok and name.strip():
+            path = join_folder(parent, name.replace("/", "-"))
+            self.change([["new_folder", path]], [(FOLDER, path)])
+
+    def rename_folder(self, path):
+        name, ok = QInputDialog.getText(self, TITLE, "Folder's new name:", text=folder_name(path))
+        if ok and name.strip() and name.strip() != folder_name(path):
+            self.change([["rename", path, name]], [(FOLDER, join_folder(parent_folder(path), name.replace("/", "-")))])
 
     # --- Credential for all
 
@@ -389,6 +771,11 @@ class AnsibleImportDialog(QDialog):
 
     def folder_changed(self):
         self.folder_edited = True
+        root = self.tree.topLevelItem(0)
+        if root is not None:
+            blocked = self.tree.blockSignals(True)
+            root.setText(0, self.prefix() or TOP_TEXT)
+            self.tree.blockSignals(blocked)
         self.refresh_existing()
 
     def fill_table(self):
@@ -399,8 +786,9 @@ class AnsibleImportDialog(QDialog):
             host = row.host
             name = QTableWidgetItem(host.name)
             name.setFlags(name.flags() | Qt.ItemIsUserCheckable)
-            name.setCheckState(Qt.Checked if row.included else Qt.Unchecked)
-            name.setToolTip("Untick to leave this host out.")
+            name.setCheckState(Qt.Checked)
+            name.setToolTip("Untick to leave all of this host's sessions out. To leave out just one, untick it in "
+                            "the tree.")
             self.table.setItem(index, self.NAME, name)
             self.table.setItem(index, self.FOLDERS, QTableWidgetItem(""))
             self.table.setItem(index, self.TARGET, QTableWidgetItem(""))
@@ -432,22 +820,26 @@ class AnsibleImportDialog(QDialog):
         return guess + ". Telnet and Skip need no login; Remote Desktop needs a password credential."
 
     def refresh_copies(self, rows=None):
-        """Work out each host's sessions (one per folder) after its protocol, or the groups left out, changed."""
+        """Work out each host's sessions (one per placement) after its protocol, or where they go, changed."""
         notes_source = self.path
         positions = self.positions()
         for row in self.rows if rows is None else rows:
             notes = host_notes(row.host, notes_source, self.when)
-            row.copies = shared_sessions(row.host, row.protocol, self.left_out, notes)
+            row.copies = shared_sessions(row.host, row.protocol, notes=notes,
+                                         folders=[placement.folder for placement in row.placements])
+            row.flags = [placement.included for placement in row.placements] if row.copies else []
             index = positions[id(row)]
-            folders = [copy.session.folder or "(top)" for copy in row.copies] if row.copies else \
-                ["(top)" if folder == "" else folder for folder in folders_for(row.host, self.left_out)]
             item = self.table.item(index, self.FOLDERS)
             if item is not None:
+                folders = [placement.folder or TOP_TEXT for placement in row.placements if placement.included]
                 self.table.blockSignals(True)
-                item.setText(", ".join(folders))
+                item.setText(", ".join(folders) if folders else "Not imported")
                 item.setToolTip("\n".join(folders))
                 target = row.copies[0].session.target() if row.copies else row.host.address
                 self.table.item(index, self.TARGET).setText(target)
+                on = sum(1 for placement in row.placements if placement.included)
+                self.table.item(index, self.NAME).setCheckState(
+                    Qt.Unchecked if not on else Qt.Checked if on == len(row.placements) else Qt.PartiallyChecked)
                 self.table.blockSignals(False)
             self.render_credential(row, index)
         self.refresh_existing()
@@ -507,7 +899,7 @@ class AnsibleImportDialog(QDialog):
         font = combo.font()
         font.setBold(row.choice != FOLLOW)
         combo.setFont(font)
-        new = len(row.existing) - len(row.saved)
+        new = row.wanted - len(row.saved)
         if row.choice != FOLLOW:
             tip = "An exception: not the credential for all."
         else:
@@ -531,6 +923,7 @@ class AnsibleImportDialog(QDialog):
                 row.protocol_combo.setCurrentIndex(max(0, row.protocol_combo.findData(row.protocol)))
                 row.protocol_combo.blockSignals(False)
         self.refresh_copies(rows)
+        self.fill_tree()  # Skipped sessions have no tick, and each shows its protocol
 
     def row_combo_changed(self):
         combo = self.sender()
@@ -565,7 +958,7 @@ class AnsibleImportDialog(QDialog):
                 if row.duplicate_combo is not None:
                     self.table.removeCellWidget(index, self.DUPLICATE)
                     row.duplicate_combo = None
-                text = "New" if row.copies else ""
+                text = "New" if row.wanted else ""
                 self.table.item(index, self.DUPLICATE).setText(text)
             else:
                 if row.duplicate_combo is None:
@@ -580,9 +973,9 @@ class AnsibleImportDialog(QDialog):
                 row.duplicate_combo.blockSignals(True)
                 row.duplicate_combo.setCurrentIndex(max(0, row.duplicate_combo.findData(row.duplicate)))
                 row.duplicate_combo.blockSignals(False)
-                new = len(row.copies) - len(saved)
+                new = row.wanted - len(saved)
                 row.duplicate_combo.setToolTip(
-                    f"{len(saved)} of its {plural(len(row.copies), 'session')} already saved (same folder, name, "
+                    f"{len(saved)} of its {plural(row.wanted, 'session')} already saved (same folder, name, "
                     "host and protocol)" + (f"; {new} new, added either way." if new else "."))
             self.style_row(row)
         self.table.blockSignals(False)
@@ -607,9 +1000,9 @@ class AnsibleImportDialog(QDialog):
         self.update_summary()
 
     def refresh_stale(self):
-        """Saved sessions in the import folder that no host of the inventory matches: listed unticked, to delete
-        only if ticked."""
-        keep = {saved.id for row in self.rows for saved in row.saved}
+        """Saved sessions in the import folder that no session of the inventory matches (ticked or not): listed
+        unticked, to delete only if ticked."""
+        keep = {saved.id for row in self.rows for saved in row.existing if saved is not None}
         stale = stale_sessions(self.store, self.prefix(), keep) if self.inventory is not None else []
         self.stale_list.blockSignals(True)
         self.stale_list.clear()
@@ -625,8 +1018,8 @@ class AnsibleImportDialog(QDialog):
         if stale:
             self.stale_label.setText(
                 f"{plural(len(stale), 'saved session')} in {self.prefix()} {'isn' if len(stale) == 1 else 'aren'}'t "
-                "in this inventory (or connect differently now). Tick any to delete them when importing; unticked "
-                "ones stay as they are.")
+                "in this inventory (or are in another folder or connect differently now). Tick any to delete them "
+                "when importing; unticked ones stay as they are.")
         self.stale_box.setVisible(bool(stale))
 
     def on_stale_changed(self, item):
@@ -650,18 +1043,12 @@ class AnsibleImportDialog(QDialog):
         return [self.rows[index.row()] for index in self.table.selectionModel().selectedRows()]
 
     def set_included(self, rows, included):
-        positions = self.positions()
-        self.table.blockSignals(True)
-        for row in rows:
-            row.included = included
-            self.table.item(positions[id(row)], self.NAME).setCheckState(Qt.Checked if included else Qt.Unchecked)
-        self.table.blockSignals(False)
-        self.update_summary()
+        """Every session of these hosts imported, or none."""
+        self.change([["tick_hosts", [row.host.name for row in rows], bool(included)]])
 
     def on_item_changed(self, item):
         if item.column() == self.NAME:
-            self.rows[item.row()].included = item.checkState() == Qt.Checked
-            self.update_summary()
+            self.set_included([self.rows[item.row()]], item.checkState() != Qt.Unchecked)
 
     def show_menu(self, position):
         rows = self.selected_rows()
@@ -697,7 +1084,7 @@ class AnsibleImportDialog(QDialog):
         for index, row in enumerate(self.rows):
             host = row.host
             text = " ".join([host.name, host.address, host.user, row.protocol, " ".join(host.groups),
-                             " ".join(copy.session.folder for copy in row.copies)]).lower()
+                             " ".join(placement.folder for placement in row.placements)]).lower()
             self.table.setRowHidden(index, not all(word in text for word in words))
 
     def effective(self, row):
@@ -710,11 +1097,10 @@ class AnsibleImportDialog(QDialog):
     def choices(self):
         result = []
         for row in self.rows:
-            if not row.included:
-                continue
             credential = self.effective(row) or ""
-            for copy in row.copies:
-                result.append(ImportChoice(copy, credential, row.duplicate, username=row.host.user))
+            for copy, on in zip(row.copies, row.flags):
+                if on:
+                    result.append(ImportChoice(copy, credential, row.duplicate, username=row.host.user))
         return result
 
     def update_summary(self, *_):
@@ -724,10 +1110,11 @@ class AnsibleImportDialog(QDialog):
             self.summary_label.setText("Pick an inventory file or folder.")
             self.import_button.setEnabled(False)
             return
-        included = [row for row in self.rows if row.included and row.copies]
         added = replaced = skipped = asking = with_credential = 0
-        for row in included:
-            for saved in row.existing:
+        for row in self.rows:
+            for saved, on in zip(row.existing, row.flags):
+                if not on:
+                    continue
                 if saved is not None and row.duplicate == SKIP:
                     skipped += 1
                 elif saved is not None and row.duplicate == REPLACE:
@@ -739,8 +1126,7 @@ class AnsibleImportDialog(QDialog):
                             with_credential += 1
                         else:
                             asking += 1
-        skipped_hosts = sum(1 for row in self.rows if row.included and not row.copies)
-        left_out = sum(1 for row in self.rows if not row.included)
+        not_imported = sum(1 for row in self.rows if not row.wanted)
         parts = [f"{plural(len(self.rows), 'host')}: {added} session{'' if added == 1 else 's'} to add"]
         if with_credential:
             parts.append(f"{with_credential} with a saved credential")
@@ -753,8 +1139,8 @@ class AnsibleImportDialog(QDialog):
                 + ([f"{skipped} skipped"] if skipped else [])) + "."
         if self.stale_ticks:
             text += f" {plural(len(self.stale_ticks), 'session')} to delete."
-        if skipped_hosts or left_out:
-            text += f" {skipped_hosts + left_out} host{'' if skipped_hosts + left_out == 1 else 's'} not imported."
+        if not_imported:
+            text += f" {not_imported} host{'' if not_imported == 1 else 's'} not imported."
         self.summary_label.setText(text)
         self.import_button.setEnabled(bool(added or replaced or self.stale_ticks))
 
@@ -762,7 +1148,7 @@ class AnsibleImportDialog(QDialog):
         choices = self.choices()
         if len(choices) > MAX_SESSIONS:
             QMessageBox.warning(self, TITLE, f"This makes {len(choices)} sessions; NOMAD imports up to "
-                                             f"{MAX_SESSIONS} at once. Leave some hosts or groups out.")
+                                             f"{MAX_SESSIONS} at once. Untick some sessions or folders.")
             return
         bad = []
         for choice in choices:
@@ -785,6 +1171,7 @@ class AnsibleImportDialog(QDialog):
         except OSError as error:
             QMessageBox.critical(self, TITLE, f"Couldn't save the sessions:\n\n{error}")
             return
+        save_arrangement(self.path, self.arrangement)
         self.accept()
 
 

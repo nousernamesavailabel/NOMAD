@@ -8,8 +8,9 @@ written and flagged. Vault-encrypted values and files are skipped, and no passwo
 into a session: a host's ansible_user only fills in the user name.
 
 A host becomes one session in every group it's in (the group's folder, with the group's parents above it), so the
-sessions sit in the same folders the inventory's groups do. Groups left out (such as ones that only set
-ansible_network_os) add no folder; a host with no group left goes in the top folder.
+sessions sit in the same folders the inventory's groups do; a host in no group goes in the top folder. The sessions
+can then be moved, ticked and unticked by hand (Arrangement), and those changes are kept per inventory so importing it
+again later lands everything in the same place.
 """
 import ast
 import json
@@ -894,11 +895,239 @@ def make_session(host, protocol, folder, notes=""):
     return session
 
 
-def shared_sessions(host, protocol, left_out=(), notes=""):
-    """The SharedSessions (one per folder) a host becomes, or [] when it's skipped."""
+def shared_sessions(host, protocol, left_out=(), notes="", folders=None):
+    """The SharedSessions (one per folder) a host becomes, or [] when it's skipped. folders: where its sessions go,
+    when they've been moved by hand (folders_for otherwise)."""
     if protocol not in (SSH, TELNET, RDP):
         return []
-    return [SharedSession(make_session(host, protocol, folder, notes)) for folder in folders_for(host, left_out)]
+    if folders is None:
+        folders = folders_for(host, left_out)
+    return [SharedSession(make_session(host, protocol, folder, notes)) for folder in folders]
+
+
+# ----------------------------------------------------------------- Arranging the sessions by hand
+
+MAX_OPS = 5000  # Changes kept for one inventory
+
+
+@dataclass
+class Placement:
+    """One of a host's sessions: the folder it goes in (inside the import folder) and whether it's imported."""
+    folder: str
+    included: bool = True
+
+
+def under(folder, path):
+    """True when folder is path or inside it ("" holds everything)."""
+    folder, path = folder.lower(), path.lower()
+    return not path or folder == path or folder.startswith(path + "/")
+
+
+def parent_folder(path):
+    return path.rpartition("/")[0]
+
+
+def folder_name(path):
+    return path.rpartition("/")[2]
+
+
+def moved_folder(folder, old, new):
+    """folder (inside old, or old itself) with old swapped for new."""
+    rest = folder[len(old):].strip("/")
+    return normalize_folder("/".join(part for part in (new, rest) if part))
+
+
+def _merge(placements):
+    """One placement per folder: two landing in the same folder become one, imported if either was."""
+    merged, seen = [], {}
+    for placement in placements:
+        key = placement.folder.lower()
+        if key in seen:
+            seen[key].included = seen[key].included or placement.included
+        else:
+            seen[key] = Placement(placement.folder, placement.included)
+            merged.append(seen[key])
+    placements[:] = merged
+
+
+def default_placements(host):
+    return [Placement(folder) for folder in folders_for(host)]
+
+
+def apply_op(state, made, op):
+    """One change made by hand, applied to state (host name -> [Placement], changed in place) and made (empty
+    folders made by hand). Returns the names of the hosts it changed, or None when it can't apply (nothing to move,
+    or a folder into itself), so it isn't kept.
+
+    ("tick", host, folder, on)       one session imported or not
+    ("tick_hosts", [host...], on)    all of these hosts' sessions
+    ("tick_folder", folder, on)      every session in a folder and the folders inside it ("" for all)
+    ("move", host, from, to)         one session to another folder
+    ("move_folder", folder, to)      a folder (and all in it) into another ("" for the top)
+    ("rename", folder, new_name)
+    ("remove", folder)               the folder goes; its sessions move up into its parent, but a host with a session
+                                     imported from another folder too just loses this one
+    ("new_folder", folder)           an empty folder
+    ("batch", [op...])               several at once (one drag of several sessions), undone together"""
+    kind = op[0] if op else ""
+    changed = set()
+    try:
+        if kind == "tick":
+            _, host, folder, on = op
+            for placement in state.get(host, []):
+                if placement.folder.lower() == folder.lower() and placement.included != bool(on):
+                    placement.included = bool(on)
+                    changed.add(host)
+            return changed or None
+        if kind == "tick_hosts":
+            _, hosts, on = op
+            for host in hosts:
+                for placement in state.get(host, []):
+                    if placement.included != bool(on):
+                        placement.included = bool(on)
+                        changed.add(host)
+            return changed or None
+        if kind == "batch":
+            results = [apply_op(state, made, item) for item in op[1] if isinstance(item, (list, tuple))]
+            done = [result for result in results if result is not None]
+            return set().union(*done) if done else None
+        if kind == "tick_folder":
+            _, folder, on = op
+            for host, placements in state.items():
+                for placement in placements:
+                    if under(placement.folder, folder) and placement.included != bool(on):
+                        placement.included = bool(on)
+                        changed.add(host)
+            return changed or None
+        if kind == "move":
+            _, host, source, target = op
+            target = normalize_folder(target)
+            placements = state.get(host, [])
+            for placement in placements:
+                if placement.folder.lower() == source.lower() and placement.folder.lower() != target.lower():
+                    placement.folder = target
+                    changed.add(host)
+            _merge(placements)
+            return changed or None
+        if kind in ("move_folder", "rename"):
+            if kind == "move_folder":
+                _, source, target = op
+                new = normalize_folder("/".join(part for part in (target, folder_name(source)) if part))
+                if under(target, source):
+                    return None  # Into itself
+            else:
+                _, source, name = op
+                name = safe_name(name).strip()
+                new = normalize_folder("/".join(part for part in (parent_folder(source), name) if part))
+            if not source or not new or new.lower() == source.lower():
+                return None
+            return _refolder(state, made, source, new)
+        if kind == "remove":
+            _, path = op
+            if not path:
+                return None
+            parent = parent_folder(path)
+            found = False
+            for host, placements in state.items():
+                inside = [placement for placement in placements if under(placement.folder, path)]
+                if not inside:
+                    continue
+                found = True
+                elsewhere = any(placement.included for placement in placements if not under(placement.folder, path))
+                if elsewhere:
+                    placements[:] = [placement for placement in placements if not under(placement.folder, path)]
+                else:
+                    for placement in inside:
+                        placement.folder = moved_folder(placement.folder, path, parent)
+                    _merge(placements)
+                changed.add(host)
+            kept = []
+            for folder in made:
+                if folder.lower() == path.lower():
+                    found = True
+                    continue
+                if under(folder, path):
+                    found = True
+                    folder = moved_folder(folder, path, parent)
+                if folder and folder.lower() not in {item.lower() for item in kept}:
+                    kept.append(folder)
+            made[:] = kept
+            return changed if found else None
+        if kind == "new_folder":
+            _, path = op
+            path = normalize_folder("/".join(safe_name(part) for part in path.split("/") if part.strip()))
+            if not path or path.lower() in {folder.lower() for folder in all_folders(state, made)}:
+                return None
+            made.append(path)
+            return changed
+    except (TypeError, ValueError, AttributeError):  # A change saved by an older or newer NOMAD: left out
+        return None
+    return None
+
+
+def _refolder(state, made, source, new):
+    changed, found = set(), False
+    for host, placements in state.items():
+        for placement in placements:
+            if under(placement.folder, source):
+                placement.folder = moved_folder(placement.folder, source, new)
+                changed.add(host)
+        if host in changed:
+            _merge(placements)
+    kept = []
+    for folder in made:
+        if under(folder, source):
+            found = True
+            folder = moved_folder(folder, source, new)
+        if folder.lower() not in {item.lower() for item in kept}:
+            kept.append(folder)
+    made[:] = kept
+    return changed if changed or found else None
+
+
+def all_folders(state, made=()):
+    """Every folder the sessions are in or under, and the ones made by hand, by lower-case path -> path."""
+    folders = {}
+    for path in [placement.folder for placements in state.values() for placement in placements] + list(made):
+        while path:
+            folders.setdefault(path.lower(), path)
+            path = parent_folder(path)
+    return folders
+
+
+class Arrangement:
+    """The changes made by hand to where an inventory's sessions go and which are imported: kept as a list and
+    played back over the inventory's own group folders, so reading the inventory again (or importing it again next
+    month) keeps them, and a new host in a renamed or removed group follows its group."""
+
+    def __init__(self, ops=()):
+        self.ops = [list(op) for op in ops if isinstance(op, (list, tuple))][-MAX_OPS:]
+
+    def play(self, hosts):
+        """(state, made): host name -> [Placement] for every host, and the empty folders made by hand. Changes that
+        no longer apply are dropped."""
+        state = {host.name: default_placements(host) for host in hosts}
+        made = []
+        kept = []
+        for op in self.ops:
+            if apply_op(state, made, op) is not None:
+                kept.append(op)
+        self.ops = kept
+        return state, made
+
+    def add(self, state, made, op):
+        """Apply op and keep it. Returns the hosts changed, or None when it changed nothing."""
+        op = list(op)
+        changed = apply_op(state, made, op)
+        if changed is None:
+            return None
+        self.ops.append(op)
+        del self.ops[:-MAX_OPS]
+        return changed
+
+    def undo(self):
+        if self.ops:
+            self.ops.pop()
 
 
 def default_folder(path):

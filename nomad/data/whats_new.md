@@ -8,6 +8,9 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 - **New:** the NOMAD Dashboard's map has the Network Map's overlays. Choose one from **Overlay...** over the map: Single Points of Failure, Trunk and Port Problems, Link Speed, Utilization and Errors, Software Targets, VPN Tunnels, Wireless, Make and Model, Highlight VLAN, a VRF, a subnet, or Color By. Spanning Tree stays in NOMAD.
 - **New:** on the dashboard's map, click a device or a link and choose **What If It Fails?** to see what would be cut off.
+- **New:** save a Network Map view as a PDF with **Export** > **Page (PDF)...**, or on white for printing with **Page for Printing (PDF)...**. The overlay or VLAN showing goes on the page with its key.
+- **New:** right-click the Devices, Links, Hosts or VLANs table and choose **Export to CSV...** to save the rows it's showing. The Export menu can now save the VLANs tab's tables as CSV too.
+- **Changed:** in **Import Sessions from Ansible**, the tree on the left now shows the sessions in their folders. Tick the ones to import, drag sessions and folders to arrange them, and right-click a folder to rename or remove it. NOMAD remembers the arrangement, so importing the same inventory again puts everything back where you put it.
 
 ## [2.15.2] - 2026-11-30
 

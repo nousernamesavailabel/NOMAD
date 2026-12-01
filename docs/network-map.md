@@ -472,7 +472,10 @@ Its settings and log are in `%ProgramData%\NOMAD\watcher`. To try it in a consol
 - **On startup:** the map open when NOMAD closed, a file or a tribe map, is opened again.
 - **New Map** puts the open map away as it is, so **Start** makes a new one.
 - **Start with a tribe map open** asks whether to start a new map or map the tribe map again for everyone.
-- **Export** saves the view showing as a picture (PNG or SVG) or a draw.io file (which Visio can import), or the devices, links or hosts as CSV.
+- **Export** saves the view showing as a picture (PNG or SVG), a PDF page or a draw.io file (which Visio can import). It can also save the devices, links, hosts, VLANs or VLAN notes and warnings as CSV.
+- **Export > Page (PDF)** puts the overlay or VLAN showing on the page, with what the bar over the map says about it and its key. The map is drawn as shapes, so it stays sharp when you zoom in on the PDF. The page is Letter or A4, whichever your PC uses.
+- **Export > Page for Printing (PDF)** saves the same page on white, with dark text and darker colors, so it prints well.
+- **Export to CSV...** on a table's right-click saves the rows the table is showing, in the order they're sorted. If a filter is on, only the rows it shows are saved. This works on the Devices, Links, Hosts and VLANs tabs.
 
 **Compare** lists the differences from an earlier map:
 
