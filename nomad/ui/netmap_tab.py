@@ -1738,9 +1738,10 @@ class NetworkMapTab(QWidget):
     def toggle_grid(self):
         self.set_snap_grid(not (self.snap_grid and self.snap_button.isChecked()))
 
-    def set_snap_guides(self, on):
-        self.snap_guides = on
-        if on and not self.snap_button.isChecked():
+    def set_snap_guides(self, on=None):
+        """Alignment guides on (turning snapping on), or off. The menu item calls this with nothing: flip them."""
+        self.snap_guides = not self.snap_guides if on is None else on
+        if self.snap_guides and not self.snap_button.isChecked():
             self.snap_button.setChecked(True)
         self.apply_snapping()
 

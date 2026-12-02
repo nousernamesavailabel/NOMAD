@@ -6,6 +6,11 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.19.1] - 2026-12-02
+
+### Fixed
+- **Alignment Guides** on Snap's arrow no longer errors when clicked (`set_snap_guides() missing 1 required positional argument`): it now turns the guides off and on, as Snap to Grid does.
+
 ## [2.19.0] - 2026-12-02
 
 ### Added

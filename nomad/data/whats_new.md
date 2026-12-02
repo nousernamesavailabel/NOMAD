@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.19.1] - 2026-12-02
+
+- **Fixed:** Clicking **Alignment Guides** on Snap's arrow showed an error instead of turning the guides off.
+
 ## [2.19.0] - 2026-12-02
 
 - **New:** **Snap** on the Network Map. As you drag a device or a group, pink guides show when it lines up with what's around it, or is spaced like its neighbors, and it snaps into place. Turn on **Snap to Grid** (Ctrl+G) from Snap's arrow to put devices on a grid, or use **Snap Selected to Grid** to tidy the ones already placed. Hold **Alt** while dragging to place something freely, or set **Guide Strength** to Gentle or Strong from Snap's arrow.

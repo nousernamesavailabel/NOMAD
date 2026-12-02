@@ -244,6 +244,23 @@ def test_the_snap_menu(tab, crawled, app):
     assert "Snap Selected to Grid" in [action.text() for action in tab.snap_menu.actions()]
 
 
+def test_the_snap_menu_items_turn_things_on_and_off(tab, crawled, app):
+    view = shown(tab, crawled, app)
+
+    def item(text):
+        tab.fill_snap_menu()
+        return next(action for action in tab.snap_menu.actions() if action.text() == text)
+
+    item("Alignment Guides").trigger()  # As a click does: the slot gets no checked state
+    assert not tab.snap_guides and not view.snap_guides
+    item("Alignment Guides").trigger()
+    assert tab.snap_guides and view.snap_guides
+    item("Snap to Grid").trigger()
+    assert tab.snap_grid and view.snap_grid
+    item("Snap to Grid").trigger()
+    assert not tab.snap_grid and not view.snap_grid
+
+
 def test_snap_selected_to_grid_is_one_step_for_undo(tab, crawled, app):
     view = shown(tab, crawled, app)
     place(view, {"core": (3, 7), "acc1": (311, 252), "rtr1": (507, 13)})
