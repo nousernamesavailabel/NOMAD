@@ -337,3 +337,61 @@ def test_ip_addresses_say_whether_each_address_is_on_the_map(pages, tmp_path, mo
 
     ipam.fill_networks(key(other))  # A network the map isn't of
     assert ipam.table.isColumnHidden(COL_MAP)
+
+
+def test_record_from_map_on_ip_addresses(pages, tmp_path, monkeypatch):
+    """An address the map has and IPAM hasn't: right-click > Record from Map records it as the map names it."""
+    from PyQt5.QtWidgets import QMenu
+    from nomad.netmap.model import Host
+    from nomad.ui import ipam_tab as ipam_module
+    window, store, lab_network, _, _ = pages
+    ipam, page = window.ipam_tab, window.netmap_tab
+    network_map = lab()
+    network_map.devices["sw2"].kind, network_map.devices["sw2"].platform = "switch", "C9300-48P"
+    network_map.hosts.append(Host("aa:bb:cc:00:00:20", "sw1", "Gi1/0/5", ip="10.50.0.20", name="printer"))
+    page.show_map(network_map, tmp_path / "lab.nomadmap")
+    page.set_ipam_network(key(lab_network))
+    users = next(subnet for subnet in store.subnets(lab_network.id) if subnet.cidr == "10.50.0.0/24")
+    ipam.fill_networks(key(lab_network))
+    ipam.fill_tree(select=users)
+    model = ipam.model
+
+    def row_of(ip):
+        return next(row for row in range(model.rowCount()) if str(model.address_at(row)) == ip)
+
+    shown = []
+
+    def choose(menu, *_):
+        labels = [action.text() for action in menu.actions()]
+        shown.append(labels)
+        chosen = next((action for action in menu.actions() if action.text() == "Record from Map"), None)
+        if chosen is not None:
+            chosen.trigger()  # As exec_ does for actions wired to their own slot
+        return chosen
+    monkeypatch.setattr(QMenu, "exec_", choose)
+    monkeypatch.setattr(ipam_module.HostActions, "add_to", lambda *args, **kwargs: {})  # Not what this is about
+    point = ipam.table.visualRect(model.index(row_of("10.50.0.3"), 0)).center()
+    ipam.address_menu(point)
+    assert shown[-1][0] == "Record from Map"  # The first item: right-click, click
+    recorded = store.address(lab_network.id, "10.50.0.3")
+    assert (recorded.name, recorded.description, recorded.status) == ("sw2 Vlan50", "Switch C9300-48P", "used")
+    assert "Recorded 10.50.0.3 as sw2 Vlan50 from the Network Map" in ipam.status_label.text()
+
+    ipam.address_menu(point)  # Recorded now: nothing to record from the map
+    assert "Record from Map" not in shown[-1]
+    free = ipam.table.visualRect(model.index(row_of("10.50.0.100"), 0)).center()
+    ipam.address_menu(free)  # Not on the map
+    assert not any("from Map" in label for label in shown[-1])
+
+    asked = []
+
+    class Dialog:  # Double-click: the address dialog filled in from the map, to check and save
+        def __init__(self, parent, store, network_id, ip, address=None, note="", **filled):
+            asked.append((ip, address, note, filled))
+
+        def exec_(self):
+            return False
+    monkeypatch.setattr(ipam_module, "AddressDialog", Dialog)
+    ipam.edit_address(model.address_at(row_of("10.50.0.20")))
+    assert asked == [("10.50.0.20", None, "Filled in from the Network Map (sw1 Gi1/0/5).",
+                      dict(name="printer", mac="aa:bb:cc:00:00:20", description=""))]

@@ -4,6 +4,15 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.18.0] - 2026-12-01
+
+- **New:** on **IP Addresses**, right-click an address the map has but IPAM doesn't and choose **Record from Map**. It's recorded with the map's name for it, and a device's kind and model as its description. Double-click it instead to check the details first.
+- **New:** **Record in IPAM** also lists the subnets on the map that IPAM doesn't have, with a name, gateway and VLAN filled in. They're added first, and their addresses are listed with the others. A subnet's right-click on the logical view has **Add Subnet to IPAM...** too.
+- **New:** the **Record in IPAM** button shows how many device addresses and subnets IPAM is missing, and the **Not in IPAM** overlay shows which devices they're on.
+- **New:** after watching finds new devices, hosts or subnets IPAM doesn't have, click **Review in IPAM** on the Watch panel to record them.
+- **Changed:** **Record in IPAM** lists the network devices' addresses. Tick **Include hosts the switches see** to add the hosts too. Each device's address gets its kind and model as a description, which you can change before recording.
+- **Fixed:** right-clicking one of several selected devices on the map and choosing to record them in IPAM recorded only that one. It now records all of them, and the menu item is there while a crawl is running too.
+
 ## [2.17.0] - 2026-12-01
 
 - **New:** SNMP credentials can be kept to chosen maps. In **SNMP Credentials...**, the **Use on** column sets each community string or SNMPv3 user to **All maps**, **All maps + tribe maps**, **This map**, or the maps you choose. Your current credentials start as **All maps**, so nothing changes until you set some apart.

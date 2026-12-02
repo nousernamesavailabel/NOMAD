@@ -338,11 +338,32 @@ Like VLANs, the tribe's asset list is shared through the IPAM server and can be 
 - an interface's, after the device and port (R1S1 Vl100)
 - a host, by its name
 
-Tick what to record, rename any first, then click **Record Ticked**. Nothing is written before that. Tribe networks take them offline too. The map must be tied to its IPAM network first.
+A device's addresses get its kind and model as their description (Switch C9300-48P).
+
+The list shows the network devices' addresses. Tick **Include hosts the switches see** to list the hosts too. Hosts you chose in the Hosts tab are always listed.
+
+The button says how many device addresses and subnets IPAM is missing, for example **Record in IPAM (9 missing)...**.
+
+The subnets on the map that IPAM doesn't have are listed above the addresses. Each has what it's for, where it is on the map, a suggested name and gateway, and the VLAN it will be linked to on the VLANs page. Change the name or gateway first if you need to by double-clicking it. Ticked subnets are added before the addresses, and the addresses in them are listed with the others. A subnet that would hold subnets IPAM already has is left unticked, with the reason. Loopback addresses aren't offered as subnets: add a loopback subnet that holds them on IP Addresses first.
+
+To add one subnet, right-click it on the logical view and choose **Add Subnet to IPAM...**.
+
+When watching finds new devices, hosts or subnets that IPAM doesn't have, click **Review in IPAM** on the Watch panel to see just those.
+
+To record several devices at once, select them on the map, right-click one of them, and choose **IPAM** > **Record N Devices' Addresses in IPAM...**.
+
+Tick what to record, change any name or description first, then click **Record Ticked**. Nothing is written before that. Tribe networks take them offline too. The map must be tied to its IPAM network first.
 
 ### What IP Addresses shows
 
-The **On Map** column on the IP Addresses page shows where the open map has each address.
+The **On Map** column on the IP Addresses page shows where the open map has each address. An address the map has but IPAM doesn't is shown in amber.
+
+To record one of those addresses:
+
+1. Right-click it and choose **Record from Map**. It's recorded as used, with the map's name for it and the device's kind and model as its description.
+2. To check the details first, double-click it instead. The address dialog opens filled in from the map, and you click **OK** to save it.
+
+Select several addresses to record them all with **Record N from Map**.
 
 On the selected subnet's line above the addresses, it shows the subnet's role, its linked VLANs, whether Subnet Placement finds anything wrong, and how many places the map has it in, each a link to that page. None of it is written to IPAM, so exports are unchanged.
 

@@ -327,6 +327,7 @@ The NOMAD Dashboard's map has the same overlays, except Spanning Tree (see [Over
 | **VPN Tunnels** | Tunnels between routers: green up, amber partly up, red down |
 | **Wireless** | Controllers and APs: green up, red down, a dashed line from each AP to its controller |
 | **Make and Model** | Each device colored by its maker, with the make and model on its box. A stack shows each member's model. |
+| **Not in IPAM** | Each device red when an address is in a subnet IPAM doesn't have, amber when IPAM is missing some of its addresses, and green when IPAM has them all. The box says how many are missing. |
 | **Color By** | Kind, model, software version, site, VTP domain or mode, spanning tree mode, or AP group. Every value gets its own entry in the key. After ten values, the colors repeat with a pattern (stripes, cross-hatching, dots and so on) in the colored strip on each device's box. |
 
 ## Monitor devices

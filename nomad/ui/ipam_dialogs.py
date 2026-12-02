@@ -202,7 +202,7 @@ class SubnetDialog(_EditDialog):
 
 
 class AddressDialog(_EditDialog):
-    def __init__(self, parent, store, network_id, ip, address=None, note="", name="", mac=""):
+    def __init__(self, parent, store, network_id, ip, address=None, note="", name="", mac="", description=""):
         super().__init__(parent, f"Address {ip}")
         self.store, self.network_id, self.ip = store, network_id, ip
         self.status_combo = QComboBox()
@@ -215,7 +215,7 @@ class AddressDialog(_EditDialog):
         self.name_input = QLineEdit(address.name if address else name)
         self.name_input.setPlaceholderText("Host name or what it's for")
         self.mac_input = QLineEdit(mac or (address.mac if address else ""))
-        self.description_input = QLineEdit(address.description if address else "")
+        self.description_input = QLineEdit(address.description if address else description)
         address_label = QLabel(ip)
         address_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.form.addRow("Address:", address_label)

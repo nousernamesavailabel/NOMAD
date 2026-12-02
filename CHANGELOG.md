@@ -6,6 +6,24 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.18.0] - 2026-12-01
+
+### Added
+- **Record from Map on IP Addresses.** An address the open map has and IPAM hasn't (amber in the **On the Map** column) can be recorded in two clicks: right-click > **Record from Map**, now the first item, records it as used with the map's name for it (a device's name, or "R1 Gi0/1" for an interface) and, for a device, a description of what it is (its kind and model, "Switch C9300-48P"; `map_compare.describe`). With several selected it records them all (**Record N from Map**). Double-clicking one opens the address dialog already filled in from the map, to check before saving (`IpamTab.record_from_map`, `map_records`).
+- **Record in IPAM adds the subnets the map has that IPAM doesn't.** The dialog has a **Subnets** list above the addresses, ticked to be added first: each with what it's for (from the map, as Subnet Placement works it out), where the map has it, a suggested name (the VLAN's name the switches give it, "r1 Gi0/0 - r2 Gi0/0" for a link, else the device and port) and gateway (the one address the map has in a LAN or routed subnet; none for links, tunnels and loopbacks, or when several devices have one, as with HSRP), both editable, and the VLAN it's linked to on the VLANs page (that VLAN of the network's domain, made if the domain hasn't it). Ticking a subnet lists the addresses in it below. A subnet that would hold subnets IPAM already has is listed unticked, with why. A loopback's single address isn't offered: the dialog says to add a loopback subnet holding them. Tribe networks need the IPAM server for this, as for any subnet change (`ipam/map_subnets.py`).
+- **Record in IPAM (N missing)...** The map's button (and the Map menu's entry) says how many network device addresses and subnets the map's IPAM network doesn't have. It's worked out from the interfaces' subnets alone (`map_subnets.quick_missing`), not Subnet Placement's analysis, so it costs nothing on a redraw.
+- **Not in IPAM overlay** (Overlay menu): each device red when one of its addresses is in a subnet IPAM doesn't have, amber when IPAM lacks some of its addresses, green when it has them all, with how many it lacks on its box and each in its tooltip. It follows IPAM changes while showing.
+- **Add Subnet to IPAM...** on a logical view subnet's right-click opens Record in IPAM for that subnet and its addresses (**Record Its Addresses in IPAM...** when IPAM has the subnet).
+- **Review in IPAM (N)...** on the Watch panel. Watching keeps the new devices, hosts and subnets IPAM doesn't have (and logs them, new devices included now), and the button opens Record in IPAM for just those.
+- **Record in IPAM fills in a description** for a device's addresses (its kind and model), editable in the dialog's new **Description** column. Addresses a device answers on beyond its interfaces and the one it's managed by (`Device.addresses`) are listed too.
+
+### Changed
+- **Record in IPAM lists the network devices' addresses only.** The hosts the switches see are a tick away (**Include hosts the switches see**). Hosts chosen in the Hosts table are still listed, as they're the ones chosen.
+
+### Fixed
+- **The map's right-click recorded only one device in IPAM when several were selected.** With several selected it's now **Record N Devices' Addresses in IPAM...** and lists all of theirs. It's also offered while a crawl or watch runs; it used to be hidden then.
+- **"2 MAC addresss"**: the map page's counts added a plain s to every word. Words ending in s, x, ch or sh get es now.
+
 ## [2.17.0] - 2026-12-01
 
 ### Added

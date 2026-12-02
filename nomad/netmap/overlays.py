@@ -1,7 +1,8 @@
 """Overlays on the network map's physical view, beside Highlight VLAN: what one failure would cut off (and the
 single points of failure), links whose two ends are set up differently, a VRF, a subnet, coloring devices by what
 they run or where they are, whether they run their model's software target (the Assets page's), and the wireless
-controllers with their access points, and each device's make and model.
+controllers with their access points, each device's make and model, and which devices have addresses their map's
+IPAM network doesn't (Not in IPAM).
 
 Each is an Overlay worked out from the map alone: marks for devices (by key) and links (by id(Link), as the view
 draws the map's own Link objects), the rest fading when it fades, and a legend.
@@ -23,6 +24,7 @@ VPNS = "vpns"  # The tunnels between the map's routers: the crawl's, and the VPN
 SOFTWARE = "software"  # Each device against its model's software target (ipam.targets)
 WIRELESS = "wireless"  # Wireless controllers, their access points (up or down) and the line from each AP to its own
 MAKE = "make"  # Each device colored by who makes it, with its make and model on its box
+NOT_IN_IPAM = "ipam"  # Each device by whether its map's IPAM network has its addresses (ipam.map_subnets)
 # How a link's drawn
 SOLID, DASH, DOT = "solid", "dash", "dot"
 # Color By: what devices can be colored by, and what each is called
@@ -608,6 +610,40 @@ def software_targets(network_map, targets):
     return overlay
 
 
+# ----------------------------------------------------------------- Not in IPAM
+
+def not_in_ipam(network_map, states):
+    """Each device with addresses by whether the map's IPAM network has them: an address in a subnet it doesn't
+    have (red), addresses it doesn't have (amber), all of them (green), or none in its subnets (gray); how many it
+    lacks on the device's box. states: ipam.map_subnets.device_states, or None when the map isn't of a network."""
+    from ..ipam.map_subnets import IN_IPAM, NOT_JUDGED, SOME_MISSING, SUBNET_MISSING
+    marks = {SUBNET_MISSING: ("error", "In a subnet IPAM doesn't have"), SOME_MISSING: ("warning", "Not all in IPAM"),
+             IN_IPAM: ("success", "All in IPAM"), NOT_JUDGED: (OTHER, "Outside the network's subnets")}
+    overlay = Overlay(NOT_IN_IPAM, "Not in IPAM")
+    if states is None:
+        overlay.summary.append("the map isn't tied to an IPAM network (IPAM Network...)")
+        return overlay
+    tally = {}
+    for key, (state, lacking, notes) in states.items():
+        if key not in network_map.devices:
+            continue
+        color, meaning = marks[state]
+        tally[state] = tally.get(state, 0) + 1
+        note = "\n".join(notes[:12]) + (f"\n...and {len(notes) - 12} more" if len(notes) > 12 else "")
+        overlay.devices[key] = Mark(color, note or meaning,
+                                    label=f"{lacking} not in IPAM" if lacking else "")
+    for state in (SUBNET_MISSING, SOME_MISSING, IN_IPAM, NOT_JUDGED):
+        if tally.get(state):
+            overlay.legend.append((marks[state][0], f"{marks[state][1]} ({tally[state]})"))
+    lacking = tally.get(SUBNET_MISSING, 0) + tally.get(SOME_MISSING, 0)
+    overlay.summary.append(f"{count_text(lacking, 'device')} with addresses IPAM doesn't have" if lacking else
+                           "IPAM has every device's addresses in its subnets")
+    if lacking:
+        overlay.summary.append("Record in IPAM... to add them")
+        overlay.tone = "warning"
+    return overlay
+
+
 # ----------------------------------------------------------------- Link speed and status
 
 def speed_text(mbps):
@@ -1064,6 +1100,8 @@ def build(network_map, kind, argument=None, rates=None, monitoring=False):
             return wireless(network_map)
         if kind == MAKE:
             return make_and_model(network_map)
+        if kind == NOT_IN_IPAM:
+            return not_in_ipam(network_map, argument)
         if kind == STP:
             vlan, views, unread = argument
             return spanning_tree(network_map, vlan, views, unread)

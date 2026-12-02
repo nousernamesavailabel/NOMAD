@@ -21,6 +21,7 @@ from PyQt5.QtWidgets import QAbstractItemView, QApplication, QCheckBox, QComboBo
     QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from ..ipam.history import network_as_of
+from ..ipam.map_compare import map_addresses
 from ..ipam.client import OldServerError, ServerUnreachable, TeamKeyError, TeamStore, admin_key, \
     adopt_moved_key, copy_path, load_saved_key
 from ..ipam.server import ConflictError, server_dir
@@ -326,7 +327,9 @@ class AddressModel(QAbstractTableModel):
         if place is not None:
             text = place.text()
             if record is None and address not in self.special:
-                return text, "warning", f"On the map ({text}), but IPAM has no record of this address: the map's "                                         "Record in IPAM... records it."
+                return text, "warning", (f"On the map ({text}), but IPAM has no record of this address: "
+                                         "right-click > Record from Map records it as the map names it (or "
+                                         "double-click to check it first).")
             return text, "", f"On the map: {text}. Right-click > Show on the Network Map goes to it."
         if record is None:
             return None
@@ -2165,7 +2168,12 @@ class IpamTab(QWidget):
         if not self.can_edit_addresses():
             return
         record = self.store.address(self.network_id, address)
-        dialog = AddressDialog(self, self.store, self.network_id, str(address), record, note)
+        found = self.map_records([address]).get(address) if record is None else None
+        if found is not None:  # Not recorded, but on the map: filled in as the map has it, to check and save
+            note = " ".join(part for part in (note, f"Filled in from the Network Map ({found.where}).") if part)
+        dialog = AddressDialog(self, self.store, self.network_id, str(address), record, note,
+                               **({} if found is None else dict(name=found.name, mac=found.mac,
+                                                                description=found.description)))
         accepted = dialog.exec_()
         self.after_dialog()
         if accepted:
@@ -2233,6 +2241,10 @@ class IpamTab(QWidget):
         menu = QMenu(self)
         host_actions = {}
         host = str(selected[0])
+        from_map = self.on_map_unrecorded(selected)
+        if from_map:  # First, so recording what the map has is right-click, click
+            label = "Record from Map" if len(from_map) == 1 else f"Record {len(from_map)} from Map"
+            menu.addAction(label, lambda: self.record_from_map(from_map)).setEnabled(self.can_edit_addresses())
         if len(selected) == 1:
             menu.addAction("Edit...", self.edit_address).setEnabled(self.can_edit_addresses())
         else:
@@ -2276,6 +2288,49 @@ class IpamTab(QWidget):
             self.open_link(links[chosen])
         elif chosen in host_actions:
             host_actions[chosen]()
+
+    def on_map_unrecorded(self, addresses):
+        """Those of the addresses the open map has that IPAM has no record of (not a network or broadcast one)."""
+        return [address for address in addresses if address in self.model.places and address not in
+                self.model.recorded and self.model.special.get(address) not in ("Network", "Broadcast",
+                                                                                 "Subnet router anycast")]
+
+    def map_records(self, addresses):
+        """{address: map_compare.MapAddress} of these addresses as the open map (of this network) has them: the
+        name, description and MAC to record each with."""
+        integration = hub(self.window)
+        if integration is None or self.as_of is not None or not self.network_id:
+            return {}
+        network_map = integration.map_for(f"{self.source}:{self.network_id}")
+        wanted = {str(address) for address in addresses}
+        if network_map is None or not wanted:
+            return {}
+        return {ipaddress.ip_address(item.ip): item for item in map_addresses(network_map) if item.ip in wanted}
+
+    def record_from_map(self, addresses):
+        """Record addresses the open map has and IPAM hasn't, named and described as the map has them (a device's
+        name or "R1 Gi0/1", its kind and model; a host's name and MAC), as used. Nothing to type."""
+        addresses = self.on_map_unrecorded(addresses)
+        if not addresses or not self.can_edit_addresses():
+            return
+        found = self.map_records(addresses)
+        recorded = []
+        try:
+            for address in addresses:
+                item = found.get(address)
+                if item is not None:
+                    self.store.set_address(self.network_id, address, USED, item.name, item.mac, item.description)
+                    recorded.append(item)
+        except IpamError as error:
+            self.report(error, f"Recorded {len(recorded)} of {len(addresses)}")
+        if recorded:
+            what = f"{recorded[0].ip} as {recorded[0].name or 'used'}" if len(recorded) == 1 else \
+                f"{len(recorded)} addresses"
+            set_hint(self.status_label, f"Recorded {what} from the Network Map" +
+                     (" (sent to the IPAM server now, or when it's back)." if self.source == TEAM else "."),
+                     "success")
+        self.after_dialog()
+        self.refresh_current(addresses[0])
 
     def session_folder(self):
         """The folder to suggest for a new session to an address: the network and subnet, as Network/Subnet."""

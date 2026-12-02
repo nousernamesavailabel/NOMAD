@@ -22,6 +22,7 @@ from PyQt5.QtWidgets import QAbstractItemView, QActionGroup, QApplication, QChec
 from ..exporting import write_csv as write_rows_csv
 from ..ipam.client import ADMIN, current_key, is_tribe_server
 from ..ipam.map_compare import DEVICE as DEVICE_ADDRESS, compare_map
+from ..ipam.map_subnets import counts as ipam_counts, device_states, lone_loopbacks, missing_subnets, quick_missing
 from ..ipam.reconcile import MAC_DIFFERS, NOT_RECORDED
 from ..ipam.store import IpamError
 from ..netmap import checks, credlib, diff, export, hardware, l3, monitor, monitor_record, overlays, shared, store, \
@@ -233,6 +234,7 @@ class NetworkMapTab(QWidget):
         self.tribe_seen = None  # Its items as last loaded or saved here: saves send only what changed from them
         self.tribe_reload_waiting = False  # Others' changes held back (a dialog open, a drag): one retry is due
         self.tribe = TribeSync(self, key_loader=self.tribe_key)
+        self.ipam_news = ([], [], [])  # (device keys, addresses, CIDRs) watching found IPAM lacks, to review
         self.watcher = MapWatcher(self)
         self.record_shown = None  # The name of the monitoring record the Monitor is keeping (monitor_record)
         self.watcher_wanted = None  # The record name the Map Watcher's monitoring is being fetched for
@@ -1456,6 +1458,9 @@ class NetworkMapTab(QWidget):
     def show_map(self, network_map, path=None, fit=False):
         if network_map is not self.network_map:  # Another map: nothing to undo on it yet
             self.undo_stack, self.redo_stack, self.layout_now = [], [], None
+            if self.network_map is not None and network_map.record_id != self.network_map.record_id:
+                self.ipam_news = ([], [], [])  # Another map's news
+                self.watcher.show_ipam_news(0)
         self.network_map, self.map_path = network_map, path
         nodes = list(network_map.devices)
         edges = network_map.layout_edges()
@@ -1928,6 +1933,9 @@ class NetworkMapTab(QWidget):
     def show_software_overlay(self):
         self.show_overlay(overlays.SOFTWARE)
 
+    def show_ipam_overlay(self):
+        self.show_overlay(overlays.NOT_IN_IPAM)
+
     def software_targets(self):
         """The software targets of the asset list the Assets page shows (the tribe's or this computer's)."""
         read = getattr(getattr(self.window, "assets_tab", None), "software_targets", None)
@@ -1967,6 +1975,8 @@ class NetworkMapTab(QWidget):
             shown = (overlays.VPNS, self.tunnel_lines())
         if shown is not None and shown[0] == overlays.SOFTWARE:  # The Assets page's targets, as they are now
             shown = (overlays.SOFTWARE, self.software_targets())
+        if shown is not None and shown[0] == overlays.NOT_IN_IPAM:  # IPAM as it is now
+            shown = (overlays.NOT_IN_IPAM, self.ipam_states())
         overlay = overlays.build(network_map, *shown, rates=self.counters.rates,
                                  monitoring=self.monitor.running) if shown is not None else None
         if overlay is None:
@@ -2259,6 +2269,13 @@ class NetworkMapTab(QWidget):
         action.setCheckable(True)
         action.setChecked(shown is not None and shown[0] == overlays.MAKE)
         action.setEnabled(usable)
+        action = menu.addAction("Not in IPAM", self.show_ipam_overlay)
+        action.setToolTip("Each device by whether the map's IPAM network has its addresses: red when one is in a "
+                          "subnet IPAM doesn't have, amber when IPAM lacks some, green when it has them all; how "
+                          "many it lacks on the device's box.")
+        action.setCheckable(True)
+        action.setChecked(shown is not None and shown[0] == overlays.NOT_IN_IPAM)
+        action.setEnabled(usable and hub(self.window) is not None)
         menu.addMenu(stp_menu)
         if usable:
             numbers = sorted({item.vlan for item in items})
@@ -2553,13 +2570,42 @@ class NetworkMapTab(QWidget):
         _, store, network_id = target
         return {item.ip: item for item in compare_map(self.network_map, store, network_id)}
 
+    def ipam_standing(self):
+        """({address: map_compare.MapAddress} judged against the map's IPAM network, [ip_network] of the subnets on
+        the map's interfaces it lacks), or ({}, None) without one. Quick enough for each redraw."""
+        target = self.ipam_target()
+        if target is None or self.network_map is None:
+            return {}, None
+        _, store, network_id = target
+        found = {item.ip: item for item in compare_map(self.network_map, store, network_id)}
+        return found, quick_missing(self.network_map, store.subnets(network_id))
+
+    def ipam_states(self):
+        """map_subnets.device_states for the Not in IPAM overlay, or None when the map isn't of a network here."""
+        found, missing = self.ipam_standing()
+        return device_states(list(found.values()), missing) if missing is not None else None
+
+    def show_ipam_count(self, found, missing):
+        """Record in IPAM (N missing)...: the network devices' addresses and the subnets the map's IPAM network
+        doesn't have (the Map menu's entry says the same)."""
+        lacking, subnets = ipam_counts(list(found.values()), missing or [])
+        total = lacking + subnets
+        self.ipam_record_button.setText(f"Record in IPAM ({total} missing)..." if total else "Record in IPAM...")
+        parts = [count_text(lacking, "device address"), count_text(subnets, "subnet")]
+        self.ipam_record_button.setToolTip(
+            ("The map's IPAM network doesn't have " + " and ".join(part for part in parts if not part.startswith("0 "))
+             + ". " if total else "") +
+            "Record the subnets and addresses of the map's devices (and hosts, if you like) that its IPAM network "
+            "doesn't have (or has with another MAC address): you see them first and tick what to record.")
+
     def fill_ipam_column(self):
         """The Hosts table's IPAM column: whether the map's IPAM network has each host's address."""
         table, network_map = self.hosts_table, self.network_map
         column = table.columnCount() - 1
         if network_map is None:
             return
-        found = self.map_ipam_findings()
+        found, missing = self.ipam_standing()
+        self.show_ipam_count(found, missing)
         table.setSortingEnabled(False)
         for row in range(table.rowCount()):
             first = table.item(row, 0)
@@ -2610,19 +2656,29 @@ class NetworkMapTab(QWidget):
             return
         self.annotate_l3()
         self.fill_ipam_column()
+        self.refresh_ipam_overlay()
+
+    def refresh_ipam_overlay(self):
+        """IPAM changed: show the Not in IPAM overlay again with it, if it's showing."""
+        if self.network_map is not None and self.overlay_shown is not None and \
+                self.overlay_shown[0] == overlays.NOT_IN_IPAM:
+            self.apply_vlan_focus()
 
     def showEvent(self, event):
         super().showEvent(event)
         if self.network_map is not None:
             self.fill_ipam_column()  # Addresses may have been recorded on the IP Addresses page meanwhile
+            self.refresh_ipam_overlay()
 
     def record_map_in_ipam(self):
         """Record in IPAM... on the bar or Map menu: every address on the map."""
         self.record_in_ipam()
 
-    def record_in_ipam(self, device=None, addresses=None):
-        """Review the map's addresses its IPAM network doesn't have (or has with another MAC), and record the ones
-        ticked. device: only that device's own addresses; addresses: only these (hosts chosen in the table)."""
+    def record_in_ipam(self, devices=None, addresses=None, cidrs=None, title=""):
+        """Review the subnets and addresses the map has that its IPAM network doesn't (or has with another MAC), and
+        record the ones ticked. Given any of devices (keys: their own addresses), addresses (hosts chosen in the
+        table) and cidrs (subnets: the addresses in them), only those, and the subnets the network lacks that hold
+        them; else the whole map: its subnets and network devices' addresses, with the hosts' a tick away."""
         integration = hub(self.window)
         if integration is None or self.network_map is None:
             return
@@ -2641,46 +2697,106 @@ class NetworkMapTab(QWidget):
             QMessageBox.warning(self, "Record in IPAM", "Addresses in that network can't be changed here now.")
             return
         items = list(self.map_ipam_findings().values())
-        if device is not None:
-            items = [item for item in items if item.kind == DEVICE_ADDRESS and item.device == device]
-        if addresses is not None:
-            items = [item for item in items if item.ip in addresses]
+        devices = [key for key in devices or () if key in self.network_map.devices]
+        blocks = []
+        for cidr in cidrs or ():
+            try:
+                blocks.append(ipaddress.ip_network(cidr, strict=False))
+            except ValueError:
+                pass
+        chosen = bool(devices or addresses is not None or blocks)
+        if chosen:  # Any of what was chosen
+            wanted = set(addresses or ())
+            items = [item for item in items if (item.kind == DEVICE_ADDRESS and item.device in devices)
+                     or item.ip in wanted or any(ipaddress.ip_address(item.ip) in block for block in blocks)]
         name = integration.network_name(self.network_map.ipam_network)
-        title = "Record in IPAM" if device is None else \
-            f"Record {self.network_map.devices[device].label}'s Addresses in IPAM"
+        title = title or ("Record in IPAM" if not devices or addresses is not None or blocks else
+                          f"Record {self.network_map.devices[devices[0]].label}'s Addresses in IPAM"
+                          if len(devices) == 1 else f"Record {len(devices)} Devices' Addresses in IPAM")
         team = self.window.ipam_tab.team
+        # The subnets it lacks, added first: only while subnets can be changed (a tribe's need the server)
+        subnets, loopbacks, note = [], [], ""
+        facts = integration.facts(self.network_map.ipam_network)
+        if source == "local" or (team is not None and team.online):
+            _, vlans, _, _ = integration.stores(source)
+            subnets = missing_subnets(facts, self.network_map, store.subnets(network_id), vlans, network_id)
+        else:
+            vlans = None
+            note = ("The IPAM server can't be reached, so the map's subnets it doesn't have can't be added now (nor "
+                    "the addresses in them recorded): Record in IPAM again once it's back.")
+        loopbacks = lone_loopbacks(facts)
+        if chosen:
+            ips = {item.ip for item in items}
+            held = [ipaddress.ip_address(ip) for ip in ips]
+            subnets = [item for item in subnets if item.network in blocks or
+                       any(address in item.network for address in held)]
+            loopbacks = [cidr for cidr in loopbacks if cidr.split("/")[0] in ips]
         dialog = RecordDialog(self, store, network_id, name, items, title,
-                              offline=source == "team" and team is not None and not team.online)
-        if addresses is not None:
+                              offline=source == "team" and team is not None and not team.online,
+                              hosts=addresses is not None, subnets=subnets, vlans=vlans, subnets_note=note,
+                              loopbacks=loopbacks)
+        if addresses is not None and not blocks and not devices:
             dialog.show_combo.setCurrentIndex(dialog.show_combo.count() - 1)  # Those chosen, whatever IPAM has
-        if dialog.exec_() and (dialog.recorded or dialog.updated):
+        if dialog.exec_() and (dialog.recorded or dialog.updated or dialog.subnets_added):
+            if dialog.subnets_added:
+                integration.invalidate()  # New subnets and VLAN links: Subnet Placement, VLANs, the logical view
             self.window.ipam_tab.refresh_after_external_change()
             self.fill_ipam_column()
-            set_hint(self.status_label, f"Recorded {count_text(dialog.recorded, 'address')} in {name}"
+            self.refresh_ipam_overlay()
+            parts = [count_text(dialog.subnets_added, "subnet")] if dialog.subnets_added else []
+            parts.append(count_text(dialog.recorded, "address"))
+            set_hint(self.status_label, f"Added {parts[0]} and recorded {parts[1]}" if len(parts) == 2 else
+                     f"Recorded {parts[0]}", "success")
+            set_hint(self.status_label, self.status_label.text() + f" in {name}"
                      + (f" and updated {count_text(dialog.updated, 'MAC address')}" if dialog.updated else "")
                      + (" (sent to the IPAM server now, or when it's back)." if source == "team" else "."),
                      "success")
 
+    def review_ipam_news(self):
+        """The Watch panel's Review in IPAM...: what watching found that IPAM doesn't have, in Record in IPAM."""
+        devices, addresses, cidrs = self.ipam_news
+        self.ipam_news = ([], [], [])
+        self.watcher.show_ipam_news(0)
+        if devices or addresses or cidrs:
+            self.record_in_ipam(devices=devices, addresses=addresses, cidrs=cidrs, title="New Since Watching: "
+                                                                                       "Record in IPAM")
+
     def log_ipam_news(self, result):
-        """Watching found new hosts or subnets: note in the Watch log the ones the map's IPAM network lacks."""
+        """Watching found new devices, hosts or subnets: note in the Watch log the ones the map's IPAM network
+        lacks, and keep them for the Watch panel's Review in IPAM..."""
         integration = hub(self.window)
-        if integration is None or self.network_map is None or not (result.hosts or result.subnets):
+        if integration is None or self.network_map is None or not (result.hosts or result.subnets or
+                                                                    result.devices):
             return
         found = self.map_ipam_findings()
+        news_devices, news_addresses, news_cidrs = self.ipam_news
+        for key in result.devices:
+            lacking = [item.ip for item in found.values() if item.kind == DEVICE_ADDRESS and item.device == key
+                       and item.finding is not None and item.finding.state == NOT_RECORDED]
+            if lacking and key in self.network_map.devices:
+                news_devices.append(key)
+                self.watcher.log(f"New device {self.network_map.devices[key].label}: "
+                                 f"{count_text(len(lacking), 'address')} not in IPAM ({lacking[0]}"
+                                 f"{' ...' if len(lacking) > 1 else ''})")
         new_hosts = [host for host in self.network_map.hosts if host.mac in set(result.hosts) and host.ip]
         missing = [host for host in new_hosts if host.ip in found and found[host.ip].finding is not None
                    and found[host.ip].finding.state == NOT_RECORDED]
         name = integration.network_name(self.ipam_key())
         if missing:
+            news_addresses.extend(host.ip for host in missing)
             listed = ", ".join(f"{host.ip}" + (f" ({host.name})" if host.name else "") for host in missing[:8])
             self.watcher.log(f"Not in IPAM ({name}): {listed}" + (f" and {len(missing) - 8} more" if len(missing) > 8
-                                                                   else "") + " (Record in IPAM to add them)")
+                                                                   else "") + " (Review in IPAM... to add them)")
         integration.forget()  # The map just changed
-        facts = integration.facts(self.ipam_key())
+        facts = integration.facts(self.ipam_key()) if result.subnets else None
         for _, cidr in result.subnets:
             row = facts.row(cidr) if facts is not None else None
             if row is not None and row.found is not None and row.subnet is None and row.pool is None:
+                news_cidrs.append(cidr)
                 self.watcher.log(f"Subnet {cidr} isn't in IPAM ({name})")
+        self.ipam_news = (list(dict.fromkeys(news_devices)), list(dict.fromkeys(news_addresses)),
+                          list(dict.fromkeys(news_cidrs)))
+        self.watcher.show_ipam_news(sum(len(part) for part in self.ipam_news))
 
     def show_subnet(self, cidr):
         """Go to a subnet: its node on the logical view, else the devices with addresses in it."""
@@ -2723,6 +2839,20 @@ class NetworkMapTab(QWidget):
                                                                             vlan=vlan.vlan))
         actions[menu.addAction("Show in Subnet Placement")] = lambda: integration.open_link(
             page_link(PLACEMENT, src=source, net=network_id, cidr=cidr, vrf=row.vrf if row is not None else ""))
+
+    def add_subnet_record(self, menu, actions, cidr):
+        """On a logical view subnet: Add Subnet to IPAM... when the map's IPAM network lacks it, else Record Its
+        Addresses in IPAM... (both the Record in IPAM dialog, for that subnet)."""
+        integration, key = hub(self.window), self.ipam_key()
+        if integration is None or self.network_map is None:
+            return
+        facts = integration.facts(key) if key else None
+        row = facts.row(cidr) if facts is not None else None
+        if row is not None and row.found is not None and row.subnet is None and row.pool is None:
+            label, title = "Add Subnet to IPAM...", f"Add {cidr} to IPAM"
+        else:
+            label, title = "Record Its Addresses in IPAM...", f"Record {cidr}'s Addresses in IPAM"
+        actions[menu.addAction(label)] = lambda: self.record_in_ipam(cidrs=[cidr], title=title)
 
     def add_address_link(self, menu, actions, address):
         """Show an address in IP Addresses (of the map's network)."""
@@ -3138,8 +3268,11 @@ class NetworkMapTab(QWidget):
         self.carry_vlan_menu(vlans, actions, key, keys)
         ipam = add_submenu(menu, "IPAM")
         self.device_ipam_menu(ipam, actions, device)
-        if editing and hub(self.window) is not None:
-            actions[ipam.addAction("Record Its Addresses in IPAM...")] = lambda: self.record_in_ipam(device=key)
+        recordable = [item for item in keys if self.network_map is not None and item in self.network_map.devices]
+        if key in recordable and hub(self.window) is not None:
+            label = "Record Its Addresses in IPAM..." if len(recordable) == 1 else \
+                f"Record {len(recordable)} Devices' Addresses in IPAM..."
+            actions[ipam.addAction(label)] = lambda: self.record_in_ipam(devices=recordable)
         config = add_submenu(menu, "Config")
         editor = getattr(self.window, "editor_tab", None)
         if device.kind in NETWORK_KINDS and hasattr(editor, "device_config_menu"):
@@ -3267,6 +3400,7 @@ class NetworkMapTab(QWidget):
             actions[menu.addAction("Copy Subnet")] = lambda: QApplication.clipboard().setText(node.label)
             menu.addSeparator()
             self.add_subnet_links(menu, actions, node.label)
+            self.add_subnet_record(menu, actions, node.label)
         elif node.kind == l3.HOP and key != l3.SELF:
             # Copy Address is below; a hop is a router, with no switch port to find
             actions = self.host_actions.add_to(menu, node.label, snmp=self.snmp_access(node.label),
@@ -5173,7 +5307,10 @@ def overlay_text(overlay):
 
 
 def count_text(count, noun):
-    return f"{count} {noun}{'' if count == 1 else 's'}"
+    """ "1 device", "2 devices"; "2 addresses" (es after s, x, ch and sh)."""
+    if count == 1:
+        return f"{count} {noun}"
+    return f"{count} {noun}{'es' if noun.endswith(('s', 'x', 'ch', 'sh')) else 's'}"
 
 
 def group_html(network_map, key, status_of=lambda key: None):

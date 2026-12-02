@@ -270,7 +270,7 @@ Choosing the network on one page chooses it on the others, and opening the map c
 
 ### Good to know
 
-- **Nothing from the map reaches IPAM on its own.** Crawling, watching and the Map Watcher service don't change IPAM. Addresses are only saved when someone clicks **Record Ticked** under **Record in IPAM...**
+- **Nothing from the map reaches IPAM on its own.** Crawling, watching and the Map Watcher service don't change IPAM. Addresses are only saved when someone clicks **Record Ticked** under **Record in IPAM...**, or **Record from Map** on the IP Addresses page.
 - **Record in IPAM works offline** for tribe networks. The addresses wait as pending, like any other offline change.
 - **The On Map column uses the map open on your computer.** Two people with different maps open see different results, and with no map open it stays empty.
 - **Assets are separate from the link.** **Bring in after each crawl** adds hardware to the list showing on the **Assets** page. Select the **Tribe** list there to share what a crawl finds.

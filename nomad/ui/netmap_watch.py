@@ -252,8 +252,13 @@ class MapWatcher(QObject):
         self.seen_button.setToolTip("Clear the NEW tags: everything found so far has been looked at.")
         self.copy_button = QPushButton("Copy Log")
         self.save_button = QPushButton("Save Log...")
+        self.ipam_button = QPushButton("Review in IPAM...")
+        self.ipam_button.setToolTip("Watching found devices, hosts or subnets the map's IPAM network doesn't have: "
+                                    "see them in Record in IPAM, and tick what to record.")
+        self.ipam_button.hide()
         buttons.addWidget(self.check_now_button)
         buttons.addWidget(self.seen_button)
+        buttons.addWidget(self.ipam_button)
         buttons.addStretch(1)
         buttons.addWidget(self.copy_button)
         buttons.addWidget(self.save_button)
@@ -267,6 +272,7 @@ class MapWatcher(QObject):
         self.timers.changed.connect(self.set_intervals)
         self.listen_check.toggled.connect(lambda _: self.update_listening())
         self.check_now_button.clicked.connect(self.poll_neighbors)
+        self.ipam_button.clicked.connect(self.review_ipam)
         self.seen_button.clicked.connect(lambda: self.page.mark_seen(None))
         self.copy_button.clicked.connect(lambda: QApplication.clipboard().setText("\n".join(self.lines)))
         self.save_button.clicked.connect(self.save_log)
@@ -276,6 +282,14 @@ class MapWatcher(QObject):
         line = f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}  {text}"
         self.lines = (self.lines + [line])[-LOG_LINES:]
         self.log_view.appendPlainText(line)
+
+    def show_ipam_news(self, count):
+        """How many things watching found that IPAM doesn't have, waiting to be reviewed (0: hide the button)."""
+        self.ipam_button.setText(f"Review in IPAM ({count})..." if count else "Review in IPAM...")
+        self.ipam_button.setVisible(bool(count))
+
+    def review_ipam(self):
+        self.page.review_ipam_news()
 
     def save_log(self):
         path, _ = QFileDialog.getSaveFileName(self.tab, "Save Watch Log", "Network watch.txt", "Text files (*.txt)")
