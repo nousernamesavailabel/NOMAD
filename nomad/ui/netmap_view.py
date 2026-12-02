@@ -9,13 +9,14 @@ from collections import namedtuple
 
 from PyQt5.QtCore import QLineF, QPointF, QRectF, QSize, QSizeF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QImage, QKeySequence, QPainter, QPainterPath, \
-    QPainterPathStroker, QPen
+    QPainterPathStroker, QPen, QPolygonF
 from PyQt5.QtWidgets import QApplication, QGraphicsItem, QGraphicsLineItem, QGraphicsScene, QGraphicsView, \
     QStyleOptionGraphicsItem
 
 from ..netmap.l3 import HOP, STAR, SUBNET
 from ..netmap.overlays import CHECKS, CROSS, DASH, DOT, DOTS, BARS, LINES, STRIPES, TUNNEL_COLORS, Mark
 from ..netmap.layout import GROUP_PAD, GROUP_TITLE, NODE_HEIGHT, NODE_WIDTH
+from ..netmap.snap import GRID_SIZES, GUIDE_STRENGTHS, MEDIUM, NORMAL, Box, snap, snap_to_grid
 from ..netmap import checks
 from ..netmap.monitor import DOWN, UNKNOWN, UP
 from ..netmap.monitor_record import not_checked_text, percent_text, short_duration, uptime_text
@@ -72,6 +73,10 @@ OVERLAY_LINE_STYLES = {DASH: Qt.DashLine, DOT: Qt.DotLine}
 OVERLAY_ORDER = ["error", "warning"]  # A line standing for several links shows the worst of their overlay marks
 # Which devices' hosts are open, and the device keys, group keys and (device key, port)s selected
 DrawingState = namedtuple("DrawingState", "expanded devices groups ports", defaults=((), ()))
+GUIDE_COLOR = "#ff4fd8"  # Alignment guides and spacing marks while dragging: unlike anything else on the map
+GRID_MIN_PIXELS = 12  # The grid's dots are left off when they'd be closer together than this on screen
+GAP_TICK = 5  # Half the height (screen pixels) of the ticks at each end of a spacing mark
+ARROWS = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}
 
 
 PRINTING = {}  # While print_colors() draws for paper: {dark color: its print color}
@@ -390,10 +395,11 @@ class NodeItem(QGraphicsItem):
             self.view.begin_node_drag(self)
 
     def mouseMoveEvent(self, event):
-        super().mouseMoveEvent(event)
+        # Not Qt's own move of what's selected: the view moves them, so they can snap (see MapView.drag_nodes)
         if self.locked:
             self.view.locked_dragged(self, event)
-        else:
+        elif event.buttons() & Qt.LeftButton:
+            self.view.drag_nodes(self, event)
             self.view.node_dragged(self)
 
     def mouseReleaseEvent(self, event):
@@ -1062,17 +1068,13 @@ class GroupItem(QGraphicsItem):
     def mouseMoveEvent(self, event):
         if self.drag_from is None:
             return
-        delta = event.scenePos() - self.drag_from
-        self.drag_from = event.scenePos()
         self.dragged = True
-        if self.isSelected():
-            self.view.move_selection(delta)
-        else:
-            self.view.move_group(self, delta)
+        self.view.drag_group(self, event.scenePos() - self.drag_from, event)
 
     def mouseReleaseEvent(self, event):
         clicked = self.drag_from is not None and not self.dragged
         self.drag_from = None
+        self.view.end_move()
         if self.dragged:
             self.view.on_item_moved()
         elif clicked and not event.modifiers() & Qt.ControlModifier:  # A click on one of several: just this one
@@ -1308,6 +1310,15 @@ class MapView(QGraphicsView):
         self.drag = None  # Devices being dragged: {"moving": set of items, "start": {item: position}}
         self.drag_refused_now = False  # This drag of a locked icon has been refused (said once a drag)
         self.exporting = False  # Drawing a picture of the map
+        self.snap_on = True  # Snap what's dragged (Alt held: not this time), as snap_grid and snap_guides say
+        self.snap_grid = False  # To the grid, its dots shown
+        self.snap_guides = True  # To line up with (or be spaced like) what's round it, with guides shown
+        self.grid_step = GRID_SIZES[MEDIUM]
+        self.guide_strength = NORMAL  # How hard the guides pull, and from how far round (snap.GUIDE_STRENGTHS)
+        self.move = None  # What a drag is moving, for snapping it (see drag_nodes and drag_group)
+        self.guide_lines, self.gap_lines = [], []  # The guides and spacing marks showing (snap.Line)
+        self.nudged = False  # An arrow key has moved what's selected: saved (and one step for Undo) when let go
+        self.setCacheMode(QGraphicsView.CacheBackground)  # The grid's dots aren't drawn again for every move
         self.network_map = None
         self.fit_pending = False
         self.auto_fit = False  # Fitted automatically and not zoomed or panned since: refit when resized
@@ -1331,6 +1342,7 @@ class MapView(QGraphicsView):
         self.scene().clear()
         self.scene().blockSignals(False)
         self.items_by_key, self.link_items, self.group_items, self.drag = {}, [], {}, None
+        self.end_move()
         self.vlan_focus = None  # Its links are new: the page highlights the VLAN again
         self.overlay = None  # Or shows its overlay again
         self.path_overlay = None  # And Carry VLAN draws its path again
@@ -1352,6 +1364,7 @@ class MapView(QGraphicsView):
         self.cancel_drawing()
         self.scene().clear()
         self.items_by_key, self.link_items, self.group_items, self.drag = {}, [], {}, None
+        self.end_move()
         self.vlan_focus = None  # Its links are new: the page highlights the VLAN again
         self.overlay = None  # Or shows its overlay again
         self.path_overlay = None  # And Carry VLAN draws its path again
@@ -1365,6 +1378,7 @@ class MapView(QGraphicsView):
         self.cancel_drawing()
         self.scene().clear()
         self.items_by_key, self.link_items, self.group_items, self.drag = {}, [], {}, None
+        self.end_move()
         self.vlan_focus = None  # Its links are new: the page highlights the VLAN again
         self.overlay = None  # Or shows its overlay again
         self.path_overlay = None  # And Carry VLAN draws its path again
@@ -2047,7 +2061,9 @@ class MapView(QGraphicsView):
             self.setDragMode(QGraphicsView.ScrollHandDrag)
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key_Escape and self.picking:
+        if event.key() in ARROWS and self.nudge(event):
+            event.accept()
+        elif event.key() == Qt.Key_Escape and self.picking:
             self.stop_picking()
             event.accept()
         elif event.key() == Qt.Key_Escape and self.drawing is not None:
@@ -2059,6 +2075,14 @@ class MapView(QGraphicsView):
             event.accept()
         else:
             super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):
+        if event.key() in ARROWS and not event.isAutoRepeat() and self.nudged:
+            self.nudged = False
+            self.on_item_moved()
+            event.accept()
+        else:
+            super().keyReleaseEvent(event)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -2212,6 +2236,7 @@ class MapView(QGraphicsView):
             self.update_scene_rect()
 
     def on_item_moved(self):
+        self.end_move()
         changes = self.end_node_drag()
         self.update_scene_rect()
         if changes:  # First, so the move and the change of group are one step for Undo
@@ -2271,6 +2296,149 @@ class MapView(QGraphicsView):
             self.scene().clearSelection()
             item.setSelected(True)
         self.context_requested.emit(item.key, event.globalPos())
+
+    # ----------------------------------------------------------------- Snapping
+
+    def set_snapping(self, on, grid, guides, step, strength=NORMAL):
+        self.snap_on, self.snap_grid, self.snap_guides, self.grid_step = on, grid, guides, step
+        self.guide_strength = strength if strength in GUIDE_STRENGTHS else NORMAL
+        self.resetCachedContent()  # The grid's dots, shown or not
+        self.viewport().update()
+
+    def snapping(self, event):
+        return self.snap_on and (self.snap_grid or self.snap_guides) and not event.modifiers() & Qt.AltModifier
+
+    @staticmethod
+    def box_of(rect):
+        return Box(rect.left(), rect.top(), rect.right(), rect.bottom())
+
+    def snap_references(self, moving):
+        """The boxes standing still that what's dragged can line up with: the devices and nodes showing in or near
+        the view, and the groups' boxes not stretching round what's moving."""
+        area = self.mapToScene(self.viewport().rect()).boundingRect()
+        area.adjust(-area.width() / 2, -area.height() / 2, area.width() / 2, area.height() / 2)
+        boxes = [self.box_of(item.rect.translated(item.pos())) for item in self.items_by_key.values()
+                 if item not in moving and item.isVisible() and area.intersects(item.sceneBoundingRect())]
+        boxes += [self.box_of(item.rect) for item in self.group_items.values()
+                  if item.isVisible() and not item.rect.isNull() and area.intersects(item.rect)
+                  and (item.frozen or not any(member in moving for member in item.all_members()))]
+        return boxes
+
+    def snap_offset(self, rect, event):
+        """How far to shift a box dragged here so it snaps, showing the guides it snaps to (none with Alt held)."""
+        if not self.snapping(event):
+            self.show_guides([], [])
+            return QPointF()
+        if self.move["references"] is None:  # Once a drag: they stand still
+            self.move["references"] = self.snap_references(self.move["moving"])
+        zoom = max(self.transform().m11(), MIN_ZOOM)  # The same few pixels on screen at any zoom
+        pull, reach = GUIDE_STRENGTHS[self.guide_strength]
+        found = snap(self.box_of(rect), self.move["references"], pull / zoom, self.snap_guides,
+                     self.grid_step if self.snap_grid else None, reach / zoom)
+        self.show_guides(found.guides, found.gaps)
+        return QPointF(found.dx, found.dy)
+
+    def drag_nodes(self, lead, event):
+        """Devices (or the logical view's nodes) dragged by one of them: what's selected moves with it as Qt would
+        move it, the one under the mouse snapping and the rest keeping their places round it."""
+        if self.move is None or self.move["lead"] is not lead:
+            moving = [item for item in self.scene().selectedItems()
+                      if isinstance(item, NodeItem) and not item.locked and item.isVisible()]
+            if lead not in moving:
+                moving.append(lead)
+            carried = set(self.drag["carried"]) if self.drag is not None else set()
+            self.move = {"lead": lead, "from": QPointF(event.buttonDownScenePos(Qt.LeftButton)),
+                         "start": {item: QPointF(item.pos()) for item in moving}, "moving": set(moving) | carried,
+                         "references": None}
+        move = self.move
+        start = move["start"][lead]
+        target = start + event.scenePos() - move["from"]
+        target += self.snap_offset(lead.rect.translated(target), event)
+        offset = target - start
+        self.groups_suspended = True
+        for item, position in move["start"].items():
+            item.setPos(position + offset)
+        self.groups_suspended = False
+        self.update_groups()
+
+    def drag_group(self, group_item, total, event):
+        """A group dragged by its title this far since the button went down: it (with what else is selected, if
+        it is) moves with everything in it, its box snapping."""
+        if self.move is None or self.move["lead"] is not group_item:
+            if group_item.isSelected():
+                moving = {member for key in self.selected_groups() for member in self.group_items[key].all_members()}
+                moving.update(item for item in self.scene().selectedItems() if isinstance(item, NodeItem))
+            else:
+                moving = set(group_item.all_members())
+            self.move = {"lead": group_item, "rect": QRectF(group_item.rect), "applied": QPointF(), "moving": moving,
+                         "references": None}
+        move = self.move
+        offset = total + self.snap_offset(move["rect"].translated(total), event)
+        step, move["applied"] = offset - move["applied"], offset
+        if group_item.isSelected():
+            self.move_selection(step)
+        else:
+            self.move_group(group_item, step)
+
+    def end_move(self):
+        self.move = None
+        self.show_guides([], [])
+
+    def show_guides(self, guides, gaps):
+        if guides != self.guide_lines or gaps != self.gap_lines:
+            self.guide_lines, self.gap_lines = guides, gaps
+            self.viewport().update()
+
+    def nudge(self, event):
+        """An arrow key: move what's selected a grid step (with Shift, one unit). False when there's nothing to."""
+        if self.drawing is not None or self.picking or self.move is not None:
+            return False
+        if not any(isinstance(item, (NodeItem, GroupItem)) and item.isVisible()
+                   for item in self.scene().selectedItems()):
+            return False
+        step = 1 if event.modifiers() & Qt.ShiftModifier else self.grid_step
+        x, y = ARROWS[event.key()]
+        self.move_selection(QPointF(x * step, y * step))
+        self.nudged = True
+        return True
+
+    def grid_positions(self, keys):
+        """{key: (x, y)} putting each of these on the nearest grid point, leaving out those locked in place."""
+        keys = set(keys)
+        return {key: snap_to_grid(item.pos().x(), item.pos().y(), self.grid_step)
+                for key, item in self.items_by_key.items() if key in keys and not item.locked}
+
+    def drawBackground(self, painter, rect):
+        super().drawBackground(painter, rect)
+        if not (self.snap_on and self.snap_grid):
+            return
+        step = self.grid_step
+        if step * self.transform().m11() < GRID_MIN_PIXELS:
+            return  # Zoomed out too far: they'd be a haze
+        color = QColor(COLORS["muted"])
+        color.setAlpha(110)
+        pen = QPen(color, 2)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        xs = range(math.floor(rect.left() / step), math.ceil(rect.right() / step) + 1)
+        ys = range(math.floor(rect.top() / step), math.ceil(rect.bottom() / step) + 1)
+        painter.drawPoints(QPolygonF([QPointF(x * step, y * step) for y in ys for x in xs]))
+
+    def drawForeground(self, painter, rect):
+        super().drawForeground(painter, rect)
+        if not self.guide_lines and not self.gap_lines:
+            return
+        pen = QPen(QColor(GUIDE_COLOR), 1.5)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        for line in self.guide_lines:
+            painter.drawLine(QLineF(line.x1, line.y1, line.x2, line.y2))
+        tick = GAP_TICK / max(self.transform().m11(), MIN_ZOOM)
+        for line in self.gap_lines:
+            painter.drawLine(QLineF(line.x1, line.y1, line.x2, line.y2))
+            across = (0, tick) if line.y1 == line.y2 else (tick, 0)
+            for x, y in ((line.x1, line.y1), (line.x2, line.y2)):
+                painter.drawLine(QLineF(x - across[0], y - across[1], x + across[0], y + across[1]))
 
     # ----------------------------------------------------------------- Pictures
 

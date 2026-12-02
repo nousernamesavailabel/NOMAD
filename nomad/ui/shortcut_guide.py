@@ -52,6 +52,14 @@ SHORTCUT_SECTIONS = [
         ("F7 / Shift+F7", "Next / previous change", "Editor Compare"),
         ("Alt+drag", "Select a column (typing goes into every line of it)", "Editor"),
     ]),
+    ("Network Map", [
+        ("Ctrl+G", "Snap to Grid on or off", "Network Map"),
+        ("Arrow keys", "Move what's selected one grid step", "Network Map; Undo takes back a key held down in one step"),
+        ("Shift+arrow keys", "Move what's selected one step at a time", "Network Map"),
+        ("Alt+drag", "Place freely, without snapping", "Network Map"),
+        ("Ctrl+Z / Ctrl+Y", "Undo / redo a move, re-arrange or alignment", "Network Map; Ctrl+Shift+Z also redoes"),
+        ("Shift+drag", "Select what's in a box", "Network Map background"),
+    ]),
     ("SCP files", [
         ("Ctrl+L", "Focus and select this pane's folder path", "SCP file pane; Enter opens the typed folder"),
         ("F5", "Copy selected files to the other side", "SCP file list"),

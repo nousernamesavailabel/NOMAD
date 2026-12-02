@@ -67,6 +67,17 @@ Shift+Enter starts these tools: Ping, Traceroute, Sweep, Ports, MTU, Latency, ip
 | Ctrl+S | Log Session: start logging to a file, or stop logging | Terminal session; replaces the shell's Ctrl+S (XOFF) |
 | Ctrl+Shift+S | Save Config: save the running configuration (cancels one being saved) | Connected terminal session |
 
+## Network Map
+
+| Shortcut | Action | Where it works |
+| --- | --- | --- |
+| Ctrl+G | Snap to Grid on or off | Network Map |
+| Arrow keys | Move what's selected one grid step | Network Map; Undo takes back a key held down in one step |
+| Shift+arrow keys | Move what's selected one step at a time | Network Map |
+| Alt+drag | Place freely, without snapping | Network Map |
+| Ctrl+Z / Ctrl+Y | Undo / redo a move, re-arrange or alignment | Network Map; Ctrl+Shift+Z also redoes |
+| Shift+drag | Select what's in a box | Network Map background |
+
 ## SCP files
 
 | Shortcut | Action | Where it works |

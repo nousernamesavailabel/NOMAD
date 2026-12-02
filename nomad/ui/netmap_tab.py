@@ -39,6 +39,7 @@ from ..netmap.layout import BOTTOM, CENTER, GROUP_PAD, GROUP_TITLE, HORIZONTAL, 
     arrange_boxes_in_place, arrange_in_place, clear_of, distribute, merge_positions, nearest_spacing, respace, \
     spacing_of
 from ..netmap.placement import places as subnet_places
+from ..netmap.snap import GENTLE, GRID_NAMES, GRID_SIZES, GUIDE_STRENGTHS, MEDIUM, NORMAL, STRENGTH_NAMES, STRONG
 from ..netmap.tribe import SECRETS
 from ..netmap.model import BUILDING, FIREWALL, GROUP_KINDS, KIND_NAMES, \
     NETWORK_KINDS, NO_SNMP, PARENT_KIND, ROUTER, SNMP, SWITCH, UNCHECKED, UNREACHABLE, WLC, Group, Link, NetworkMap, \
@@ -84,6 +85,9 @@ DEFAULTS = {"max_hops": 6, "max_devices": 500, "timeout": 2000}
 # v3_first goes with its credentials); NOMAD's last-used ones start a new map
 CRAWL_NAMES = ("scope", "max_hops", "max_devices", "version", "timeout", "collect_hosts", "trace", "workers",
                "v3_first")
+STRENGTH_TIPS = {GENTLE: "Pulls only when it's almost lined up, and only to what's right beside it.",
+                 NORMAL: "Pulls from a few pixels away, to what's near it.",
+                 STRONG: "Pulls from further away, and to what's further round it."}
 ALIGNMENTS = [("Align Left", LEFT), ("Align Center", CENTER), ("Align Right", RIGHT), None, ("Align Top", TOP),
               ("Align Middle", MIDDLE), ("Align Bottom", BOTTOM)]
 GROUP_LINKS_SHOWN = 20
@@ -363,6 +367,21 @@ class NetworkMapTab(QWidget):
         self.arrange_menu = QMenu(self.arrange_button)
         self.arrange_menu.aboutToShow.connect(self.fill_arrange_menu)
         self.arrange_button.setMenu(self.arrange_menu)
+        self.snap_button = QToolButton()
+        self.snap_button.setText("Snap")
+        self.snap_button.setCheckable(True)
+        self.snap_button.setChecked(True)
+        self.snap_button.setPopupMode(QToolButton.MenuButtonPopup)
+        self.snap_button.setToolTip("Snap what you drag on the map: to line up with what's round it, or be spaced "
+                                    "like it, with pink guides showing where, and to a grid if you want one. The "
+                                    "arrow chooses which, the grid's size, and snaps devices already placed onto the "
+                                    "grid. Hold Alt while dragging to place something freely. Ctrl+G turns the grid "
+                                    "on and off; the arrow keys move what's selected a grid step (with Shift, one "
+                                    "step at a time).")
+        self.snap_menu = QMenu(self.snap_button)
+        self.snap_menu.aboutToShow.connect(self.fill_snap_menu)
+        self.snap_button.setMenu(self.snap_menu)
+        self.snap_grid, self.snap_guides, self.grid_size, self.guide_strength = False, True, MEDIUM, NORMAL
         self.tribe_button = QToolButton()
         self.tribe_button.setText("Tribe")
         self.tribe_button.setToolTip("Maps shared with the tribe through the IPAM server: everyone with the tribe key "
@@ -556,6 +575,9 @@ class NetworkMapTab(QWidget):
         QShortcut(QKeySequence("Esc"), self, context=Qt.WidgetWithChildrenShortcut).activated.connect(
             self.on_escape)
         self.arrange_button.clicked.connect(lambda: self.rearrange())
+        self.snap_button.toggled.connect(self.on_snap_toggled)
+        QShortcut(QKeySequence("Ctrl+G"), self, context=Qt.WidgetWithChildrenShortcut).activated.connect(
+            self.toggle_grid)
         self.hosts_check.toggled.connect(self.view.set_all_hosts_shown)
         self.tunnels_check.toggled.connect(self.show_map_tunnels)
         self.monitor_check.toggled.connect(self.on_monitor_toggled)
@@ -628,7 +650,7 @@ class NetworkMapTab(QWidget):
                         self.key_button]
         watching = [self.monitor_check, self.interval_combo, self.monitor_label, self.watch_check, self.watch_label]
         view_tools = [self.overlay_button, self.tunnels_check, self.hosts_check, self.details_check, self.undo_button,
-                      self.redo_button, self.fit_button, self.arrange_button]
+                      self.redo_button, self.fit_button, self.arrange_button, self.snap_button]
         if self.compact_top:
             unused = file_buttons
             row(self.map_button, self.crawl_button, 12, *watching, self.status_slack, 12, self.find_input, *view_tools)
@@ -819,6 +841,11 @@ class NetworkMapTab(QWidget):
         settings.setValue("netmap/arrange_style", self.arrange_style)
         settings.setValue("netmap/arrange_spacing", self.arrange_spacing)
         settings.setValue("netmap/keep_groups", self.keep_groups)
+        settings.setValue("netmap/snap", self.snap_button.isChecked())
+        settings.setValue("netmap/snap_grid", self.snap_grid)
+        settings.setValue("netmap/snap_guides", self.snap_guides)
+        settings.setValue("netmap/grid_size", self.grid_size)
+        settings.setValue("netmap/guide_strength", self.guide_strength)
         settings.setValue("netmap/compact_top", self.compact_top)
 
     def restore_settings(self, settings):
@@ -839,6 +866,16 @@ class NetworkMapTab(QWidget):
         spacing = settings.value("netmap/arrange_spacing", NORMAL, str)
         self.arrange_spacing = spacing if spacing in SPACINGS else NORMAL
         self.keep_groups = settings.value("netmap/keep_groups", True, bool)
+        self.snap_grid = settings.value("netmap/snap_grid", False, bool)
+        self.snap_guides = settings.value("netmap/snap_guides", True, bool)
+        size = settings.value("netmap/grid_size", MEDIUM, str)
+        self.grid_size = size if size in GRID_SIZES else MEDIUM
+        strength = settings.value("netmap/guide_strength", NORMAL, str)
+        self.guide_strength = strength if strength in GUIDE_STRENGTHS else NORMAL
+        self.snap_button.blockSignals(True)  # Not "Snapping off" in the status line as NOMAD starts
+        self.snap_button.setChecked(settings.value("netmap/snap", True, bool))
+        self.snap_button.blockSignals(False)
+        self.apply_snapping()
         if settings.value("netmap/compact_top", True, bool) != self.compact_top:
             self.set_compact_top(not self.compact_top)
         splitter = settings.value("netmap/splitter")
@@ -1634,6 +1671,99 @@ class NetworkMapTab(QWidget):
         boxes = view.boxes(keys, groups)
         return nearest_spacing(spacing_of({key: (x, y) for key, (x, y, _, _) in boxes.items()},
                                           {key: (width, height) for key, (_, _, width, height) in boxes.items()}))
+
+    # ----------------------------------------------------------------- Snapping
+
+    def fill_snap_menu(self):
+        menu = self.snap_menu
+        menu.clear()
+        menu.setToolTipsVisible(True)
+        grid = menu.addAction("Snap to Grid", self.set_snap_grid)
+        grid.setShortcut(QKeySequence("Ctrl+G"))  # Shown only: the page's shortcut does it
+        grid.setShortcutContext(Qt.WidgetShortcut)
+        grid.setCheckable(True)
+        grid.setChecked(self.snap_grid)
+        grid.setToolTip("Drop each device's center on the nearest point of a grid, shown as dots.")
+        guides = menu.addAction("Alignment Guides", self.set_snap_guides)
+        guides.setCheckable(True)
+        guides.setChecked(self.snap_guides)
+        guides.setToolTip("Pull what you drag into line with the edges or centers of what's round it, or to the same "
+                          "spacing as the devices beside it, with pink lines showing what it lines up with.")
+        strengths = menu.addMenu("Guide Strength")
+        strengths.setToolTipsVisible(True)
+        chosen = QActionGroup(strengths)
+        for strength, name in STRENGTH_NAMES.items():
+            action = strengths.addAction(name, lambda strength=strength: self.set_guide_strength(strength))
+            action.setToolTip(STRENGTH_TIPS[strength])
+            action.setCheckable(True)
+            action.setChecked(strength == self.guide_strength)
+            chosen.addAction(action)
+        strengths.menuAction().setEnabled(self.snap_guides)
+        sizes = menu.addMenu("Grid Size")
+        chosen = QActionGroup(sizes)
+        for size, name in GRID_NAMES.items():
+            action = sizes.addAction(f"{name} ({GRID_SIZES[size]})", lambda size=size: self.set_grid_size(size))
+            action.setCheckable(True)
+            action.setChecked(size == self.grid_size)
+            chosen.addAction(action)
+        menu.addSeparator()
+        view = self.current_view()
+        selected = view.selected_keys()
+        action = menu.addAction("Snap Selected to Grid" if selected else "Snap All to Grid",
+                                lambda: self.snap_to_grid(view, selected or list(view.items_by_key)))
+        action.setToolTip("Move the devices selected (or with none selected, every device) onto the nearest grid "
+                          "points, leaving those locked in place. Undo puts them back.")
+        action.setEnabled(self.network_map is not None and self.worker is None and bool(view.items_by_key))
+        menu.addSeparator()
+        menu.addAction("Hold Alt while dragging to place freely").setEnabled(False)
+
+    def apply_snapping(self):
+        for view in (self.view, self.l3_view):
+            view.set_snapping(self.snap_button.isChecked(), self.snap_grid, self.snap_guides,
+                              GRID_SIZES[self.grid_size], self.guide_strength)
+
+    def on_snap_toggled(self, on):
+        self.apply_snapping()
+        set_hint(self.status_label, "Snapping on: what you drag lines up with what's round it." if on else
+                 "Snapping off: what you drag goes just where you put it.", "info")
+
+    def set_snap_grid(self, on=None):
+        """Snap to the grid (turning snapping on), or not."""
+        self.snap_grid = not self.snap_grid if on is None else on
+        if self.snap_grid and not self.snap_button.isChecked():
+            self.snap_button.setChecked(True)  # Says so and applies it
+        self.apply_snapping()
+        set_hint(self.status_label, f"Snap to Grid {'on' if self.snap_grid else 'off'} (Ctrl+G).", "info")
+
+    def toggle_grid(self):
+        self.set_snap_grid(not (self.snap_grid and self.snap_button.isChecked()))
+
+    def set_snap_guides(self, on):
+        self.snap_guides = on
+        if on and not self.snap_button.isChecked():
+            self.snap_button.setChecked(True)
+        self.apply_snapping()
+
+    def set_grid_size(self, size):
+        self.grid_size = size
+        self.apply_snapping()
+
+    def set_guide_strength(self, strength):
+        self.guide_strength = strength
+        self.apply_snapping()
+        set_hint(self.status_label, f"Alignment guides: {STRENGTH_NAMES[strength]}.", "info")
+
+    def snap_to_grid(self, view, keys):
+        """Move these devices onto the nearest grid points: one step for Undo."""
+        if self.network_map is None or self.worker is not None:
+            return
+        positions = view.grid_positions(keys)
+        now = view.positions()
+        moving = {key: point for key, point in positions.items() if tuple(now[key]) != tuple(point)}
+        if moving:
+            view.move_to(moving)
+        set_hint(self.status_label, f"Snapped {count_text(len(moving), 'device')} to the grid." if moving else
+                 "Everything chosen is on the grid already (or locked in place).", "success" if moving else "info")
 
     def set_keep_groups(self, on):
         self.keep_groups = on

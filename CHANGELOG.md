@@ -6,6 +6,15 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.19.0] - 2026-12-02
+
+### Added
+- **Snap and alignment guides on the Network Map.** A **Snap** button beside Re-arrange (on the compact and classic bars) turns snapping on or off; it's on to begin with. While a device, a logical view node or a group's title is dragged, it's pulled into line when its left edge, center or right edge (or top, middle or bottom) comes within 4 screen pixels of the same one of a device or a site, building or room box near it (within 260 screen pixels, so a busy map doesn't make every spot sticky), with a pink guide across both (a box the same size gets just its center line). Edges match only the same edge, as map devices line up in columns and rows rather than butting up. It also snaps to **equal spacing**: as far from its nearby neighbor as two others in its row or column are from each other, or halfway between two neighbors, with pink marks on the matching gaps. **Snap to Grid** (off to begin with; Ctrl+G) drops its center on the nearest grid point, the grid drawn as faint dots once zoomed in enough; a guide wins over the grid. Holding **Alt** places it freely. Several selected move with the one under the mouse, keeping their places; locked devices don't move but are lined up with. The math is in `netmap/snap.py`, free of Qt; the view now moves what's dragged itself (`MapView.drag_nodes`, `drag_group`) rather than leaving it to Qt.
+- **Snap's arrow** has Snap to Grid, Alignment Guides, **Guide Strength** (Gentle pulls from 2 screen pixels to what's within 160; Normal 4 and 260; Strong 7 and 520; `snap.GUIDE_STRENGTHS`), **Grid Size** (Fine 10, Medium 20, Coarse 40), and **Snap Selected to Grid** (**Snap All to Grid** with nothing selected), one step for Undo, leaving locked devices.
+- **Arrow keys move what's selected on the map** a grid step (Shift: one step at a time). A key held down is one step for Undo. With nothing selected they scroll the map as before.
+- Snap settings are kept on this PC (`netmap/snap`, `snap_grid`, `snap_guides`, `guide_strength`, `grid_size`), not in the map, so tribe maps and the Tribe API are unchanged. Pictures of the map (PNG, SVG, PDF) never show the grid or guides.
+- The keyboard guide (F1) has a Network Map section.
+
 ## [2.18.1] - 2026-12-01
 
 ### Fixed

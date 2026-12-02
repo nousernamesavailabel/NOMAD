@@ -185,6 +185,8 @@ For two rows with the start row always showing, choose **View** > **Network Map 
 | Zoom | Scroll |
 | Pan | Drag the background |
 | Move a device | Drag it (NOMAD remembers, even after mapping again) |
+| Move what's selected a little | Arrow keys move it one grid step; Shift+arrow keys move it one step at a time |
+| Drag without snapping | Hold **Alt** while you drag |
 | Select several | Hold **Shift** and drag a box round them |
 | Add or remove one from the selection | Ctrl+click |
 | Select everything | Ctrl+A |
@@ -285,6 +287,31 @@ Re-arrange's arrow offers:
 - Right-click > **Layout** to **Align** by left, center, right, top, middle or bottom edges, or **Distribute** them evenly.
 - Right-click a group's title to arrange or space out just that group.
 - Ctrl+click (or Shift-drag round) several sites, buildings or rooms, with devices too if you like. You can then drag, arrange, align or distribute them, and each group moves as one box.
+
+### Snap and alignment guides
+
+The **Snap** button beside Re-arrange helps you line things up as you drag them. Click it to turn snapping on or off. It's on to begin with.
+
+While you drag a device, a subnet or a group's title, NOMAD pulls it into line when it comes within a few pixels of something:
+
+- **Alignment guides:** its left edge, center or right edge (or top, middle or bottom) lines up with the same edge or center of a device or a site, building or room box near it. A pink line shows what it lines up with. Only things close to it count, so a busy map doesn't pull at it everywhere.
+- **Equal spacing:** it lands the same distance from its neighbor as two other devices in the same row or column are from each other, or halfway between two neighbors. Pink marks with end ticks show the matching gaps.
+- **Snap to Grid:** its center lands on the nearest grid point, shown as faint dots. The grid is off to begin with.
+
+If a guide and the grid both pull, the guide wins. Hold **Alt** while you drag to put something just where you let go of it.
+
+When you drag several selected devices, the one under the mouse snaps and the rest keep their places around it. Locked devices don't move, but you can line things up with them.
+
+Snap's arrow offers:
+
+- **Snap to Grid** (Ctrl+G) and **Alignment Guides**, each on or off.
+- **Guide Strength:** Gentle, Normal or Strong. Gentle pulls only when something is almost lined up, and only to what's right beside it. Strong pulls from further away and to things further off. Normal is in between.
+- **Grid Size:** Fine, Medium or Coarse.
+- **Snap Selected to Grid** moves the devices selected onto the nearest grid points. With nothing selected it's **Snap All to Grid**. Locked devices stay where they are, and Undo puts the rest back.
+
+The arrow keys move the devices and groups selected one grid step at a time, and Shift+arrow keys move them one step. Holding a key down is one step for Undo.
+
+The grid, the guides and these settings belong to you on this PC. They aren't saved in the map, shared on tribe maps, or drawn in pictures of the map.
 
 ### Lock icons in place
 
