@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.18.1] - 2026-12-01
+
+- **Fixed:** a device added to the map from **IP Addresses** (or any page's **Add Device to Map**) now goes just under the map, not far off below it.
+
 ## [2.18.0] - 2026-12-01
 
 - **New:** on **IP Addresses**, right-click an address the map has but IPAM doesn't and choose **Record from Map**. It's recorded with the map's name for it, and a device's kind and model as its description. Double-click it instead to check the details first.

@@ -6,6 +6,11 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.18.1] - 2026-12-01
+
+### Fixed
+- **A device added to the map from another page (IP Addresses' Add Device to Map) landed far from the rest.** A new device linked to nothing placed was put the fresh layout's height below everything plus the map's own bottom, so about a map's height under it, and from the fresh layout's left edge rather than the map's. It now goes in the row just under the map, from its left edge, and new devices that hang off another new one stay beside it (`layout.merge_positions`).
+
 ## [2.18.0] - 2026-12-01
 
 ### Added

@@ -51,6 +51,29 @@ def test_saved_positions_are_kept_and_new_devices_placed_clear():
     no_overlaps(positions)
 
 
+def test_new_device_linked_to_nothing_goes_just_under_the_map():
+    """Add Device to Map from IPAM (no link): right under the map's bottom row, from its left edge, not a map's
+    height further down or off where the fresh layout's origin is."""
+    nodes = [f"d{number}" for number in range(12)]
+    edges = [("d0", f"d{number}") for number in range(1, 12)]
+    saved = {node: (3000 + number * 250, 2000 + (number % 4) * 300) for number, node in enumerate(nodes)}
+    positions = merge_positions(nodes + ["new"], edges, saved)
+    bottom = max(y for _, y in saved.values())
+    left = min(x for x, _ in saved.values())
+    assert bottom < positions["new"][1] <= bottom + 2 * NODE_HEIGHT + 200
+    assert left <= positions["new"][0] < left + 2 * (NODE_WIDTH + H_GAP)
+    no_overlaps(positions)
+
+
+def test_new_devices_chained_off_a_placed_one_stay_beside_it():
+    saved = {"core": (5000, 5000)}
+    positions = merge_positions(["core", "a", "b"], [("core", "a"), ("a", "b")], saved)
+    for node in ("a", "b"):  # b hangs off a, which is new too: still beside core, not under the map
+        assert abs(positions[node][0] - 5000) < 2 * (NODE_WIDTH + H_GAP)
+        assert abs(positions[node][1] - 5000) < 2 * (NODE_HEIGHT + 200)
+    no_overlaps(positions)
+
+
 @pytest.fixture
 def crawled():
     network = build_network()

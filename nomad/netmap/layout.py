@@ -419,15 +419,21 @@ def merge_positions(nodes, edges, saved, root=None, weight=lambda node: 0):
     adjacent = neighbors_of(nodes, edges)
     result = dict(kept)
     new_nodes = [node for node in nodes if node not in kept]
+    # Ones linked to nothing placed go just under the map, from its left edge, laid out among themselves as the
+    # fresh layout had them (not that layout's own place under everything, which is a map's height further down)
+    loose = [node for group in components(adjacent) if not any(node in kept for node in group) for node in group]
+    left = min(x for x, _ in kept.values())
     bottom = max(y for _, y in kept.values()) + NODE_HEIGHT + V_GAP
+    shift = ((left - min(fresh[node][0] for node in loose), bottom - min(fresh[node][1] for node in loose))
+             if loose else (left, bottom))
     for node in sorted(new_nodes, key=lambda node: fresh[node][1]):
-        anchors = [other for other in adjacent[node] if other in kept]
-        if anchors:  # Move with the neighbor it was laid out beside
+        anchors = [other for other in adjacent[node] if other in result]
+        if anchors:  # Move with the neighbor it was laid out beside (placed already, or placed by hand)
             anchor = anchors[0]
-            point = (fresh[node][0] - fresh[anchor][0] + kept[anchor][0],
-                     fresh[node][1] - fresh[anchor][1] + kept[anchor][1])
+            point = (fresh[node][0] - fresh[anchor][0] + result[anchor][0],
+                     fresh[node][1] - fresh[anchor][1] + result[anchor][1])
         else:
-            point = (fresh[node][0], fresh[node][1] + bottom)
+            point = (fresh[node][0] + shift[0], fresh[node][1] + shift[1])
         while overlaps(point, result.values()):
             point = (point[0] + NODE_WIDTH + H_GAP, point[1])
         result[node] = point
