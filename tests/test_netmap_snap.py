@@ -214,6 +214,35 @@ def test_the_grid_and_its_dots(tab, crawled, app):
     assert at(view, "acc1") == (120, 360)
 
 
+@pytest.mark.parametrize("zoom, shift", [(1.0, (0, 0)), (0.83, (37.3, 11.6)), (1.17, (-5.5, 20.2))])
+def test_the_dots_sit_on_the_grid_points_two_pixels_square(app, zoom, shift):
+    from PyQt5.QtCore import QRectF
+    from PyQt5.QtGui import QColor, QImage, QPainter, QTransform
+    from nomad.ui.netmap_view import MapView
+    view = MapView()
+    step = GRID_SIZES["medium"]
+    view.set_snapping(True, True, True, step)
+    view.setTransform(QTransform.fromScale(zoom, zoom))
+    image = QImage(400, 300, QImage.Format_ARGB32_Premultiplied)
+    image.fill(0)
+    painter = QPainter(image)
+    painter.setTransform(QTransform.fromTranslate(*shift).scale(zoom, zoom))
+    hidden = view.backgroundBrush()
+    view.setBackgroundBrush(QColor(0, 0, 0, 0))  # Just the dots
+    view.drawBackground(painter, QRectF(-shift[0] / zoom, -shift[1] / zoom, 400 / zoom, 300 / zoom))
+    painter.end()
+    view.setBackgroundBrush(hidden)
+    drawn = {(x, y) for y in range(300) for x in range(400) if image.pixel(x, y) >> 24}
+    expected = set()
+    for row in range(-5, int(300 / (step * zoom)) + 2):
+        for column in range(-5, int(400 / (step * zoom)) + 2):
+            left = round(column * step * zoom + shift[0]) - 1
+            top = round(row * step * zoom + shift[1]) - 1
+            expected |= {(left + dx, top + dy) for dx in (0, 1) for dy in (0, 1)
+                         if 0 <= left + dx < 400 and 0 <= top + dy < 300}
+    assert drawn == expected
+
+
 def test_pictures_of_the_map_leave_the_grid_and_guides_out(tab, crawled, app):
     view = shown(tab, crawled, app)
     plain = view.render_image(1.0)

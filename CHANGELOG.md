@@ -6,6 +6,15 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.19.2] - 2026-12-02
+
+### Fixed
+- **Snap to Grid** no longer slows the Network Map down. Drawing the grid's dots took up to 40 ms each time the background was redrawn (every zoom step redraws all of it), and they were the biggest single cost on the UI thread. They're now drawn a row at a time as single screen pixels, which takes 1-4 ms. The dots are in the same places, and sharp at every zoom instead of slightly blurred between zoom steps.
+
+### Changed
+- **Freeze reports** time Python's memory clean-up (its garbage collector, which holds Python's lock while it runs). Any pass of 0.5 s or more is logged, and a freeze report that says a thread kept Python's lock now also says whether a clean-up pass was what kept it, how long it ran and on which thread. If no pass was running, the report says the lock was held by a call outside Python. This helps track down the 2-3 s freezes some computers have shown on the Network Map.
+- **Freeze reports** catch the thread keeping Python's lock while it still keeps it. When the lock is held 1.5 s or more, every thread's stack is written to `nomad-freezes.txt` (it was 5 s, so the 2-3 s freezes were never caught). The freeze watchdog's timer is now reset by its own thread, not the UI thread, so the UI thread does a little less work.
+
 ## [2.19.1] - 2026-12-02
 
 ### Fixed

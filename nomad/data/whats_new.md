@@ -4,6 +4,11 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.19.2] - 2026-12-02
+
+- **Fixed:** Zooming the Network Map with **Snap to Grid** on no longer lags, and the grid's dots stay sharp at every zoom.
+- **Changed:** Freeze reports in nomad.log now say whether Python's memory clean-up caused the freeze, to help find the cause of short freezes on the Network Map.
+
 ## [2.19.1] - 2026-12-02
 
 - **Fixed:** Clicking **Alignment Guides** on Snap's arrow showed an error instead of turning the guides off.

@@ -120,7 +120,74 @@ def test_a_freeze_holding_pythons_lock_is_still_reported(app, watchdog, caplog):
     messages = freeze_messages(caplog)
     assert len(messages) == 2, messages
     assert "This report itself was held up" in messages[0]
+    assert "No pass of Python's memory clean-up" in messages[0]  # Not the clean-up: a call outside Python
     assert "over: the window didn't answer for 1." in messages[1]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows' Sleep")
+def test_the_thread_keeping_pythons_lock_is_caught_while_it_keeps_it(app, caplog, tmp_path):
+    caplog.set_level(logging.DEBUG)
+    path = str(tmp_path / "freezes.txt")
+    dog = HangWatchdog(lambda: [], threshold=0.3, beat_ms=50, freezes_path=path)
+    dog.start()
+    try:
+        run_events(app, 0.8)
+        threading.Thread(target=hold_pythons_lock, args=(2500,), name="Lock keeper").start()
+        time.sleep(3.0)
+        run_events(app, 0.6)
+        stopping_size = os.path.getsize(path)
+    finally:
+        dog.stop()
+    with open(path, encoding="utf-8") as text:
+        dumped = text.read()
+    assert "hold_pythons_lock" in dumped  # Written while it kept the lock: the keeper's own stack
+    assert stopping_size == os.path.getsize(path)  # Nothing more once stopped
+    report = "\n".join(freeze_messages(caplog))
+    assert "the thread in a call outside Python kept it" in report
+
+
+def test_a_busy_ui_thread_alone_writes_no_dump(app, tmp_path):
+    path = str(tmp_path / "freezes.txt")
+    dog = HangWatchdog(lambda: [], threshold=0.3, beat_ms=50, freezes_path=path)
+    dog.start()
+    try:
+        run_events(app, 0.3)
+        a_slow_step(2.0)  # The UI thread busy in Python: the watcher runs, re-arms, and reports it itself
+        run_events(app, 0.3)
+    finally:
+        dog.stop()
+    with open(path, encoding="utf-8") as text:
+        assert "Thread 0x" not in text.read()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows' Sleep")
+def test_a_freeze_from_pythons_memory_clean_up_says_so(app, watchdog, caplog):
+    caplog.set_level(logging.DEBUG)
+    dog = watchdog()
+    run_events(app, 0.3)
+    dog.gc_times.callback("start", {"generation": 2})  # A long pass of the clean-up, on the UI thread
+    hold_pythons_lock(1500)
+    dog.gc_times.callback("stop", {"generation": 2, "collected": 7})
+    run_events(app, 0.4)
+    messages = freeze_messages(caplog)
+    assert len(messages) == 2, messages
+    assert "Python's memory clean-up ran then: 1.5 s (generation 2, on the UI thread, freeing 7 objects)" in \
+        messages[0]
+    assert any(record.getMessage().startswith("Python's memory clean-up took 1.5 s (generation 2")
+               for record in caplog.records)
+
+
+def test_long_clean_up_passes_are_logged_and_the_hook_goes_when_stopped(app, watchdog, caplog, monkeypatch):
+    import gc
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(hang_watchdog, "GC_NOTE_SECONDS", 0.0)  # Every pass counts as long
+    dog = watchdog()
+    assert dog.gc_times.callback in gc.callbacks
+    gc.collect()
+    run_events(app, 0.3)
+    assert any(record.getMessage().startswith("Python's memory clean-up took") for record in caplog.records)
+    dog.stop()
+    assert dog.gc_times.callback not in gc.callbacks
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows' Sleep")

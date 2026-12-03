@@ -4,13 +4,22 @@ on someone else's computer can be tracked down from their nomad.log.
 
 A timer on the UI thread beats a few times a second. A watcher thread notices when the beats stop and writes the
 report; while the window stays frozen it notes where the UI thread is every tenth of a second, and once the window
-answers again it logs how long the freeze lasted and where the time went. Should the UI thread hold Python's lock
-the whole time (so the watcher can't run), Python's faulthandler writes the bare stacks to nomad-freezes.txt instead.
+answers again it logs how long the freeze lasted and where the time went.
+
+The watcher only runs when it can get Python's lock, so it can't see who keeps it: by the time it runs, the thread
+that held it has moved on. Python's faulthandler can, as it runs outside the lock: the watcher re-arms it twice a
+second, and should the lock be kept HOLD_DUMP_SECONDS (so the watcher can't re-arm it), faulthandler writes every
+thread's stack to nomad-freezes.txt while it's still kept. The thread inside a call into code outside Python then is
+the one keeping it.
+
+Python's memory clean-up (its garbage collector) holds Python's lock while it runs, so its long passes are timed too:
+each one is logged, and a report of a freeze that held the watcher up says whether one was what held it.
 """
 import collections
 import ctypes
 import datetime
 import faulthandler
+import gc
 import logging
 import os
 import platform
@@ -28,11 +37,15 @@ BEAT_MS = 250  # How often the UI thread says it's alive
 CONTEXT_SECONDS = 5.0  # How often what NOMAD is doing is noted (on the UI thread, ready for a report)
 SAMPLE_SECONDS = 0.1  # How often the frozen UI thread's whereabouts are noted
 REPEAT_AFTER = (10.0, 30.0, 60.0, 120.0)  # A freeze still going after this long: where the UI thread is now
-FALLBACK_SECONDS = 5.0  # faulthandler's dump, for when the watcher itself can't run
+HOLD_DUMP_SECONDS = 1.5  # faulthandler's dump of every stack, when the watcher itself can't run this long
+ARM_EVERY = 0.5  # How often the watcher re-arms it
 FREEZES_FILE = "nomad-freezes.txt"
-FREEZES_FILE_MAX = 1_000_000
+FREEZES_FILE_MAX = 1_000_000  # Moved to .1 at start when bigger than this
+FREEZES_FILE_STOP = 5_000_000  # And no more dumps written to it once it's this big
 MAIN_FRAMES = 40  # Frames of the UI thread's stack written out
 OTHER_FRAMES = 8  # And of each other thread's
+GC_NOTE_SECONDS = 0.5  # A pass of Python's memory clean-up this long is logged
+GC_KEPT = 50  # Long passes remembered, for the freeze reports
 
 
 def short_frame(frame_summary):
@@ -137,6 +150,54 @@ def process_memory_mb():
     return counters.WorkingSetSize // (1024 * 1024)
 
 
+GcPass = collections.namedtuple("GcPass", "ended seconds generation collected thread")
+
+
+class GcTimes:
+    """Times Python's memory clean-up passes, keeping those of GC_NOTE_SECONDS or more. The callback runs on whichever
+    thread set the pass off, with Python's lock held, so it only notes the times: the watcher thread logs them."""
+
+    def __init__(self):
+        self.started = None
+        self.passes = collections.deque(maxlen=GC_KEPT)  # GcPass, oldest first
+        self.unlogged = collections.deque(maxlen=GC_KEPT)
+
+    def install(self):
+        if self.callback not in gc.callbacks:
+            gc.callbacks.append(self.callback)
+
+    def remove(self):
+        try:
+            gc.callbacks.remove(self.callback)
+        except ValueError:
+            pass
+
+    def callback(self, phase, info):
+        try:
+            if phase == "start":
+                self.started = time.monotonic()
+                return
+            if self.started is None:
+                return
+            now = time.monotonic()
+            seconds, self.started = now - self.started, None
+            if seconds >= GC_NOTE_SECONDS:
+                item = GcPass(now, seconds, info.get("generation"), info.get("collected", 0), threading.get_ident())
+                self.passes.append(item)
+                self.unlogged.append(item)
+        except Exception:  # Never let timing it break Python's clean-up
+            pass
+
+    def during(self, start, end):
+        """The long passes that ran (at least partly) between these times (time.monotonic())."""
+        return [item for item in list(self.passes) if item.ended > start and item.ended - item.seconds < end]
+
+    @staticmethod
+    def describe(item, names, main_ident):
+        thread = "the UI thread" if item.thread == main_ident else names.get(item.thread, f"thread {item.thread}")
+        return f"{item.seconds:.1f} s (generation {item.generation}, on {thread}, freeing {item.collected} objects)"
+
+
 class HangWatchdog(QObject):
     """Start once the window is up (start()), stop when NOMAD closes (stop()).
 
@@ -164,6 +225,8 @@ class HangWatchdog(QObject):
         self.timer.timeout.connect(self.beat)
         self.freezes = 0  # Reported since starting
         self.held_up = 0.0  # How long the watcher itself was last held up (a thread kept Python's lock)
+        self.held_up_when = (0.0, 0.0)  # From and to (time.monotonic())
+        self.gc_times = GcTimes()
 
     # ----------------------------------------------------------------- On the UI thread
 
@@ -180,12 +243,14 @@ class HangWatchdog(QObject):
             app.installEventFilter(self)
         self.thread = threading.Thread(target=self.watch, name="NOMAD freeze watchdog", daemon=True)
         self.thread.start()
+        self.gc_times.install()
         self.arm_fallback()
         log.debug("Freeze watchdog started: freezes of %.1f s or more are reported here", self.threshold)
 
     def stop(self):
         """Stop watching (closing NOMAD). A freeze still going is summed up first."""
         self.timer.stop()
+        self.gc_times.remove()
         self.stopping.set()
         if self.thread is not None:
             self.thread.join(1.0)
@@ -205,7 +270,6 @@ class HangWatchdog(QObject):
     def beat(self):
         now = time.monotonic()
         self.last_beat = now
-        self.arm_fallback()
         if now - self.context_when >= self.context_seconds:
             self.note_context()
 
@@ -277,18 +341,23 @@ class HangWatchdog(QObject):
             self.freezes_file = open(path, "a", encoding="utf-8")
             from .. import __version__
             self.freezes_file.write(f"\n=== NOMAD {__version__} started {datetime.datetime.now():%Y-%m-%d %H:%M:%S}"
-                                    f" (pid {os.getpid()}): stacks below are from freezes of "
-                                    f"{FALLBACK_SECONDS:.0f} s or more ===\n")
+                                    f" (pid {os.getpid()}): stacks below are from times a thread kept Python's "
+                                    f"lock {HOLD_DUMP_SECONDS} s or more (the one in a call outside Python kept it)"
+                                    f" ===\n")
             self.freezes_file.flush()
         except OSError as error:
             log.info("Freeze watchdog: couldn't open %s: %s", self.freezes_path, error)
             self.freezes_file = None
 
     def arm_fallback(self):
+        """(Re-)arm faulthandler's dump: written unless this is called again within HOLD_DUMP_SECONDS."""
         if self.freezes_file is None:
             return
         try:
-            faulthandler.dump_traceback_later(FALLBACK_SECONDS, repeat=False, file=self.freezes_file)
+            if self.freezes_file.tell() >= FREEZES_FILE_STOP:
+                faulthandler.cancel_dump_traceback_later()
+                return
+            faulthandler.dump_traceback_later(HOLD_DUMP_SECONDS, repeat=False, file=self.freezes_file)
         except (OSError, ValueError, RuntimeError):
             pass
 
@@ -300,8 +369,12 @@ class HangWatchdog(QObject):
         samples = collections.Counter()
         repeats = list(REPEAT_AFTER)
         last_tick, last_awake = time.monotonic(), awake_seconds()
+        armed = last_tick
         while not self.stopping.wait(SAMPLE_SECONDS):
             now, awake = time.monotonic(), awake_seconds()
+            if now - armed >= ARM_EVERY and not self.stopping.is_set():
+                self.arm_fallback()
+                armed = now
             late = now - last_tick
             if late > 1.0:
                 # The watcher itself was held up: the computer slept (its awake clock stood still meanwhile), or a
@@ -312,8 +385,9 @@ class HangWatchdog(QObject):
                     self.last_beat = now
                     frozen = False
                 else:
-                    self.held_up = late
+                    self.held_up, self.held_up_when = late, (last_tick, now)
             last_tick, last_awake = now, awake
+            self.log_gc_passes()
             beat = self.last_beat
             if frozen and beat > freeze_start:
                 self.report_end(beat - freeze_start, samples)
@@ -337,6 +411,32 @@ class HangWatchdog(QObject):
         if frozen:
             self.report_end(time.monotonic() - freeze_start, samples, ended=False)
 
+    def log_gc_passes(self):
+        unlogged = self.gc_times.unlogged
+        if not unlogged:
+            return
+        names = thread_names()
+        while unlogged:
+            item = unlogged.popleft()
+            log.info("Python's memory clean-up took %s", GcTimes.describe(item, names, self.main_ident))
+
+    def held_up_lines(self):
+        """What held the watcher up, as far as can be told: a long pass of Python's memory clean-up, or not."""
+        lines = [f"  This report itself was held up {self.held_up:.1f} s: a thread kept Python's lock (the stacks "
+                 "below are from after that)"]
+        passes = self.gc_times.during(*self.held_up_when)
+        if passes:
+            names = thread_names()
+            lines.append("  Python's memory clean-up ran then: " +
+                         "; ".join(GcTimes.describe(item, names, self.main_ident) for item in passes))
+        else:
+            lines.append(f"  No pass of Python's memory clean-up of {GC_NOTE_SECONDS} s or more ran then: the lock "
+                         "was kept by a call into code outside Python")
+        if self.freezes_file is not None and self.held_up >= HOLD_DUMP_SECONDS:
+            lines.append(f"  Every thread's stack from while it was kept is in {os.path.basename(self.freezes_path)}: "
+                         "the thread in a call outside Python kept it")
+        return lines
+
     def sample(self, samples):
         frame = sys._current_frames().get(self.main_ident)
         if frame is not None:
@@ -356,8 +456,7 @@ class HangWatchdog(QObject):
                 lines.append(f"  Last input: {self.last_input}, " + (f"{before:.1f} s before the freeze" if before >= 0
                                                                     else "during it"))
             if self.held_up:
-                lines.append(f"  This report itself was held up {self.held_up:.1f} s: a thread kept Python's lock "
-                             "(the stacks below are from after that)")
+                lines += self.held_up_lines()
                 self.held_up = 0.0
             lines += format_threads(self.main_ident, threading.get_ident())
             log.warning("\n".join(lines))

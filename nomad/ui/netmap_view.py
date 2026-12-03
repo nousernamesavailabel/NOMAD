@@ -75,6 +75,7 @@ OVERLAY_ORDER = ["error", "warning"]  # A line standing for several links shows 
 DrawingState = namedtuple("DrawingState", "expanded devices groups ports", defaults=((), ()))
 GUIDE_COLOR = "#ff4fd8"  # Alignment guides and spacing marks while dragging: unlike anything else on the map
 GRID_MIN_PIXELS = 12  # The grid's dots are left off when they'd be closer together than this on screen
+GRID_DOT_PIXELS = ((0, 0), (1, 0), (0, 1), (1, 1))  # The screen pixels of each dot, from its top left
 GAP_TICK = 5  # Half the height (screen pixels) of the ticks at each end of a spacing mark
 ARROWS = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}
 
@@ -2417,12 +2418,25 @@ class MapView(QGraphicsView):
             return  # Zoomed out too far: they'd be a haze
         color = QColor(COLORS["muted"])
         color.setAlpha(110)
-        pen = QPen(color, 2)
-        pen.setCosmetic(True)
-        painter.setPen(pen)
         xs = range(math.floor(rect.left() / step), math.ceil(rect.right() / step) + 1)
         ys = range(math.floor(rect.top() / step), math.ceil(rect.bottom() / step) + 1)
-        painter.drawPoints(QPolygonF([QPointF(x * step, y * step) for y in ys for x in xs]))
+        # Each dot two pixels square on the screen, drawn as four one-pixel points: Qt draws those quickly, and wider
+        # points through its slow path. One row of dots is moved down for each row, so there's a Python object per
+        # row, not per dot: a redraw of the whole background (as each zoom is) took up to 40 ms, now a few.
+        scene_to_screen = painter.worldTransform()
+        across, left = scene_to_screen.m11() * step, scene_to_screen.dx()
+        down, top = scene_to_screen.m22() * step, scene_to_screen.dy()
+        painter.save()
+        painter.resetTransform()
+        pen = QPen(color, 1)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        row = QPolygonF([QPointF(round(x * across + left) - 1, 0) for x in xs])
+        for y in ys:
+            line = row.translated(0, round(y * down + top) - 1)
+            for dx, dy in GRID_DOT_PIXELS:
+                painter.drawPoints(line.translated(dx, dy))
+        painter.restore()
 
     def drawForeground(self, painter, rect):
         super().drawForeground(painter, rect)
