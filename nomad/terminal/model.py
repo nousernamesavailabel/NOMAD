@@ -10,6 +10,8 @@ import pyte
 
 DECCKM = 1 << 5  # Application cursor keys (pyte stores private modes shifted left by 5)
 BRACKETED_PASTE = 2004 << 5
+MOUSE_TRACKING = {mode << 5 for mode in (1000, 1002, 1003)}  # The program wants mouse buttons (and the wheel)
+SGR_MOUSE = 1006 << 5  # ... and as CSI < sequences, which work past column 223
 ALTERNATE_SCREEN_MODES = {47, 1047, 1049}  # vim, less, top and friends draw on a separate screen
 ESCAPE_SEQUENCE = (r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[()*+][0-9A-Za-z]|"
                    r"[@-Z\\-_])")
@@ -60,13 +62,52 @@ class TerminalScreen(pyte.HistoryScreen):
             super().reset_mode(*modes, **kwargs)
 
     def index(self):
-        if self.alternate:
-            pyte.Screen.index(self)  # Full-screen programs' scrolling doesn't belong in the scrollback
+        top, bottom = self.margins or pyte.screens.Margins(0, self.lines - 1)
+        if self.alternate or top > 0:
+            # Full-screen programs' scrolling doesn't belong in the scrollback, nor (as in xterm) lines scrolled
+            # out of a region that leaves a header at the top: they never reached the top of the screen
+            pyte.Screen.index(self)
         else:
-            top, bottom = self.margins or pyte.screens.Margins(0, self.lines - 1)
             if self.cursor.y == bottom:  # pyte's own test for adding a line to the scrollback
                 self.scrolled_out += 1
             super().index()
+
+    def scroll_up(self, count=None, *args, **kwargs):
+        """CSI S (pyte doesn't have it): scroll the lines between the margins up, as reaching the bottom does. The
+        lines going off the top go into the scrollback, as they would if they'd scrolled out line by line."""
+        if kwargs.get("private"):
+            return  # CSI ? S is something else (xterm graphics)
+        top, bottom = self.margins or pyte.screens.Margins(0, self.lines - 1)
+        cursor = self.cursor.y
+        for _ in range(min(max(count or 1, 1), bottom - top + 1)):
+            self.cursor.y = bottom
+            self.index()
+        self.cursor.y = cursor
+
+    def scroll_down(self, count=None, *args, **kwargs):
+        """CSI T (pyte doesn't have it): scroll the lines between the margins down, with blank lines at the top."""
+        if kwargs.get("private") or args:
+            return  # With more than one number it's xterm's mouse highlighting, not a scroll
+        top, bottom = self.margins or pyte.screens.Margins(0, self.lines - 1)
+        for _ in range(min(max(count or 1, 1), bottom - top + 1)):
+            for y in range(bottom, top, -1):
+                self.buffer[y] = self.buffer[y - 1]
+            self.buffer.pop(top, None)
+        self.dirty.update(range(self.lines))
+
+    def erase_in_display(self, how=0, *args, **kwargs):
+        """Clearing the whole screen moves what was on it into the scrollback first, as in PuTTY and Windows
+        Terminal, so a program that clears the screen and draws again doesn't take away what was there. (Clearing
+        the scrollback as well, CSI 3 J, still clears it.)"""
+        if how == 2 and not self.alternate:
+            used = [y for y, line in self.buffer.items() if y < self.lines and any(
+                char.data.strip() for char in line.values())]
+            if used:
+                for y in range(max(used) + 1):
+                    self.history.top.append(self.buffer[y])
+                    self.buffer[y] = self.buffer.default_factory()
+                self.scrolled_out += max(used) + 1
+        super().erase_in_display(how, *args, **kwargs)
 
     scrolled_out = 0  # Lines ever added to the scrollback: once it's full, the oldest go as new ones arrive
 
@@ -118,6 +159,11 @@ class TerminalScreen(pyte.HistoryScreen):
         pass
 
 
+class TerminalStream(pyte.Stream):
+    """pyte's parser, plus the scroll up/down commands (CSI S and T) it doesn't know."""
+    csi = dict(pyte.Stream.csi, S="scroll_up", T="scroll_down")
+
+
 @dataclass(frozen=True)
 class Position:
     line: int  # Index into history + screen lines
@@ -133,7 +179,7 @@ class Position:
 class TerminalModel:
     def __init__(self, columns=80, rows=24, scrollback=10000, encoding="utf-8", respond=lambda text: None):
         self.screen = TerminalScreen(columns, rows, max(scrollback, 0) or 1, respond)
-        self.stream = pyte.Stream(self.screen)
+        self.stream = TerminalStream(self.screen)
         self.encoding = encoding
         self.decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
 
@@ -195,6 +241,31 @@ class TerminalModel:
     @property
     def cursor_visible(self):
         return not self.screen.cursor.hidden
+
+    @property
+    def alternate_screen(self):
+        return self.screen.alternate
+
+    def wheel(self, notches, column=0, row=0):
+        """What turning the mouse wheel `notches` (up is positive) should send to the program, or "" when it should
+        scroll NOMAD's scrollback instead. A program that asked for the mouse gets wheel events at the pointer's
+        cell; any other program showing the alternate screen (less, man, a full-screen app) gets arrow keys, as
+        Windows Terminal and GNOME Terminal do, since that screen has no scrollback of its own."""
+        if not notches:
+            return ""
+        mode = self.screen.mode
+        if MOUSE_TRACKING & mode:
+            button = 64 if notches > 0 else 65
+            column, row = max(0, min(column, self.columns - 1)) + 1, max(0, min(row, self.rows - 1)) + 1
+            if SGR_MOUSE in mode:
+                event = f"\x1b[<{button};{column};{row}M"
+            else:
+                event = "\x1b[M" + chr(32 + button) + chr(32 + min(column, 223)) + chr(32 + min(row, 223))
+            return event * abs(notches)
+        if self.screen.alternate:
+            return encode_key("Up" if notches > 0 else "Down", application_cursor=self.application_cursor) * \
+                (abs(notches) * WHEEL_ARROWS)
+        return ""
 
     def line(self, index):
         """The characters of a line (history first, then the screen), as {column: pyte Char}."""
@@ -269,6 +340,7 @@ KEYS = {
     "Backtab": "\x1b[Z",
 }
 ARROWS = {"Up": "A", "Down": "B", "Right": "C", "Left": "D"}
+WHEEL_ARROWS = 3  # Arrow keys per wheel notch on the alternate screen, as in Windows Terminal
 
 
 def encode_key(key, text="", ctrl=False, alt=False, shift=False, application_cursor=False,

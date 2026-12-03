@@ -4,6 +4,11 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.19.3] - 2026-12-03
+
+- **Fixed:** long output in a terminal (Claude Code, for one) no longer loses its beginning: you can scroll back to it.
+- **Fixed:** the mouse wheel scrolls full-screen programs such as Claude Code, less and tmux. Hold **Shift** to scroll NOMAD's own scrollback.
+
 ## [2.19.2] - 2026-12-02
 
 - **Fixed:** Zooming the Network Map with **Snap to Grid** on no longer lags, and the grid's dots stay sharp at every zoom.

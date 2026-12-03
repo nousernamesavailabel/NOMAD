@@ -142,3 +142,33 @@ def test_closing_while_connecting_lets_the_connection_finish_alone(app, monkeypa
     assert transports[0].closed
     if asks:
         assert transports[0].answer is None
+
+
+def wheel(view, notches, modifiers=Qt.NoModifier, delta=120):
+    from PyQt5.QtGui import QWheelEvent
+    terminal = view.view
+    position = QPointF(cell(view, 2, 4))
+    for _ in range(abs(notches)):
+        event = QWheelEvent(position, QPointF(terminal.mapToGlobal(position.toPoint())), QPoint(),
+                            QPoint(0, delta if notches > 0 else -delta), Qt.NoButton, modifiers, Qt.NoScrollPhase,
+                            False)
+        QApplication.sendEvent(terminal, event)
+
+
+def test_mouse_wheel_scrolls_the_scrollback_or_a_full_screen_program(app):
+    view = make_view(app, 1000)
+    sent = []
+    view.view.key_input.connect(sent.append)
+    print_lines(view, 0, 100)
+    wheel(view, 1)
+    assert view.view.offset == 3 and not sent  # At a shell: NOMAD's scrollback
+    wheel(view, -1)
+    view.on_data(b"\x1b[?1049h\x1b[?1006h\x1b[?1000h")  # Claude Code, tmux, vim with the mouse on
+    wheel(view, 1)
+    assert view.view.offset == 0 and sent == ["\x1b[<64;5;3M"]
+    for _ in range(3):
+        wheel(view, -1, delta=40)  # A touchpad: a third of a notch at a time
+    assert sent[1:] == ["\x1b[<65;5;3M"]
+    wheel(view, 1, Qt.ShiftModifier)  # Shift: NOMAD's scrollback even then
+    assert view.view.offset == 3 and len(sent) == 2
+    view.close()

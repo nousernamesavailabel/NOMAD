@@ -110,6 +110,7 @@ Serial sessions list the COM ports present, and can send a break (for Cisco ROMM
 ## Keys
 
 - **Ctrl+Shift+F** finds text, **Shift+PgUp** scrolls back, and **Ctrl+mouse wheel** zooms.
+- In a full-screen program such as Claude Code, less or tmux, the mouse wheel scrolls the program. Hold **Shift** while turning the wheel to scroll NOMAD's scrollback instead.
 - Keys like Ctrl+B and F5 go to the device, not to NOMAD. So do **Ctrl+W** (nano's Where Is, the shell's delete-word), **Ctrl+L**, **Ctrl+C** and **Ctrl+R**.
 - Close a terminal session with its tab's close button.
 

@@ -81,6 +81,7 @@ class TerminalView(QWidget):
         self.model = model
         self.offset = 0  # Lines scrolled back from the bottom
         self.zoom = 0  # Points added to the text size (Ctrl+wheel)
+        self.wheel_rest = 0.0  # Part of a wheel notch not sent to a full-screen program yet
         self.selection = None  # (anchor, end) Positions
         self.selecting = False
         self.double_click = None  # (time, QPoint) of the last double-click, so a click straight after it takes the line
@@ -392,8 +393,20 @@ class TerminalView(QWidget):
         steps = event.angleDelta().y() / 120
         if event.modifiers() & Qt.ControlModifier:
             self.set_zoom(self.zoom + (1 if steps > 0 else -1))
-        else:
-            self.set_offset(self.offset + int(round(steps * WHEEL_LINES)))
+            return
+        if not event.modifiers() & Qt.ShiftModifier and self.offset == 0:  # Shift+wheel: always NOMAD's scrollback
+            self.wheel_rest += steps  # Touchpads turn it a fraction of a notch at a time
+            notches = int(round(self.wheel_rest, 6))  # Three thirds make a whole notch despite rounding
+            position = event.position() if hasattr(event, "position") else event.posF()
+            data = self.model.wheel(notches or (1 if steps > 0 else -1), int(position.x() // self.cell_width),
+                                    int(position.y() // self.cell_height))
+            if data:  # A full-screen program (Claude Code, less, vim, tmux) scrolls itself
+                self.wheel_rest -= notches
+                if notches:
+                    self.key_input.emit(data)
+                return
+            self.wheel_rest = 0.0
+        self.set_offset(self.offset + int(round(steps * WHEEL_LINES)))
 
     # ----------------------------------------------------------------- Keyboard
 

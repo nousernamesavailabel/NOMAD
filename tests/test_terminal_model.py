@@ -151,3 +151,51 @@ def test_shrinking_the_alternate_screen_keeps_the_scrollback_clean():
     assert model.history_length == 0 and model.screen.cursor.y == 2
     model.feed(b"\x1b[?1049l")
     assert screen(model)[0] == "shell$"
+
+
+def test_clearing_the_screen_moves_it_into_the_scrollback():
+    model = TerminalModel(20, 4, scrollback=100)
+    model.feed(b"one\r\ntwo\r\nthree\r\n\x1b[2J\x1b[Hagain")  # A program clearing the screen to draw again
+    assert lines(model) == ["one", "two", "three", "again", "", "", ""] and model.scrolled_out == 3
+    model.feed(b"\x1b[H\x1b[2J\x1b[3J")  # clear: the scrollback goes too, as in xterm
+    assert model.history_length == 0 and lines(model) == ["", "", "", ""]
+    model.feed(b"\x1b[2J")  # A blank screen adds nothing
+    assert model.history_length == 0
+
+
+def test_alternate_screen_clears_stay_out_of_the_scrollback():
+    model = TerminalModel(20, 3, scrollback=100)
+    model.feed(b"prompt> \x1b[?1049h\x1b[Hframe 1\x1b[2J\x1b[Hframe 2")
+    assert model.history_length == 0 and lines(model)[0] == "frame 2"
+
+
+def test_scroll_up_and_down_commands():
+    model = TerminalModel(20, 4, scrollback=100)
+    model.feed(b"one\r\ntwo\r\nthree\r\nfour\x1b[2S")
+    assert lines(model) == ["one", "two", "three", "four", "", ""] and model.history_length == 2
+    assert model.cursor_position() == Position(5, 4)  # The cursor stays where it was on the screen
+    model.feed(b"\x1b[T")
+    assert lines(model)[2:] == ["", "three", "four", ""]
+    model.feed(b"\x1b[2;3r\x1b[S")  # Inside a region: nothing leaves the screen, so nothing reaches the scrollback
+    assert model.history_length == 2 and lines(model)[2:] == ["", "four", "", ""]
+
+
+def test_region_below_a_header_keeps_its_lines_out_of_the_scrollback():
+    model = TerminalModel(20, 4, scrollback=100)
+    model.feed(b"header\x1b[2;4r\x1b[2;1Ha\r\nb\r\nc\r\nd\r\ne")
+    assert model.history_length == 0 and lines(model) == ["header", "c", "d", "e"]
+
+
+def test_mouse_wheel_goes_to_full_screen_programs():
+    model = TerminalModel(80, 24)
+    assert model.wheel(1) == ""  # A shell: the wheel scrolls NOMAD's scrollback
+    model.feed(b"\x1b[?1049h")
+    assert model.wheel(1) == "\x1b[A" * 3 and model.wheel(-1) == "\x1b[B" * 3  # less, man: arrow keys
+    model.feed(b"\x1b[?1h")
+    assert model.wheel(-2) == "\x1bOB" * 6
+    model.feed(b"\x1b[?1000h")  # The program wants the mouse: wheel events where the pointer is
+    assert model.wheel(1, 4, 2) == "\x1b[M" + chr(96) + chr(37) + chr(35)
+    model.feed(b"\x1b[?1006h")
+    assert model.wheel(-1, 4, 2) == "\x1b[<65;5;3M" and model.wheel(0) == ""
+    model.feed(b"\x1b[?1000l\x1b[?1049l")
+    assert model.wheel(1) == ""

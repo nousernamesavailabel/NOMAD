@@ -6,6 +6,13 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.19.3] - 2026-12-03
+
+### Fixed
+- **Terminal:** long output no longer goes missing from the top. A program that clears the screen and draws again (Claude Code does this once its output is taller than the window) took away what was on the screen. Now, as in PuTTY and Windows Terminal, clearing the screen moves what was on it into the scrollback first. Clearing the scrollback too (as `clear` does) still clears it.
+- **Terminal:** the scroll up and scroll down commands (`CSI S` and `CSI T`) were ignored, so a program using them wrote over lines instead of scrolling them away. Lines they scroll off the top now go into the scrollback. Lines scrolled out of a region that keeps a header at the top no longer go into the scrollback, as in xterm, because they never left the screen.
+- **Terminal:** the mouse wheel now works in full-screen programs. A program that asks for the mouse (Claude Code, tmux or vim with the mouse on) gets the wheel at the pointer's place, and other programs on the full screen (less, man) get Up and Down arrows, three per notch, as in Windows Terminal. Before, the wheel scrolled NOMAD's scrollback, which a full-screen program doesn't use. Hold **Shift** to scroll NOMAD's scrollback instead.
+
 ## [2.19.2] - 2026-12-02
 
 ### Fixed
