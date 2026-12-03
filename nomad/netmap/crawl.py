@@ -399,6 +399,7 @@ class Crawler:
         self.read_tunnels(client, tables)
         self.read_routes(client, tables)
         self.read_vlans(client, tables)
+        self.read_port_descriptions(client, tables)
         if aruba.is_controller(tables.info.object_id, tables.info.descr):
             self.read_wireless(client, tables)
         if collect.is_pfsense(tables.info.descr):
@@ -554,6 +555,15 @@ class Crawler:
         duplex = self.walk(client, collect.DOT3_DUPLEX, tables, "Duplex", timing="Port status")
         tables.port_status = collect.port_status(admin, oper, high, low, duplex)
         tables.status_read = True
+
+    def read_port_descriptions(self, client, tables):
+        """The descriptions its switch ports were given (ifAlias): only asked of a device with switch ports, after
+        read_vlans."""
+        if not tables.port_vlans:
+            return
+        tables.port_descriptions = collect.port_descriptions(
+            self.walk(client, collect.IF_ALIAS, tables, "Port descriptions", timing="VLANs"))
+        tables.descriptions_read = True
 
     def read_tunnels(self, client, tables):
         """Its tunnel interfaces' ends (TUNNEL-MIB) and, on Cisco, its IKE sessions up (CISCO-IPSEC-FLOW-MONITOR-
@@ -995,6 +1005,7 @@ class Crawler:
         device.port_channels = vlans.device_port_channels(tables, short_port)
         device.stp_mode = tables.stp_mode
         device.port_status = port_status_of(tables)
+        device.port_descriptions = port_descriptions_of(tables)
         apply_vrfs(device, tables)
         apply_tunnels(device, tables)
         apply_inventory(device, tables)
@@ -1286,6 +1297,7 @@ def read_vlans_of(settings, address, client_factory=SnmpClient, routes=False, st
         crawler.walk(client, collect.IF_STACK_STATUS, tables, "Port-channels", timing="Interfaces"),
         crawler.walk(client, collect.LAG_ATTACHED, tables, "Port-channels", timing="Interfaces"))
     crawler.read_vlans(client, tables)
+    crawler.read_port_descriptions(client, tables)
     crawler.read_port_status(client, tables)
     if stp_vlan:
         crawler.read_stp(client, tables, community, stp_vlan)
@@ -1336,6 +1348,8 @@ def apply_vlans(device, tables):
     device.stp_mode = tables.stp_mode
     if tables.status_read:
         device.port_status = port_status_of(tables)
+    if tables.descriptions_read:
+        device.port_descriptions = port_descriptions_of(tables)
     if device.kind in (ROUTER, UNKNOWN) and tables.port_vlans and "kind" not in device.corrected:
         # A switch a crawl took for a router (its neighbors' CDP says "Router Switch"): its switchports say otherwise
         kind = collect.classify(device.sys_object_id, device.sys_descr, platform=device.platform, switchports=True)
@@ -1356,6 +1370,13 @@ def port_status_of(tables):
     """Device.port_status from what was read: by port's short name, in port order."""
     found = {short_port(tables.interfaces.get(if_index, str(if_index))): entry
              for if_index, entry in tables.port_status.items()}
+    return dict(sorted(found.items(), key=lambda item: port_sort_key(item[0])))
+
+
+def port_descriptions_of(tables):
+    """Device.port_descriptions from what was read: by port's short name, in port order."""
+    found = {short_port(tables.interfaces.get(if_index, str(if_index))): description
+             for if_index, description in tables.port_descriptions.items()}
     return dict(sorted(found.items(), key=lambda item: port_sort_key(item[0])))
 
 

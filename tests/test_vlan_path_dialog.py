@@ -5,7 +5,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
-from netmap_fakes import CISCO_SWITCH, Device, FakeNetwork, number  # noqa: E402
+from netmap_fakes import CISCO_SWITCH, Device, FakeNetwork, number, string  # noqa: E402
 from PyQt5.QtCore import Qt, pyqtSignal  # noqa: E402
 from PyQt5.QtWidgets import QApplication, QMenu, QMessageBox, QWidget  # noqa: E402
 
@@ -227,6 +227,44 @@ def test_changing_anything_needs_a_new_plan(setup):
     dialog.set_vlan(30)
     assert dialog.plan is None and not dialog.verify_button.isEnabled() and dialog.steps_table.rowCount() == 0
 
+
+
+def reload_same_map(page):
+    """What a tribe reload does when someone else (or the Map Watcher) saves the map: the same map, a new copy."""
+    newer = type(page.network_map).from_json(page.network_map.to_json())
+    page.network_map = newer
+    page.redraw_keeping_view()
+    return newer
+
+
+def test_the_plan_stays_when_the_same_map_is_loaded_again(setup):
+    page, network, keys = setup
+    page.carry_vlan(vlan=20, b=keys["sw2"])
+    dialog = page.carry_dialog
+    dialog.plan_button.click()
+    wait_for(dialog)
+    plan = dialog.plan
+    assert plan is not None and dialog.steps_table.rowCount() == 2
+    newer = reload_same_map(page)
+    assert dialog.network_map is newer  # Working on the copy showing now
+    assert dialog.plan is plan and dialog.steps_table.rowCount() == 2 and dialog.verify_button.isEnabled()
+    assert dialog.b_combo.currentData() == keys["sw2"] and dialog.vlan() == 20
+    assert page.view.items_by_key[keys["sw2"]].highlight is not None
+    assert dialog.check_ready() == ""  # Can plan again on it
+
+
+def test_another_map_opened_still_clears_the_plan(setup):
+    page, network, keys = setup
+    page.carry_vlan(vlan=20, b=keys["sw2"])
+    dialog = page.carry_dialog
+    dialog.plan_button.click()
+    wait_for(dialog)
+    assert dialog.plan is not None
+    other = type(page.network_map).from_json(page.network_map.to_json())
+    other.started = "2000-01-01 00:00:00"  # A different crawl
+    page.show_map(other, None)
+    assert dialog.network_map is other and dialog.plan is None
+    assert "Another map" in dialog.status_label.text()
 
 def test_menus_open_it(setup):
     page, network, keys = setup
@@ -559,6 +597,28 @@ def test_the_planned_route_is_numbered_too(setup):
     assert route_numbers(page) == {"sw1": "1", "sw2": "2"}
     assert link_kind(page, keys["sw1"], keys["sw2"])[0] == PATH_PLANNED
 
+
+
+def test_edge_ports_show_their_descriptions(setup):
+    page, network, keys = setup
+    sw2 = network.devices["10.0.0.3"]
+    sw2.set(collect.IF_ALIAS, 5, string("Front desk printer"))
+    page.on_crawled(Crawler(CrawlSettings(seeds=["10.0.0.1"], trace=False, collect_hosts=False),
+                            client_factory=network.client, pinger=network.ping, echo=network.echo).run())
+    keys = {device.label: key for key, device in page.network_map.devices.items()}
+    assert page.network_map.devices[keys["sw2"]].port_descriptions == {"Gi0/5": "Front desk printer"}
+    page.carry_vlan(vlan=20, b=keys["sw2"])
+    dialog = page.carry_dialog
+
+    def texts():
+        return {dialog.edge_list.item(row).data(Qt.UserRole): dialog.edge_list.item(row).text()
+                for row in range(dialog.edge_list.count())}
+    assert texts()["Gi0/5"] == "Gi0/5  (access 10)  Front desk printer"
+    assert texts()["Gi0/1"].startswith("Gi0/1  (trunk 1)  Warning")  # No description: nothing added
+    sw2.set(collect.IF_ALIAS, 5, string("Lobby kiosk"))  # Changed on the switch since the crawl
+    dialog.plan_button.click()
+    wait_for(dialog)
+    assert texts()["Gi0/5"] == "Gi0/5  (access 10)  Lobby kiosk"  # Plan's read brought it up to date
 
 def test_trunks_among_the_edge_ports_are_warned_about(setup):
     page, network, keys = setup

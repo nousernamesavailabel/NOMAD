@@ -179,6 +179,14 @@ th .funnel.active { opacity: 1; color: var(--accent); }
 .picker-list label span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .picker-list label:hover { background: var(--hover); }
 .picker-list .count { color: var(--muted); margin-left: auto; padding-left: 8px; font-variant-numeric: tabular-nums; }
+.picker.wide { width: 360px; }
+.picker-list.choices { position: relative; max-height: 360px; }
+.picker-list button.choice { display: block; width: 100%; background: none; border: 0; border-radius: 0; color: inherit;
+  font: inherit; text-align: left; padding: 3px 8px; cursor: pointer; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+.picker-list button.choice[hidden] { display: none; }
+.picker-list button.choice:hover, .picker-list button.choice:focus { background: var(--hover); outline: none; }
+.picker-list button.choice.current { font-weight: 650; color: var(--accent); }
 .picker-buttons { display: flex; justify-content: flex-end; gap: 6px; }
 .picker-menu { display: grid; border-top: 1px solid var(--line); margin-top: 10px; padding-top: 6px; }
 .picker-menu button.plain { background: none; border: 0; text-align: left; padding: 4px 6px; }

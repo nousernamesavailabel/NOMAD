@@ -116,6 +116,7 @@
   // columns combine, and are kept by the values ticked, so they carry over when the page is drawn again.
   // columns: [{key, label, number, render(row), value(row)}]: value sorts, the text shown filters.
   const BLANK = "(Blanks)";
+  const PLAIN_CHOICES = 30;  // The Overlay list shows this many VLANs, VRFs or subnets; more get a picker (as NOMAD's menu)
   function compareValues(x, y) {
     if (x === y) return 0;
     if (x === null || x === undefined || x === "") return 1;
@@ -231,7 +232,26 @@
     document.removeEventListener("keydown", pickerKey, true);
   }
   function pickerOutside(event) { if (state.picker && !state.picker.contains(event.target)) closePicker(); }
-  function pickerKey(event) { if (event.key === "Escape") closePicker(); }
+  function pickerKey(event) {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();  // Esc closes just the picker, not the overlay or full screen too
+    closePicker();
+  }
+  // Show a picker under anchor (above it if there's no room below), kept on the screen, then focus focus
+  function placePicker(popup, anchor, focus) {
+    document.body.appendChild(popup);
+    state.picker = popup;
+    const rect = anchor.getBoundingClientRect();
+    const width = popup.offsetWidth, height = popup.offsetHeight;
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    const top = rect.bottom + height + 8 > window.innerHeight && rect.top - height - 4 > 0 ?
+      rect.top - height - 4 : rect.bottom + 2;
+    popup.style.left = `${left + window.scrollX}px`;
+    popup.style.top = `${top + window.scrollY}px`;
+    document.addEventListener("mousedown", pickerOutside, true);
+    document.addEventListener("keydown", pickerKey, true);
+    focus.focus();
+  }
   function openPicker(id, columns, column, cells, passes, anchor) {
     closePicker();
     const place = columns.indexOf(column);
@@ -302,19 +322,48 @@
           state.sort[id] = {key: column.key, down: true};
         })));
     updateAll();
-    document.body.appendChild(popup);
-    state.picker = popup;
-    // Under the header cell (above it if there's no room below), kept on the screen
-    const rect = anchor.getBoundingClientRect();
-    const width = popup.offsetWidth, height = popup.offsetHeight;
-    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
-    const top = rect.bottom + height + 8 > window.innerHeight && rect.top - height - 4 > 0 ?
-      rect.top - height - 4 : rect.bottom + 2;
-    popup.style.left = `${left + window.scrollX}px`;
-    popup.style.top = `${top + window.scrollY}px`;
-    document.addEventListener("mousedown", pickerOutside, true);
-    document.addEventListener("keydown", pickerKey, true);
-    search.focus();
+    placePicker(popup, anchor, search);  // Under the header cell
+  }
+
+  // One to choose from a long list (the Overlay list's VLANs, VRFs or subnets past the first few, as NOMAD's menu
+  // does): a search box over a list that scrolls. A click or Enter chooses; Esc or a click elsewhere changes nothing.
+  // items: [{value, text}]
+  function openChoicePicker(title, noun, items, current, onPick, anchor) {
+    closePicker();
+    const search = h("input", {type: "search", placeholder: `Search ${items.length} ${noun}`, "aria-label": `Search the ${noun}`});
+    const choose = (item) => { closePicker(); onPick(item.value); };
+    const rows = items.map((item) => ({item, button: h("button", {type: "button", title: item.text,
+      class: `choice${item.value === current ? " current" : ""}`, onclick: () => choose(item)}, item.text)}));
+    const shown = () => rows.filter((row) => !row.button.hidden).map((row) => row.button);
+    search.addEventListener("input", () => {
+      const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+      for (const row of rows) row.button.hidden = !words.every((word) => row.item.text.toLowerCase().includes(word));
+    });
+    search.addEventListener("keydown", (event) => {
+      const first = shown()[0];
+      if (event.key === "Enter") {
+        event.preventDefault();
+        if (first) first.click();
+      } else if (event.key === "ArrowDown" && first) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+    const list = h("div", {class: "picker-list choices", role: "listbox"}, rows.map((row) => row.button));
+    list.addEventListener("keydown", (event) => {  // Up and down move through the choices shown, as in a menu
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      event.preventDefault();
+      const buttons = shown(), at = buttons.indexOf(document.activeElement);
+      const next = at + (event.key === "ArrowDown" ? 1 : -1);
+      if (next < 0) search.focus();
+      else if (next < buttons.length) buttons[next].focus();
+    });
+    const popup = h("div", {class: "picker wide", role: "dialog", "aria-label": title},
+      h("div", {class: "picker-title"}, title), search, list,
+      h("div", {class: "picker-buttons"}, h("button", {type: "button", class: "plain", onclick: closePicker}, "Cancel")));
+    placePicker(popup, anchor, search);
+    const ticked = rows.find((row) => row.item.value === current);
+    if (ticked) list.scrollTop = ticked.button.offsetTop - list.clientHeight / 2;  // The one showing, in sight
   }
 
   // A line chart: points [[time, a, b, peakA, peakB]]
@@ -902,17 +951,38 @@
       return h("option", {value: code, selected: code === current, title: tip}, text);
     };
     const group = (label, items) => items.length ? h("optgroup", {label}, items) : null;
-    const listed = (items) => items.some((item) => JSON.stringify(["subnet", item.value]) === current);
-    const subnets = (choices.subnets || []).map((item) => option("subnet", item.value, item.text));
-    if (kind === "subnet" && arg && !listed(choices.subnets || [])) subnets.unshift(option("subnet", arg, arg));
-    subnets.push(option("subnet", "*", "Other Subnet or Address..."));
-    const vlans = (choices.vlans || []).map((item) => option("vlan", item.value, item.text));
-    if (choices.more_vlans) vlans.push(h("option", {disabled: true}, `...and ${choices.more_vlans} more`));
+    // A VLAN, VRF or subnet group: each one, or past PLAIN_CHOICES just the one showing and "Choose from N..."
+    // (a picker with a search box and a list that scrolls, so the list stays short and none is left out)
+    const long = {};
+    const choiceOptions = (value, items, noun, extra) => {
+      const shown = kind === value && arg ? items.find((item) => item.value === arg) || {value: arg, text: arg} : null;
+      if (items.length <= PLAIN_CHOICES) {
+        const options = items.map((item) => option(value, item.value, item.text));
+        if (shown && !items.includes(shown)) options.unshift(option(value, shown.value, shown.text));
+        return options;
+      }
+      long[value] = {items, noun};
+      return [shown ? option(value, shown.value, shown.text) : null,
+        option(value, "*", `Choose from ${items.length} ${noun}${extra ? ` (${extra} more not listed)` : ""}...`)]
+        .filter(Boolean);
+    };
+    const vlans = choiceOptions("vlan", choices.vlans || [], "VLANs", choices.more_vlans);
+    const vrfs = choiceOptions("vrf", choices.vrfs || [], "VRFs");
+    const subnets = choiceOptions("subnet", choices.subnets || [], "subnets");
+    subnets.push(option("subnet", "?", "Other Subnet or Address..."));
     const select = h("select", {"aria-label": "Overlay", title: "Show an overlay on the physical view, as NOMAD's Overlay menu does",
       onchange: () => {
         if (!select.value) { clearOverlay(); return; }
         const [value, argument] = JSON.parse(select.value);
-        if (value === "subnet" && argument === "*") {
+        if (argument === "*" && long[value]) {
+          select.value = current;  // Back to what's showing until one is chosen
+          const {items, noun} = long[value];
+          const title = {vlan: "Highlight VLAN", vrf: "Highlight VRF", subnet: "Highlight Subnet"}[value];
+          openChoicePicker(title, noun, items, kind === value ? arg : null,
+            (chosen) => goMap({overlay: value, arg: chosen, link: "", view: "l2"}), select);
+          return;
+        }
+        if (value === "subnet" && argument === "?") {
           const typed = window.prompt("Subnet or address to show (10.1.2.0/24, or 10.1.2.5):", "");
           if (typed && typed.trim()) goMap({overlay: "subnet", arg: typed.trim(), link: "", view: "l2"});
           else render(state.data);  // Back to what's showing
@@ -924,7 +994,7 @@
       kind === "impact" && data.overlay ? h("option", {value: current, selected: true, disabled: true}, data.overlay.title) : null,
       group("Checks", (choices.checks || []).map((item) => option(item.value, "", item.text, item.tip))),
       group("Highlight VLAN", vlans),
-      group("VRF", (choices.vrfs || []).map((item) => option("vrf", item.value, item.text))),
+      group("VRF", vrfs),
       group("Subnet", subnets),
       group("Color By", (choices.color_by || []).map((item) => option("color", item.value, item.text))));
     return select;

@@ -138,6 +138,7 @@ class Device:
     # Port (short name) -> {"oper": "up", "down"..., "speed": Mb/s, "duplex": "full" or "half"}, for the ports not
     # shut down, as last read
     port_status: dict = field(default_factory=dict)
+    port_descriptions: dict = field(default_factory=dict)  # Switch port (short name) -> its description, as last read
     # VRF -> [[destination, next hop, port, protocol]], like routes (which are the global table's). Only VRFs whose
     # routes could be read are here
     vrf_routes: dict = field(default_factory=dict)

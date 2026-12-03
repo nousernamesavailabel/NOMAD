@@ -350,6 +350,8 @@ The NOMAD Dashboard's map has the same overlays, except Spanning Tree (see [Over
 | **Link Speed and Status** | Speed as color and thickness; links down at an end, speeds that differ, duplex mismatches |
 | **Utilization and Errors** | While Monitor is on: green, amber over 30% busy, red over 70% or with errors; rates in each link's tooltip |
 | **Spanning Tree** > a VLAN | Reads its switches, then shows the root bridge and blocking links |
+
+The Highlight VLAN, VRF and Subnet submenus and Spanning Tree list everything on the map. When there are more than 30, the submenu shows a search box over a list that scrolls. Type part of a number or name to narrow the list, then click one or press Enter.
 | **Software Targets** | Each device on, behind or ahead of its model's software target (set on [Assets](vlans-subnets-assets.md#software-targets)) |
 | **VPN Tunnels** | Tunnels between routers: green up, amber partly up, red down |
 | **Wireless** | Controllers and APs: green up, red down, a dashed line from each AP to its controller |

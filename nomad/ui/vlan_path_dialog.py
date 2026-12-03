@@ -111,6 +111,7 @@ class VlanPathDialog(QDialog):
         super().__init__(page)
         self.page = page
         self.network_map = page.network_map
+        self.map_identity = getattr(page, "watched_identity", None)  # Which map it is, across tribe reloads
         self.plan = None
         self.stp = {}  # Device key -> vlan_path.StpView, from the read before planning
         self.read_keys = set()  # Read for this plan
@@ -378,8 +379,12 @@ class VlanPathDialog(QDialog):
     def set_target(self, vlan=None, a=None, b=None, port=None, route=None):
         """Fill in what to carry (from the map's menus) and show it."""
         if self.page.network_map is not self.network_map:
-            self.network_map = self.page.network_map
-            self.route, self.hop_choices = [], {}
+            if self.reloaded():
+                self.network_map = self.page.network_map
+            else:
+                self.network_map = self.page.network_map
+                self.map_identity = getattr(self.page, "watched_identity", None)
+                self.route, self.hop_choices = [], {}
         self.fill_choices()
         if vlan:
             self.set_vlan(vlan)
@@ -503,7 +508,11 @@ class VlanPathDialog(QDialog):
             neighbors = {vlan_path.port_key(link.port_on(key)): link.b if link.a == key else link.a
                          for link in self.network_map.links_of(key)}
             for port, entry in vlan_path.edge_port_choices(self.network_map, key):
-                item = QListWidgetItem(f"{port}  ({vlan_path.describe_entry(entry)})")
+                description = vlan_path.port_description(device, port)
+                item = QListWidgetItem(f"{port}  ({vlan_path.describe_entry(entry)})"
+                                       + (f"  {description}" if description else ""))
+                if description:
+                    item.setToolTip(f"{port}: {description}")
                 if entry.get("mode") == vlan_path.TRUNK:
                     self.warn_trunk(item, port, neighbors.get(vlan_path.port_key(port)))
                 item.setData(Qt.UserRole, port)
@@ -839,6 +848,7 @@ class VlanPathDialog(QDialog):
             applied += 1
         self.results = {}
         if applied:
+            self.fill_edge_ports()  # B's ports as just read: their VLANs and descriptions now
             self.page.map_changed()
             for line in lines:
                 self.page.watcher.log(line)
@@ -1459,10 +1469,36 @@ class VlanPathDialog(QDialog):
                                "order": list(self.route), "gaps": gaps})
         view.set_pick_anchor(self.route[-1] if self.picking else None)
 
+    def reloaded(self):
+        """The map showing is the one this was working on, loaded again (a tribe map someone else, or the Map
+        Watcher, saved): the same map, so the route and plan still stand."""
+        identity = getattr(self.page, "watched_identity", None)
+        return (self.page.network_map is not None and identity is not None and identity == self.map_identity
+                and self.network_map is not None)
+
+    def follow_reload(self):
+        """Carry on with the reloaded copy of the same map, keeping what's chosen and the plan."""
+        self.network_map = self.page.network_map
+        devices = self.network_map.devices
+        self.fill_choices()
+        self.refresh_route()
+        self.fill_edge_ports()
+        plan = self.plan
+        if plan is not None and self.push_thread is None and any(
+                key not in devices for key in [*plan.route, *(step.device for step in plan.changes)]):
+            self.clear_plan()
+            set_hint(self.status_label, "A switch of the plan was taken off the map: Plan again.", "warning")
+            return
+        self.show_highlights()
+
     def on_map_shown(self):
         if self.page.network_map is not self.network_map:
+            if self.reloaded():
+                self.follow_reload()
+                return
             if self.isVisible():
                 self.network_map = self.page.network_map
+                self.map_identity = getattr(self.page, "watched_identity", None)
                 self.route, self.hop_choices = [], {}
                 self.fill_choices()
                 self.refresh_route()

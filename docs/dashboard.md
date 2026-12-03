@@ -142,6 +142,8 @@ The map page's **Overlay...** list shows the same overlays as the **Overlay** me
 - **VRF** and **Subnet:** the devices and links in one. **Other Subnet or Address...** lets you type one that isn't listed.
 - **Color By:** color the devices by kind, model, software version, site, VTP domain or mode, spanning tree mode, AP group, or how they were found.
 
+When a map has more than 30 VLANs, VRFs or subnets, the list has a **Choose from...** entry for them instead. It opens a box with a search field and a list that scrolls, so you can find any of them.
+
 A bar over the map says what the overlay found and shows its key. Hover over a device or link to see what the overlay says about it. **Show All** (or Esc) takes the overlay off.
 
 To see what one failure would cut off, click a device and choose **What If It Fails?** in its details. For a link, click the link and choose **What If It Fails?** there. If there are several links between the same two devices, it shows what happens if all of them fail, as NOMAD does.

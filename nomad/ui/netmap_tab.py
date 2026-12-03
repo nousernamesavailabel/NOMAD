@@ -57,6 +57,7 @@ from .integration import link as page_link
 from .netmap_key import MapKeyDialog
 from .netmap_counters import LinkCounters
 from .netmap_credentials import edit_credentials
+from .menu_list import add_choices
 from .netmap_monitor import NetworkMonitor
 from .netmap_probes import ProbeDialog
 from .netmap_progress import CrawlProgress
@@ -91,9 +92,8 @@ STRENGTH_TIPS = {GENTLE: "Pulls only when it's almost lined up, and only to what
 ALIGNMENTS = [("Align Left", LEFT), ("Align Center", CENTER), ("Align Right", RIGHT), None, ("Align Top", TOP),
               ("Align Middle", MIDDLE), ("Align Bottom", BOTTOM)]
 GROUP_LINKS_SHOWN = 20
-VLANS_IN_MENU = 60  # A device's Highlight VLAN menu lists this many
 GRAPH_LINK = "graph:"  # The details pane's Graph link beside a port: graph:<port, quoted>
-OVERLAY_ITEMS = 60  # The Overlay menu lists this many VLANs, VRFs or subnets
+OVERLAY_ITEMS = 60  # A device's Overlay menu lists this many of its VRFs (Highlight VLAN and Subnet list them all)
 CHECK_WORKERS = 8  # Devices added by hand asked over SNMP at once
 DETAILS_WIDTH = 260  # The details pane beside the map, at first and when Show Details opens it again
 OPEN_MAP, FILE_MAP, TRIBE_MAP, NEW_MAP = "open", "file", "tribe", "new"  # Where Add Device to Map puts one
@@ -2329,30 +2329,23 @@ class NetworkMapTab(QWidget):
         items = vlan_info.map_vlans(network_map) if usable else []
         if usable:
             several = len({item.domain for item in items}) > 1
-            for item in items[:OVERLAY_ITEMS]:
-                text = f"{item.vlan} {item.name}".strip() + (f"  ({domain_text(item.domain)})" if several else "")
-                action = vlan_menu.addAction(text, lambda item=item: self.highlight_vlan(
-                    item.vlan, item.domain if several else None))
-                action.setCheckable(True)
-                action.setChecked(self.vlan_shown is not None and self.vlan_shown[0] == item.vlan
-                                  and self.vlan_shown[1] in (None, item.domain))
-            if len(items) > OVERLAY_ITEMS:
-                vlan_menu.addAction(f"...and {len(items) - OVERLAY_ITEMS} more (see the VLANs tab)").setEnabled(False)
+            add_choices(vlan_menu, [
+                (f"{item.vlan} {item.name}".strip() + (f"  ({domain_text(item.domain)})" if several else ""),
+                 (item.vlan, item.domain if several else None),
+                 self.vlan_shown is not None and self.vlan_shown[0] == item.vlan
+                 and self.vlan_shown[1] in (None, item.domain)) for item in items],
+                self.highlight_vlan_choice, noun="VLANs")
             if not items:
                 vlan_menu.addAction("No VLANs read (VLANs tab > Read VLANs Again)").setEnabled(False)
             vrfs = overlays.map_vrfs(network_map)
-            for name, count in list(vrfs.items())[:OVERLAY_ITEMS]:
-                action = vrf_menu.addAction(f"{name}  ({count_text(count, 'device')})",
-                                            lambda name=name: self.show_overlay(overlays.VRF, name))
-                action.setCheckable(True)
-                action.setChecked(shown == (overlays.VRF, name))
+            add_choices(vrf_menu, [(f"{name}  ({count_text(count, 'device')})", (overlays.VRF, name),
+                                    shown == (overlays.VRF, name)) for name, count in vrfs.items()],
+                        self.show_overlay_choice, noun="VRFs")
             if not vrfs:
                 vrf_menu.addAction("No VRFs read (Subnet Placement > Read Routes Again)").setEnabled(False)
             subnets = overlays.map_subnets(network_map)
-            for text in subnets[:OVERLAY_ITEMS]:
-                action = subnet_menu.addAction(text, lambda text=text: self.show_overlay(overlays.SUBNET, text))
-                action.setCheckable(True)
-                action.setChecked(shown == (overlays.SUBNET, text))
+            add_choices(subnet_menu, [(text, (overlays.SUBNET, text), shown == (overlays.SUBNET, text))
+                                      for text in subnets], self.show_overlay_choice, noun="subnets")
             if subnets:
                 subnet_menu.addSeparator()
             subnet_menu.addAction("Other Subnet or Address...", self.choose_subnet_overlay)
@@ -2410,10 +2403,9 @@ class NetworkMapTab(QWidget):
         menu.addMenu(stp_menu)
         if usable:
             numbers = sorted({item.vlan for item in items})
-            for vlan in numbers[:OVERLAY_ITEMS]:
-                action = stp_menu.addAction(f"VLAN {vlan}", lambda vlan=vlan: self.read_spanning_tree(vlan))
-                action.setCheckable(True)
-                action.setChecked(shown is not None and shown[0] == overlays.STP and shown[1][0] == vlan)
+            add_choices(stp_menu, [(f"VLAN {vlan}", vlan, shown is not None and shown[0] == overlays.STP
+                                    and shown[1][0] == vlan) for vlan in numbers],
+                        self.read_spanning_tree, noun="VLANs")
             if not numbers:
                 stp_menu.addAction("No VLANs read (VLANs tab > Read VLANs Again)").setEnabled(False)
         stp_menu.menuAction().setEnabled(usable and self.stp_reading is None)
@@ -2433,6 +2425,14 @@ class NetworkMapTab(QWidget):
         menu.addSeparator()
         stop = menu.addAction("Show All (Esc)", self.clear_vlan)
         stop.setEnabled(self.vlan_shown is not None or shown is not None)
+
+    def highlight_vlan_choice(self, choice):
+        """Highlight VLAN > one of the map's: choice is (VLAN, VTP domain or None)."""
+        self.highlight_vlan(*choice)
+
+    def show_overlay_choice(self, choice):
+        """Highlight VRF or Subnet > one of the map's: choice is (overlay kind, its argument)."""
+        self.show_overlay(*choice)
 
     def read_spanning_tree(self, vlan):
         """Spanning Tree > VLAN N: read how each switch with the VLAN has its ports in the VLAN's tree, then show it.
@@ -2522,9 +2522,9 @@ class NetworkMapTab(QWidget):
             if network.prefixlen < network.max_prefixlen and str(network) not in subnets:
                 subnets.append(str(network))
         if subnets:
-            submenu = menu.addMenu("Highlight Subnet")
-            for text in subnets[:OVERLAY_ITEMS]:
-                actions[submenu.addAction(text)] = lambda text=text: self.show_overlay(overlays.SUBNET, text)
+            submenu = add_submenu(menu, "Highlight Subnet")
+            add_choices(submenu, [(text, (overlays.SUBNET, text), None) for text in subnets],
+                        self.show_overlay_choice, actions, noun="subnets")
 
     def on_escape(self):
         view = self.current_view()
@@ -3044,13 +3044,10 @@ class NetworkMapTab(QWidget):
         numbers = sorted(set(names) | {vlan for vlan, _ in vlan_info.gateways(device)})
         if not numbers or self.network_map is None or device.key not in self.network_map.devices:
             return
-        submenu = menu.addMenu("Highlight VLAN")
+        submenu = add_submenu(menu, "Highlight VLAN")
         domain = device.vtp_domain if device.vlans else None
-        for vlan in numbers[:VLANS_IN_MENU]:
-            action = submenu.addAction(f"{vlan} {names.get(vlan, '')}".strip())
-            actions[action] = lambda vlan=vlan: self.highlight_vlan(vlan, domain)
-        if len(numbers) > VLANS_IN_MENU:
-            submenu.addAction(f"...and {len(numbers) - VLANS_IN_MENU} more (see the VLANs tab)").setEnabled(False)
+        add_choices(submenu, [(f"{vlan} {names.get(vlan, '')}".strip(), (vlan, domain), None) for vlan in numbers],
+                    self.highlight_vlan_choice, actions, noun="VLANs")
 
     def carry_vlan_menu(self, menu, actions, key, keys):
         """Carry a VLAN Here... on a switch, and Carry a VLAN Between These... with two network devices selected (B

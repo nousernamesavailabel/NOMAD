@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+- **New:** **Carry VLAN** shows each edge port's description beside its VLANs. **Plan** reads them again, and an older map shows them once its switches are read again.
+- **Fixed:** a **Carry VLAN** plan on a tribe map no longer disappears a few minutes after you click **Plan**.
+- **Changed:** the Network Map's **Overlay** menu, and the dashboard map's Overlay list, now offer every VLAN, VRF and subnet, not just the first 60. A long list gets a search box and a scroll bar.
+
 ## [2.19.3] - 2026-12-03
 
 - **Fixed:** long output in a terminal (Claude Code, for one) no longer loses its beginning: you can scroll back to it.

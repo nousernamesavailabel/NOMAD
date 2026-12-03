@@ -10,7 +10,9 @@ from ..netmap.model import port_key
 
 VLAN = "vlan"  # Highlight VLAN: in NOMAD it's beside the overlays, here one of them
 NO_DOMAIN = "(no VTP domain)"  # As NOMAD's VLANs tab says it
-LIST_ITEMS = 60  # The Overlay list offers this many VLANs, VRFs or subnets (NOMAD's menu does the same)
+# The Overlay list offers up to this many VLANs, VRFs or subnets (a safety cap far past any real map: past its first
+# few, app.js offers them in a picker with a search box, as NOMAD's menu does)
+LIST_ITEMS = 5000
 # The overlays that need nothing chosen, in the order NOMAD's Overlay menu has them, with its tooltips
 CHECKS = [
     (overlays.SPOF, "Single Points of Failure", "The devices and links that are the only way to part of the network."),

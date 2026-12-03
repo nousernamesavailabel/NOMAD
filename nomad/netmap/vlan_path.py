@@ -874,6 +874,17 @@ def edge_port_choices(network_map, key):
     return sorted(ports, key=lambda item: (port_key(item[0]) in links, port_sort_key(item[0])))
 
 
+def port_description(device, port):
+    """The description a switch port was given (ifAlias), however its name is written, or ""."""
+    descriptions = device.port_descriptions
+    if not descriptions or not port:
+        return ""
+    if port in descriptions:
+        return descriptions[port]
+    wanted = port_key(port)
+    return next((text for name, text in descriptions.items() if port_key(name) == wanted), "")
+
+
 def describe_entry(entry):
     """"access 10", "trunk 1-10,20", or "?"."""
     if not entry:

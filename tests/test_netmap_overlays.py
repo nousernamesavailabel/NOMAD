@@ -20,6 +20,7 @@ from nomad.netmap.model import AP, ROUTER, SWITCH, Device, Host, Link, NetworkMa
 from nomad.netmap.vlan_path import StpView  # noqa: E402
 from nomad.snmp import COUNTER64, GAUGE32, INTEGER, Value  # noqa: E402
 from nomad.ui import netmap_tab, netmap_view  # noqa: E402
+from nomad.ui.menu_list import menu_list_of  # noqa: E402
 from nomad.ui.navigation import Navigator  # noqa: E402
 from nomad.ui.netmap_view import FADED, DeviceItem, LinkItem  # noqa: E402
 
@@ -343,6 +344,38 @@ def test_overlay_menu_and_stop(tab):
     assert action.text() == "Stop Showing Single points of failure (Show All)"
     tab.on_escape()
     assert tab.overlay_shown is None and not tab.vlan_bar.isVisibleTo(tab)
+
+
+def test_overlay_menu_lists_every_vlan_on_a_big_map(tab):
+    network_map = campus()
+    network_map.devices["acc1"].vlans = [[vlan, f"V{vlan}"] for vlan in range(100, 500)]
+    network_map.devices["acc1"].source = "snmp"
+    tab.show_map(network_map)
+    tab.fill_overlay_menu()
+    vlan_menu, vrf_menu, subnet_menu = tab.overlay_submenus[:3]
+    box = menu_list_of(vlan_menu)
+    assert box is not None and box.list.count() == 400  # Every one, none cut off at 60
+    box.search.setText("V450")
+    [item] = box.visible_items()
+    box.pick_item(item)
+    assert tab.vlan_shown == (450, None)
+    tab.fill_overlay_menu()  # Again: the one showing is the list's current one
+    assert menu_list_of(tab.overlay_submenus[0]).list.currentItem().text() == "450 V450"
+    stp = menu_list_of(tab.overlay_submenus[4])
+    assert stp is not None and stp.list.count() == 400
+
+
+def test_a_device_s_highlight_vlan_lists_all_of_its_vlans(tab):
+    network_map = campus()
+    network_map.devices["acc1"].vlans = [[vlan, f"V{vlan}"] for vlan in range(100, 300)]
+    tab.show_map(network_map)
+    menu, actions = QMenu(), {}
+    tab.device_vlan_menu(menu, actions, network_map.devices["acc1"])
+    [submenu] = [action.menu() for action in menu.actions() if action.menu() is not None]
+    box = menu_list_of(submenu)
+    assert box.list.count() == 200
+    box.pick_item(box.list.item(199))
+    assert tab.vlan_shown[0] == 299
 
 
 def test_escape_shows_all_inside_the_main_window_s_navigator(tab):
