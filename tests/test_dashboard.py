@@ -727,6 +727,19 @@ def test_utilization_is_from_the_watchers_counters_and_software_from_the_tribes_
     assert overlay["devices"]["r1"]["color"] == "warning" and "17.6.4" in overlay["devices"]["r1"]["note"]
 
 
+def test_trends_lists_ports_by_device_in_port_order_with_addresses():
+    network_map = small_map()
+    rate = {"in_bps": 1e6, "out_bps": 1e6, "speed": 1000, "at": 1.0}
+    rates = {(1, "s1", "Gi1/0/10"): dict(rate, in_bps=5e8), (1, "s1", "Gi1/0/2"): rate,
+             (1, "s1", "Gi1/0/1"): dict(rate, speed=0), (1, "r1", "Gi0/0"): rate}
+    ports = views.trends(snapshot_of(network_map, rates=rates))["ports"]
+    # R1 before S1, and Gi1/0/2 before Gi1/0/10 (a plain text sort put 10 first)
+    assert [(row["name"], row["port"]) for row in ports] == \
+        [("R1", "Gi0/0"), ("S1", "Gi1/0/1"), ("S1", "Gi1/0/2"), ("S1", "Gi1/0/10")]
+    assert ports[0]["to"] == "S1 Gi1/0/1" and ports[0]["map"] == "Campus"
+    assert ports[0]["address"] == network_map.devices["r1"].mgmt_ip and ports[0]["address"]
+
+
 def test_rates_keep_errors_and_discards_and_older_histories_gain_them(tmp_path):
     import sqlite3
     old = sqlite3.connect(tmp_path / "history.db")

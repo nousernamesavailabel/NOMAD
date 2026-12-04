@@ -97,6 +97,10 @@ h2.section { margin-bottom: 10px; }
 .event { padding: 3px 0; border-bottom: 1px solid var(--line); }
 .event:last-child { border-bottom: 0; }
 .page-head .tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+/* Trends' Device and Port dropdowns, as NOMAD's Traffic Graphs page */
+.port-pick { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; min-width: 0; }
+.port-pick label { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.port-pick select { max-width: min(280px, calc(100vw - 110px)); }
 
 /* Panels and grids */
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);

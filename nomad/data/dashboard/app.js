@@ -440,6 +440,56 @@
     {key: "uptime_7d", label: "Up 7 d", number: true, render: (r) => fmtPercent(r.uptime_7d)},
     {key: "uptime_30d", label: "Up 30 d", number: true, render: (r) => fmtPercent(r.uptime_30d)},
   ];
+  // A port the Map Watcher reads, as the Trends page names it in its address (#trends?port=map|device|port)
+  function portParam(row) { return `${row.map_id}|${row.device}|${row.port}`; }
+  function trendsPortLink(row) {
+    return h("a", {href: `#trends?${new URLSearchParams({port: portParam(row)})}`, title: "Graph this port's traffic"},
+      row.port);
+  }
+
+  // Trends' port, as NOMAD's Traffic Graphs page chooses one: a Device dropdown (by map when there's more than one)
+  // and a Port dropdown of that device's ports. Choosing a device graphs its first port.
+  // ports: as views.trends sends them, by map, then device, then port in order
+  function portDropdowns(ports, portKey) {
+    const [mapId, deviceKey, portName] = portKey ? portKey.split("|") : [];
+    const deviceValue = (row) => `${row.map_id}|${row.device}`;
+    const chosenDevice = portKey ? `${mapId}|${deviceKey}` : "";
+    const devices = new Map();  // "map|device" -> its ports
+    for (const row of ports) {
+      const key = deviceValue(row);
+      if (!devices.has(key)) devices.set(key, []);
+      devices.get(key).push(row);
+    }
+    const maps = new Map();  // Map name -> its devices' first rows, by name
+    for (const [key, rows] of devices) {
+      const name = rows[0].map;
+      if (!maps.has(name)) maps.set(name, []);
+      maps.get(name).push([key, rows[0]]);
+    }
+    for (const list of maps.values()) list.sort((a, b) => compareValues(a[1].name, b[1].name));
+    const deviceOption = ([key, row]) => h("option", {value: key, selected: key === chosenDevice},
+      row.address ? `${row.name} (${row.address})` : row.name);
+    const deviceSelect = h("select", {"aria-label": "Device", title: "The devices with ports the Map Watcher reads",
+      onchange: () => {
+        const rows = devices.get(deviceSelect.value);
+        setParam("port", rows ? portParam(rows[0]) : "");
+      }},
+      h("option", {value: ""}, "Choose a device..."),
+      maps.size > 1 ? [...maps].map(([name, list]) => h("optgroup", {label: name}, list.map(deviceOption))) :
+        [...maps.values()].flat().map(deviceOption),
+      // A device graphed whose ports the Map Watcher no longer reads: still named
+      portKey && !devices.has(chosenDevice) ? h("option", {value: chosenDevice, selected: true}, deviceKey) : null);
+    const own = devices.get(chosenDevice) || [];
+    const portSelect = h("select", {"aria-label": "Port", title: "Its ports the Map Watcher reads: links, and ports ticked to graph",
+      disabled: !portKey, onchange: () => setParam("port", portSelect.value)},
+      portKey ? null : h("option", {value: ""}, "Choose a device first"),
+      own.map((row) => h("option", {value: portParam(row), selected: portParam(row) === portKey},
+        row.to ? `${row.port} to ${row.to}` : row.port)),
+      portKey && !own.some((row) => portParam(row) === portKey) ?
+        h("option", {value: portKey, selected: true}, portName) : null);
+    return h("div", {class: "port-pick"}, h("label", {}, "Device ", deviceSelect), h("label", {}, "Port ", portSelect));
+  }
+
   // The Overview's narrow Down now panel: the place in one column
   const downColumns = [...deviceColumns.slice(0, 5), {key: "group", label: "Site / Building / Room"},
     deviceColumns.find((column) => column.key === "since")];
@@ -715,7 +765,8 @@
       return [...notices(data.freshness),
         head("Traffic", "Links and graphed ports, as the Map Watcher last read them", csvLink("traffic")),
         table("links", [
-          {key: "name", label: "Device"}, {key: "port", label: "Port"}, {key: "to", label: "Linked to"},
+          {key: "name", label: "Device"}, {key: "port", label: "Port", render: trendsPortLink},
+          {key: "to", label: "Linked to"},
           {key: "map", label: "Map"},
           {key: "in_bps", label: "In", number: true, render: (r) => fmtBits(r.in_bps)},
           {key: "out_bps", label: "Out", number: true, render: (r) => fmtBits(r.out_bps)},
@@ -790,12 +841,7 @@
       const spanButtons = data.spans.map((code) => h("button", {class: `plain ${span === code ? "active" : ""}`,
         onclick: () => setParam("span", code)}, code));
       const portKey = state.params.port || "";
-      const portSelect = h("select", {"aria-label": "Port", onchange: () => setParam("port", portSelect.value)},
-        h("option", {value: ""}, "Choose a port..."),
-        data.ports.map((item) => {
-          const value = `${item.map_id}|${item.device}|${item.port}`;
-          return h("option", {value, selected: value === portKey}, `${item.name} ${item.port}${item.to ? " to " + item.to : ""} (${item.map})`);
-        }));
+      const portPick = portDropdowns(data.ports, portKey);
       const subnet = state.params.subnet || "";
       const network = state.params.network || (data.subnets.find((item) => item.subnet === subnet) || {}).network || "";
       const subnetSelect = h("select", {"aria-label": "Subnet", onchange: () => {
@@ -826,7 +872,7 @@
       } else subnetBox.appendChild(empty("Choose a subnet to see how many hosts it has had."));
       return [...notices(data.freshness), head("Trends", "", ...spanButtons),
         h("div", {class: "grid two"},
-          panel("Port traffic", h("div", {class: "page-head"}, portSelect), portBox),
+          panel("Port traffic", h("div", {class: "page-head"}, portPick), portBox),
           panel("Hosts in a subnet", h("div", {class: "page-head"}, subnetSelect), subnetBox)),
         h("div", {class: "page-head"}, h("h2", {}, "Uptime (from the Map Watcher's checks)"), csvLink("uptime")),
         table("uptime", [

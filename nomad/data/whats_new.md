@@ -6,6 +6,7 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 - **New:** every list on the **Editor**'s side tabs can be sorted by clicking a column's header and filtered with the funnel in it.
 - **New:** right-click a change on the Editor's **Changes** tab to pull the device's config again and see what's changed since that change, or the change and everything since.
+- **Changed:** on the dashboard's **Trends** page, choose a device and then one of its ports, as on NOMAD's Traffic Graphs page, instead of picking from one long list. On the **Traffic** page, click a port to see its graph.
 
 ## [2.19.4] - 2026-12-04
 

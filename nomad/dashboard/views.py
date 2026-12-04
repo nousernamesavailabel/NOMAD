@@ -15,7 +15,7 @@ from ..configs import review as config_review
 from ..netmap import checks, details, layout, monitor, monitor_record, traffic_history, tunnels as tunnel_module
 from ..netmap.monitor import duration_text
 from ..netmap.monitor_record import UPTIME_NAMES, uptime_text
-from ..netmap.model import AP_DOWN, FIREWALL, NETWORK_KINDS, ROUTER, SWITCH, WLC, port_key
+from ..netmap.model import AP_DOWN, FIREWALL, NETWORK_KINDS, ROUTER, SWITCH, WLC, port_key, port_sort_key
 
 UP, DOWN, UNKNOWN, CANT, UNMONITORED = "up", "down", "unknown", "cant", "unmonitored"
 STATUS_TEXT = {UP: "Up", DOWN: "Down", UNKNOWN: "Checking", CANT: "Can't check", UNMONITORED: "Not monitored"}
@@ -722,9 +722,15 @@ def trends(snapshot, now=None):
     and each device's uptime."""
     from .engine import host_subnets
     now = time.time() if now is None else now
+    # The page's Device and Port dropdowns, as NOMAD's Traffic Graphs page: by map, then device, then port in order
+    # (Gi1/0/2 before Gi1/0/10), each device named with its address
+    addresses = {entry.id: {key: device.mgmt_ip for key, device in entry.network_map.devices.items()}
+                 for entry in snapshot.tribe.maps}
     ports = [{"map_id": row["map_id"], "device": row["device"], "name": row["name"], "port": row["port"],
-              "to": row["to"], "map": row["map"]} for row in link_rows(snapshot)]
-    ports.sort(key=lambda row: (row["map"].lower(), row["name"].lower(), row["port"]))
+              "to": row["to"], "map": row["map"], "address": addresses.get(row["map_id"], {}).get(row["device"]) or ""}
+             for row in link_rows(snapshot)]
+    ports.sort(key=lambda row: (row["map"].lower(), row["map_id"], row["name"].lower(), row["device"],
+                                port_sort_key(row["port"])))
     subnets = host_subnets(snapshot.tribe)
     uptime = [{"map": row["map"], "name": row["name"], "status": row["status"], "uptime_24h": row["uptime_24h"],
                "uptime_7d": row["uptime_7d"], "uptime_30d": row["uptime_30d"]}
