@@ -6,6 +6,8 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.20.0] - 2026-12-04
+
 ### Added
 - **Editor:** every list on the side tabs can be sorted and filtered: **Archive**, **Changes**, **Overdue for a backup**, **Standards**, and **Who's backing up** and **Recent backups** on **Backups**. Click a column's header to sort by it, and click the funnel at its left (or right-click the header) to choose the values to show, as on the Network Map's tables. Times sort as times, counts as numbers, and names naturally (R2 before R10). Filters stay on when the lists refresh. In the **Archive**, a device's versions stay newest first under it whichever way the devices are sorted, and the filter box works together with the column filters. The **Changes** tab shows how many rows a filter leaves (such as "2 of 9 shown").
 - **Editor:** right-click a change on the **Changes** tab for **Pull Config Now: What's Changed Since This Copy**, which reads the device over SSH now and compares that change's copy with it, and **Pull Config Now: This Change and Everything Since**, which compares the copy before the change with it. The new copy goes into the archive as with any pull. A startup-config change is compared with the device's startup-config. The menu also has **Review the Change** (or **Show the Change**), **Open This Copy**, **Compare with the Newest** and **Show in Archive**.
