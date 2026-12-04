@@ -1489,7 +1489,8 @@ class VlanPathDialog(QDialog):
             self.clear_plan()
             set_hint(self.status_label, "A switch of the plan was taken off the map: Plan again.", "warning")
             return
-        self.show_highlights()
+        if self.isVisible():  # Closed: its highlights were taken off the map and stay off
+            self.show_highlights()
 
     def on_map_shown(self):
         if self.page.network_map is not self.network_map:

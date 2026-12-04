@@ -253,6 +253,21 @@ def test_the_plan_stays_when_the_same_map_is_loaded_again(setup):
     assert dialog.check_ready() == ""  # Can plan again on it
 
 
+def test_a_reload_after_closing_leaves_the_map_unhighlighted(setup):
+    page, network, keys = setup
+    page.carry_vlan(vlan=20, b=keys["sw2"])
+    dialog = page.carry_dialog
+    dialog.plan_button.click()
+    wait_for(dialog)
+    assert page.view.items_by_key[keys["sw2"]].highlight is not None
+    dialog.close()
+    assert page.view.items_by_key[keys["sw2"]].highlight is None
+    vlan_shown = page.vlan_shown
+    reload_same_map(page)  # The map saved after the push, loaded again
+    assert page.view.items_by_key[keys["sw2"]].highlight is None
+    assert page.view.path_overlay is None and page.vlan_shown == vlan_shown
+
+
 def test_another_map_opened_still_clears_the_plan(setup):
     page, network, keys = setup
     page.carry_vlan(vlan=20, b=keys["sw2"])

@@ -6,6 +6,8 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.19.4] - 2026-12-04
+
 ### Added
 - **Carry VLAN:** the list of B's edge ports now shows each port's description after its VLANs, such as `Gi0/5  (access 10)  Front desk printer`. Descriptions are read from the switch (ifAlias) along with its VLANs: by a crawl, by Watch, by Read Again, and by the read Carry VLAN makes before planning, so **Plan** brings them up to date. They're saved with the map (tribe maps too). Only devices with switch ports are asked, so crawls take one more SNMP walk per switch. A map crawled before this version shows no descriptions until its switches are read again.
 
@@ -14,7 +16,7 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 - **Dashboard map Overlay list:** it now offers every VLAN, VRF and subnet on the map, not just the first 60. Up to 30 of each kind are listed in the dropdown as before. With more, the dropdown has a **Choose from N VLANs...** entry (also for VRFs and subnets) that opens a picker with a search box and a list that scrolls, like the column filters. The overlay showing stays in the dropdown. Esc in the picker now closes just the picker instead of also taking the overlay off.
 
 ### Fixed
-- **Carry VLAN:** a plan no longer disappears a few minutes after clicking **Plan**. When the open map is a tribe map, NOMAD loads it again each time someone else, or the Map Watcher service, saves it. Carry VLAN took each new copy for another map being opened, so it cleared the plan and said to choose what to carry again. It now carries on with the new copy of the same map and keeps the VLAN, A and B, the route, the ticked ports and the plan. The plan is still cleared when another map is opened, or when a switch in the plan is no longer on the map.
+- **Carry VLAN:** a plan no longer disappears a few minutes after clicking **Plan**. When the open map is a tribe map, NOMAD loads it again each time someone else, or the Map Watcher service, saves it. Carry VLAN took each new copy for another map being opened, so it cleared the plan and said to choose what to carry again. It now carries on with the new copy of the same map and keeps the VLAN, A and B, the route, the ticked ports and the plan. The plan is still cleared when another map is opened, or when a switch in the plan is no longer on the map. Once Carry VLAN is closed, a reload no longer highlights the VLAN and the plan's switches again.
 
 ## [2.19.3] - 2026-12-03
 
