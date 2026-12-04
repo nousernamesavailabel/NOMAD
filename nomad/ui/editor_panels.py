@@ -8,13 +8,14 @@ from collections import Counter
 from PyQt5.QtCore import QThread, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QFont
 from PyQt5.QtWidgets import QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, \
-    QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMenu, QPushButton, QRadioButton, \
+    QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMenu, QPushButton, QRadioButton, \
     QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from ..configs import archive, pull, review, runner
 from ..configs.text import FIXABLE, IOS, PLATFORM_NAMES
 from ..ipam.client import OldServerError, ServerUnreachable, TeamKeyError
-from .common import add_action, read_only_table, set_hint
+from .common import SortableTableItem, add_action, read_only_table, set_hint
+from .table_filter import TableFilter, TreeFilter, natural_key
 from .theme import COLORS
 
 log = logging.getLogger(__name__)
@@ -138,8 +139,12 @@ class ArchivePanel(QWidget):
         self.tree.setHeaderLabels(["Device", "Last backup", "Next backup", "Status"])
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.tree.setUniformRowHeights(True)
+        # Column filters and sorting (a version stays under its device, newest first, whatever the sort)
+        self.tree_filter = TreeFilter(self.tree, stretch=0)
+        self.tree_filter.row_test = self.matches_words
+        self.tree.setSortingEnabled(True)
+        self.tree.sortByColumn(0, Qt.AscendingOrder)
         layout.addWidget(self.tree, 1)
         self.filter_input.textChanged.connect(self.apply_filter)
         self.tree.itemDoubleClicked.connect(self.on_double_click)
@@ -151,11 +156,13 @@ class ArchivePanel(QWidget):
         open_ids = {self.tree.topLevelItem(index).data(0, Qt.UserRole)
                     for index in range(self.tree.topLevelItemCount()) if self.tree.topLevelItem(index).isExpanded()}
         selected = {item.data(0, Qt.UserRole) for item in self.tree.selectedItems()}
+        self.tree.setSortingEnabled(False)  # Sorted once, when it's full
         self.tree.clear()
         counts = Counter((device["name"] or device["id"]).lower() for device in devices)
         for device in devices:
-            item = QTreeWidgetItem([device_label(device, counts), when_text(device.get("last_ok")),
-                                    next_text(device, now), device_status(device, unreviewed, failing, now, raised)])
+            item = ArchiveItem([device_label(device, counts), when_text(device.get("last_ok")),
+                                next_text(device, now), device_status(device, unreviewed, failing, now, raised)])
+            item.keys = {1: device.get("last_ok") or 0, 2: next_key(device, now)}
             item.setData(0, Qt.UserRole, device["id"])
             item.setData(0, Qt.UserRole + 1, "device")
             item.setToolTip(0, f"{device['id']}  ·  {PLATFORM_NAMES.get(device.get('platform') or '', 'Unknown')}")
@@ -175,8 +182,7 @@ class ArchivePanel(QWidget):
                 item.setExpanded(True)
             if device["id"] in selected:
                 item.setSelected(True)
-        self.tree.resizeColumnToContents(1)
-        self.tree.resizeColumnToContents(2)
+        self.tree.setSortingEnabled(True)
         self.apply_filter()
 
     def on_expanded(self, item):
@@ -184,9 +190,10 @@ class ArchivePanel(QWidget):
             return
         item.takeChildren()
         for version in self.history_source(item.data(0, Qt.UserRole)):
-            child = QTreeWidgetItem([f"{pull.WHICH_NAMES.get(version['which'], version['which'])}  ·  "
-                                     f"{change_text(version)}", when_text(version["pulled_at"]), "",
-                                     version_status(version)])
+            child = ArchiveItem([f"{pull.WHICH_NAMES.get(version['which'], version['which'])}  ·  "
+                                 f"{change_text(version)}", when_text(version["pulled_at"]), "",
+                                 version_status(version)])
+            child.pulled_at = version.get("pulled_at") or 0
             child.setData(0, Qt.UserRole, version["id"])
             child.setData(0, Qt.UserRole + 1, "version")
             child.setToolTip(0, version_tip(version))
@@ -208,11 +215,16 @@ class ArchivePanel(QWidget):
         self.menu_requested.emit(self.tree.viewport().mapToGlobal(position))
 
     def apply_filter(self, *_):
+        self.tree_filter.apply()
+
+    def matches_words(self, row):
+        """Whether a device has every word in the filter box (in its name, address, platform or status)."""
         words = self.filter_input.text().lower().split()
-        for index in range(self.tree.topLevelItemCount()):
-            item = self.tree.topLevelItem(index)
-            text = f"{item.text(0)} {item.toolTip(0)} {item.text(3)}".lower()
-            item.setHidden(not all(word in text for word in words))
+        if not words:
+            return True
+        item = self.tree.topLevelItem(row)
+        text = f"{item.text(0)} {item.toolTip(0)} {item.text(3)}".lower()
+        return all(word in text for word in words)
 
     def selected(self):
         """([device ids], [version ids]) selected."""
@@ -237,12 +249,81 @@ class ArchivePanel(QWidget):
             item = self.tree.topLevelItem(index)
             if item.data(0, Qt.UserRole) == device_id:
                 self.filter_input.clear()
+                self.tree_filter.clear()
                 self.tree.clearSelection()
                 item.setSelected(True)
                 item.setExpanded(True)
                 self.tree.scrollToItem(item)
                 return True
         return False
+
+
+class ArchiveItem(QTreeWidgetItem):
+    """A device in the Archive (sorting by its keys: times as times) or one of its versions (always newest first
+    under its device, whichever way the devices are sorted)."""
+    keys = {}  # Column -> sort key, for a device's columns that don't sort as text
+    pulled_at = None  # A version's
+
+    def __lt__(self, other):
+        tree = self.treeWidget()
+        if self.pulled_at is not None and getattr(other, "pulled_at", None) is not None:
+            # Qt puts b before a when sorting Z to A if a < b: newest first both ways
+            descending = tree is not None and tree.header().sortIndicatorOrder() == Qt.DescendingOrder
+            return self.pulled_at < other.pulled_at if descending else self.pulled_at > other.pulled_at
+        column = tree.sortColumn() if tree is not None else 0
+        mine, theirs = self.keys.get(column), getattr(other, "keys", {}).get(column)
+        if mine is not None and theirs is not None and mine != theirs:
+            return mine < theirs
+        return natural_key(self.text(column)) < natural_key(other.text(column))
+
+
+def next_key(device, now):
+    """Sorting Next backup: due now first, then by when, then those not scheduled, then those left out."""
+    if device.get("excluded"):
+        return 4e12
+    if not device.get("in_scope") or not device.get("next_due"):
+        return 3e12
+    return max(device["next_due"], now)
+
+
+def table_item(text, key=None, tooltip=None):
+    """A read-only cell sorting by key when given (times as times, counts as numbers), else naturally."""
+    item = SortableTableItem(text, key if key is not None else natural_key(text))
+    item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+    if tooltip is not None:
+        item.setToolTip(tooltip)
+    return item
+
+
+def add_filters(table, changed=lambda shown, total: None, column=0, order=Qt.AscendingOrder):
+    """Column filters and sorting for a panel's table, sorted by column (quietly: fill_sorted() sorts)."""
+    table_filter = TableFilter(table, changed)
+    table_filter.header.blockSignals(True)
+    table_filter.header.setSortIndicator(column, order)
+    table_filter.header.blockSignals(False)
+    table.setSortingEnabled(True)
+    return table_filter
+
+
+def fill_sorted(table_filter, rows):
+    """Fill a filtered table with rows of items (sorted and filtered once it's full), keeping the selected row."""
+    table = table_filter.table
+    selected = table.selectedItems()
+    keep = selected[0].data(Qt.UserRole) if selected else None
+    table.setSortingEnabled(False)
+    table.clearContents()
+    table.setRowCount(len(rows))
+    for row, items in enumerate(rows):
+        for column, item in enumerate(items):
+            table.setItem(row, column, item)
+    table.setSortingEnabled(True)
+    table_filter.apply()
+    if keep is not None:
+        for row in range(table.rowCount()):
+            item = table.item(row, 0)
+            if item is not None and item.data(Qt.UserRole) == keep and not table.isRowHidden(row):
+                table.selectRow(row)
+                break
 
 
 def device_status(device, unreviewed, failing, now, raised=None):
@@ -315,6 +396,7 @@ class ChangesPanel(QWidget):
     """Recent changes (newest first; bold ones to review or raised), and the devices overdue for a backup.
     Double-clicking one reviews it (or shows its review)."""
     open_change = pyqtSignal(int)
+    menu_requested = pyqtSignal(int, object)  # The change's version id, where
     settings_requested = pyqtSignal()
     export_requested = pyqtSignal()
     log_requested = pyqtSignal()
@@ -325,6 +407,7 @@ class ChangesPanel(QWidget):
         layout.setContentsMargins(4, 4, 4, 4)
         row = QHBoxLayout()
         self.only_unreviewed = QCheckBox("Only changes to review or raised")
+        self.count_label = QLabel()
         self.acknowledge_button = QPushButton("Acknowledge Without Review...")
         self.acknowledge_button.setToolTip("Clear the changes to review without reviewing them, with a reason: kept as "
                                            "Acknowledged, never as reviewed (Review Settings turns it on)")
@@ -336,19 +419,25 @@ class ChangesPanel(QWidget):
         add_action(self.reviews_menu, "Export Review Log...", self.ask_export)
         self.reviews_button.setMenu(self.reviews_menu)
         row.addWidget(self.only_unreviewed, 1)
+        row.addWidget(self.count_label)
         row.addWidget(self.acknowledge_button)
         row.addWidget(self.reviews_button)
         layout.addLayout(row)
         self.table = read_only_table(["When", "Device", "Change", "Changed by", "Pulled by", "Review", "By",
                                       "Reason"])
         self.table.setToolTip("Double-click a change to review it: every block gets a verdict while it's on the screen "
-                              "(a change already reviewed shows its review)")
+                              "(a change already reviewed shows its review). Right-click for more, such as pulling "
+                              "the device again to see what's changed since.")
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table_filter = add_filters(self.table, self.show_count, 0, Qt.DescendingOrder)  # Newest first
         layout.addWidget(self.table, 3)
         self.overdue_label = QLabel()
         layout.addWidget(self.overdue_label)
         self.overdue = read_only_table(["Device", "Last backup", "Why not"])
+        self.overdue_filter = add_filters(self.overdue, column=1)  # Longest overdue first
         layout.addWidget(self.overdue, 1)
         self.table.cellDoubleClicked.connect(self.on_double_click)
+        self.table.customContextMenuRequested.connect(self.on_menu)
         self.only_unreviewed.toggled.connect(self.refill)
         self.recent, self.overdue_rows = [], []
         self.records = {}  # Version id -> its review log rows
@@ -360,42 +449,53 @@ class ChangesPanel(QWidget):
 
     def refill(self, *_):
         rows = [item for item in self.recent if not self.only_unreviewed.isChecked() or review.needs_attention(item)]
-        self.table.setSortingEnabled(False)
-        self.table.setRowCount(len(rows))
         bold = QFont(self.table.font())
         bold.setBold(True)
-        for row, version in enumerate(rows):
+        cells = []
+        for version in rows:
             state = review.state_of(version)
             records = self.records.get(version["id"], [])
             values = [when_text(version["pulled_at"]), version.get("device_name") or version["device_id"],
                       change_text(version), version.get("changed_by") or "", version.get("pulled_by") or "",
                       review.state_text(version), (version.get("reviewed_by") or "") if state else "",
                       review.reason_text(records)]
+            keys = {0: version.get("pulled_at") or 0,
+                    2: (-1, 0) if version.get("first") else (0, (version.get("added") or 0) +
+                                                               (version.get("removed") or 0))}
             said = "\n".join(review.record_lines(records))
+            items = []
             for column, value in enumerate(values):
-                item = self.table.item(row, column) or read_only_item()
-                item.setText(value)
-                item.setToolTip(said if column >= 5 and said else "")
+                item = table_item(value, keys.get(column), said if column >= 5 and said else "")
                 item.setData(Qt.UserRole, version["id"])
                 item.setFont(bold if review.needs_attention(version) else self.table.font())
                 item.setForeground(QColor(COLORS["error"]) if column == 5 and state == review.RAISED else
                                    QColor(COLORS["muted"]) if column == 5 and state in (review.SEEN,
                                                                                          review.ACKNOWLEDGED) else
                                    QColor(COLORS["text"]))
-                self.table.setItem(row, column, item)
-        self.table.resizeColumnsToContents()
+                items.append(item)
+            cells.append(items)
+        fill_sorted(self.table_filter, cells)
         self.overdue_label.setText(f"Overdue for a backup ({len(self.overdue_rows)}):" if self.overdue_rows else
                                    "No device is overdue for a backup.")
-        self.overdue.setRowCount(len(self.overdue_rows))
-        for row, device in enumerate(self.overdue_rows):
+        overdue = []
+        for device in self.overdue_rows:
             reasons = "; ".join(f"{failure['computer']}: {failure['reason']}" for failure in device["failures"]) or \
                 "No computer running backups has tried it"
-            for column, value in enumerate([device["name"], when_text(device.get("last_ok")) or "Never", reasons]):
-                item = read_only_item()
-                item.setText(value)
-                item.setToolTip(value)
-                self.overdue.setItem(row, column, item)
-        self.overdue.resizeColumnsToContents()
+            last = when_text(device.get("last_ok")) or "Never"
+            overdue.append([table_item(device["name"], tooltip=device["name"]),
+                            table_item(last, device.get("last_ok") or 0, last), table_item(reasons, tooltip=reasons)])
+            overdue[-1][0].setData(Qt.UserRole, device.get("id") or device["name"])
+        fill_sorted(self.overdue_filter, overdue)
+
+    def show_count(self, shown, total):
+        self.count_label.setText(f"{shown} of {total} shown" if shown != total else "")
+
+    def on_menu(self, position):
+        item = self.table.itemAt(position)
+        if item is None:
+            return
+        self.table.selectRow(item.row())
+        self.menu_requested.emit(int(item.data(Qt.UserRole)), self.table.viewport().mapToGlobal(position))
 
     def on_double_click(self, row, column):
         item = self.table.item(row, 0)
@@ -417,13 +517,6 @@ class ChangesPanel(QWidget):
 
     def set_acknowledge_allowed(self, allowed):
         self.acknowledge_button.setVisible(bool(allowed))
-
-
-def read_only_item():
-    from PyQt5.QtWidgets import QTableWidgetItem
-    item = QTableWidgetItem()
-    item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-    return item
 
 
 class StandardsPanel(QWidget):
@@ -448,6 +541,7 @@ class StandardsPanel(QWidget):
         layout.addWidget(self.summary)
         self.table = read_only_table(["Device", "Standard", "Failed", "Checked"])
         self.table.setToolTip("Double-click for what fails, and the commands that fix it")
+        self.table_filter = add_filters(self.table, column=2, order=Qt.DescendingOrder)  # Most failing first
         layout.addWidget(self.table, 2)
         self.table.cellDoubleClicked.connect(self.on_double_click)
         self.names = {}  # device id -> name
@@ -465,20 +559,22 @@ class StandardsPanel(QWidget):
             if row["name"] == current:
                 self.list.setCurrentItem(item)
         rows = sorted(compliance, key=lambda item: (-(item["failed"] or 0), names.get(item["device_id"], "")))
-        self.table.setRowCount(len(rows))
         failing = 0
-        for row, result in enumerate(rows):
+        cells = []
+        for result in rows:
             failing += 1 if result["failed"] else 0
             values = [names.get(result["device_id"], result["device_id"]), result["standard"],
                       f"{result['failed']} of {result['total']}", when_text(result["checked"])]
+            keys = {2: (result["failed"] or 0, result["total"] or 0), 3: result["checked"] or 0}
+            items = []
             for column, value in enumerate(values):
-                item = read_only_item()
-                item.setText(value)
+                item = table_item(value, keys.get(column))
                 item.setData(Qt.UserRole, (result["device_id"], result["standard"]))
                 if result["failed"] and column == 2:
                     item.setForeground(Qt.red)
-                self.table.setItem(row, column, item)
-        self.table.resizeColumnsToContents()
+                items.append(item)
+            cells.append(items)
+        fill_sorted(self.table_filter, cells)
         self.summary.setText(f"{failing} of {len(rows)} checks fail." if rows else
                              "No device has been checked yet: checks run as each copy arrives.")
         self.names = names
@@ -557,6 +653,7 @@ class BackupsPanel(QWidget):
         self.runners = read_only_table(["Computer", "Runs as", "Working on", "Last round", "Last asked"])
         self.runners.setToolTip("The computers (NOMAD windows and Map Watcher services) backing up devices now. "
                                 "The service gets the devices due first.")
+        self.runners_filter = add_filters(self.runners)
         layout.addWidget(self.runners, 1)
         self.runners_note = QLabel()
         self.runners_note.setWordWrap(True)
@@ -565,6 +662,7 @@ class BackupsPanel(QWidget):
         self.results = read_only_table(["When", "Device", "By", "Result"])
         self.results.setToolTip("The last 500 scheduled backups, from the Map Watcher service and every NOMAD "
                                 "running them")
+        self.results_filter = add_filters(self.results, column=0, order=Qt.DescendingOrder)  # Newest first
         layout.addWidget(self.results, 2)
         self.run_check.toggled.connect(self.run_toggled)
         self.interval_button.clicked.connect(self.apply_interval)
@@ -573,19 +671,17 @@ class BackupsPanel(QWidget):
         self.interval_applied.emit(self.interval.value())
 
     def fill_runners(self, runners, due_count):
-        self.runners.setRowCount(len(runners))
-        for row, runner in enumerate(runners):
+        cells = []
+        for runner in runners:
             user = (runner.get("user") or "").split(" (")[0]  # "alice (LAPTOP7)": the computer has its own column
             kind = "Service" if runner.get("kind") == "service" else f"NOMAD: {user}" if user else "NOMAD"
-            values = [runner.get("computer") or runner.get("holder"), kind,
+            values = [runner.get("computer") or runner.get("holder") or "", kind,
                       ", ".join(runner.get("working_on") or []) or "Nothing now", runner.get("status") or "",
                       when_text(runner.get("last_seen"))]
-            for column, value in enumerate(values):
-                item = read_only_item()
-                item.setText(value)
-                item.setToolTip(value)
-                self.runners.setItem(row, column, item)
-        self.runners.resizeColumnsToContents()
+            keys = {4: runner.get("last_seen") or 0}
+            cells.append([table_item(value, keys.get(column), value) for column, value in enumerate(values)])
+            cells[-1][0].setData(Qt.UserRole, values[0])
+        fill_sorted(self.runners_filter, cells)
         due = f"{due_count} device{'s' if due_count != 1 else ''} due now." if due_count else "Nothing is due now."
         if runners:
             set_hint(self.runners_note, due, "info")
@@ -594,19 +690,17 @@ class BackupsPanel(QWidget):
                                         "set the Map Watcher service up to. " + due, "warning")
 
     def fill_results(self, results):
-        self.results.setRowCount(len(results))
-        for row, result in enumerate(results):
+        cells = []
+        for result in results:
             values = [when_text(result.get("at")), result.get("device_name") or result.get("device_id", ""),
                       who_text(result.get("by") or ""),
                       result.get("note") if result.get("ok") else f"Couldn't: {result.get('note')}"]
-            for column, value in enumerate(values):
-                item = read_only_item()
-                item.setText(value)
-                item.setToolTip(value)
-                if column == 3 and not result.get("ok"):
-                    item.setForeground(Qt.red)
-                self.results.setItem(row, column, item)
-        self.results.resizeColumnsToContents()
+            items = [table_item(value or "", result.get("at") or 0 if column == 0 else None, value or "")
+                     for column, value in enumerate(values)]
+            if not result.get("ok"):
+                items[3].setForeground(Qt.red)
+            cells.append(items)
+        fill_sorted(self.results_filter, cells)
 
 
 # ----------------------------------------------------------------- Dialogs

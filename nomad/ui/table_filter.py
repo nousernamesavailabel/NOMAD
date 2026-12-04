@@ -2,6 +2,7 @@
 opens a list of the column's values to tick, with a search box and sorting. Filters on several columns combine."""
 import re
 
+from PyQt5 import sip
 from PyQt5.QtCore import QEvent, QPoint, QRect, QRectF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PyQt5.QtWidgets import QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, \
@@ -129,21 +130,49 @@ class TableFilter:
     """Adds filters to a QTableWidget. Call apply() after refilling the table; filters are kept by the values
     ticked, so they carry over to new contents."""
 
-    def __init__(self, table, changed=lambda shown, total: None):
+    def __init__(self, table, changed=lambda shown, total: None, stretch=None):
         self.table, self.changed = table, changed
         self.filters = {}  # Column -> set of allowed cell texts
         self.words = []  # From a quick filter box: rows must contain each of them, in any column
         self.row_test = None  # Set by a page: row -> whether it's shown (on top of the filters), or None
-        stretch_last = table.horizontalHeader().stretchLastSection()
+        stretch_last = self.view_header().stretchLastSection()
         self.header = FilterHeader(table)
-        table.setHorizontalHeader(self.header)  # Deletes the old header
+        self.install_header(self.header)  # Deletes the old header
         self.header.setStretchLastSection(stretch_last)
-        self.columns = ColumnFitter(table)  # Its widest: set by the page, for columns that could be very wide
+        self.columns = ColumnFitter(table, stretch=stretch)  # Its widest: set by the page, for very wide columns
         self.header.setSortIndicatorShown(True)
         self.header.setSortIndicator(0, Qt.AscendingOrder)  # Qt's default is Z to A
         self.header.filter_requested.connect(self.open)
         # Sorting moves cells between rows but not the rows' hidden flags, so filter again after a sort
-        self.header.sortIndicatorChanged.connect(lambda *_: QTimer.singleShot(0, self.apply))
+        self.header.sortIndicatorChanged.connect(self.sorted)
+
+    def sorted(self, *_):
+        QTimer.singleShot(0, self.apply_if_alive)
+
+    def apply_if_alive(self):
+        """The filters again after a sort, unless the table has gone meanwhile (its page closed)."""
+        if not sip.isdeleted(self.table):
+            self.apply()
+
+    # What differs between a table and a tree (TreeFilter)
+    def view_header(self):
+        return self.table.horizontalHeader()
+
+    def install_header(self, header):
+        self.table.setHorizontalHeader(header)
+
+    def row_count(self):
+        return self.table.rowCount()
+
+    def column_count(self):
+        return self.table.columnCount()
+
+    def column_name(self, column):
+        item = self.table.horizontalHeaderItem(column)
+        return item.text() if item is not None else ""
+
+    def set_row_hidden(self, row, hidden):
+        self.table.setRowHidden(row, hidden)
 
     def text(self, row, column):
         item = self.table.item(row, column)
@@ -155,16 +184,16 @@ class TableFilter:
         if self.row_test is not None and not self.row_test(row):
             return False
         if self.words:
-            line = " ".join(self.text(row, column) for column in range(self.table.columnCount())).lower()
+            line = " ".join(self.text(row, column) for column in range(self.column_count())).lower()
             return all(word in line for word in self.words)
         return True
 
     def apply(self):
-        total = self.table.rowCount()
+        total = self.row_count()
         shown = 0
         for row in range(total):
             visible = self.passes(row)
-            self.table.setRowHidden(row, not visible)
+            self.set_row_hidden(row, not visible)
             shown += visible
         self.header.active = set(self.filters)
         self.header.viewport().update()
@@ -195,7 +224,7 @@ class TableFilter:
     def values(self, column):
         """{text: count} for the column, over the rows the other columns' filters let through (as Excel does)."""
         counts = {}
-        for row in range(self.table.rowCount()):
+        for row in range(self.row_count()):
             if self.passes(row, skip=column):
                 text = self.text(row, column)
                 counts[text] = counts.get(text, 0) + 1
@@ -213,11 +242,38 @@ class TableFilter:
         popup.exec_(position)
 
 
+class TreeFilter(TableFilter):
+    """The same filters for a QTreeWidget's top-level items (their children go with them). Sorting is the tree's
+    own (setSortingEnabled), so items can sort themselves (__lt__)."""
+
+    def view_header(self):
+        return self.table.header()
+
+    def install_header(self, header):
+        self.table.setHeader(header)
+
+    def row_count(self):
+        return self.table.topLevelItemCount()
+
+    def column_count(self):
+        return self.table.columnCount()
+
+    def column_name(self, column):
+        return self.table.headerItem().text(column)
+
+    def set_row_hidden(self, row, hidden):
+        self.table.topLevelItem(row).setHidden(hidden)
+
+    def text(self, row, column):
+        item = self.table.topLevelItem(row)
+        return item.text(column) if item is not None else ""
+
+
 class FilterPopup(QMenu):
     def __init__(self, table_filter, column, parent=None):
         super().__init__(parent)
         self.table_filter, self.column = table_filter, column
-        name = table_filter.table.horizontalHeaderItem(column).text()
+        name = table_filter.column_name(column)
         box = QWidget()
         layout = QVBoxLayout(box)
         layout.setContentsMargins(8, 8, 8, 8)

@@ -4,6 +4,9 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+- **New:** every list on the **Editor**'s side tabs can be sorted by clicking a column's header and filtered with the funnel in it.
+- **New:** right-click a change on the Editor's **Changes** tab to pull the device's config again and see what's changed since that change, or the change and everything since.
+
 ## [2.19.4] - 2026-12-04
 
 - **New:** **Carry VLAN** shows each edge port's description beside its VLANs. **Plan** reads them again, and an older map shows them once its switches are read again.

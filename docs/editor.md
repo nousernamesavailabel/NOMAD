@@ -85,6 +85,12 @@ The **Archive** tab lists the devices. Open a device to see its versions. Double
 
 When two devices in the list have the same name, the address is shown after the name. A device that's no longer on a map shows **Not on a map** in the Status column.
 
+Every list on the Editor's side tabs (**Archive**, **Changes**, **Overdue for a backup**, **Standards**, and **Who's backing up** and **Recent backups** on **Backups**) can be sorted and filtered:
+
+- Click a column's header to sort by it. Click it again to sort the other way. Times sort as times, so **Today 09:15** comes after yesterday.
+- Click the funnel at the left of a column's header, or right-click the header, to pick the values to show. Filters on several columns work together and stay on when the list is refreshed.
+- In the **Archive**, the versions under a device always stay newest first, whichever way the devices are sorted.
+
 ### Old addresses
 
 The archive keeps each device under its management address. When that address changes on the map, for example a DHCP address that changed or a move to the loopback, NOMAD moves the old entry's copies to the new one. It does this when the old entry has the same name as the device on the map, or its address is still one of that device's addresses.
@@ -120,6 +126,13 @@ When NOMAD sent the lines itself, from the ACLs, VPNs, Port Mirroring, Carry VLA
 A review is labeled **self-reviewed** when your device login made the change, or one of your own pushes typed it. It's labeled **quick** when it took less than a second per block on a change with three or more blocks. Neither stops the review. Both show in the review log and on the NOMAD Dashboard.
 
 Changes that an older version of NOMAD opened before reviews were kept show as **Seen**. They can still be reviewed properly.
+
+Right-click a change on the **Changes** tab to see what the device looks like now:
+
+- **Pull Config Now: What's Changed Since This Copy** reads the device over SSH and compares the copy from that change with what's on the device now. Only what changed after that change shows.
+- **Pull Config Now: This Change and Everything Since** compares the copy before the change with what's on the device now. The change shows together with everything after it.
+
+The new copy goes into the archive like any other pull. The menu also has **Review the Change** (or **Show the Change**), **Open This Copy**, **Compare with the Newest** and **Show in Archive**.
 
 The **Reason** column on the **Changes** tab shows why each change was approved, or why it was raised and how it was closed. Hover over the reason to see who did what and when, and the note on each block.
 

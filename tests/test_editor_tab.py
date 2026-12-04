@@ -861,3 +861,94 @@ def test_old_addresses_left_out_of_pull_and_merged_from_the_list(page, app, monk
     page.forget_devices(["10.0.0.99"])
     settle(app)
     assert page.configs.store.device("10.0.0.99") is None
+
+
+def test_editor_tables_sort_and_filter(page, app):
+    """Every Editor table has column filters and sorts by its headers; times sort as times. Versions stay under
+    their device, newest first, however the Archive is sorted."""
+    from nomad.ui.editor_panels import ArchiveItem
+    configs = page.configs
+    configs.upload("10.0.0.1", "running", CONFIG, "alice", name="R1", address="10.0.0.1", now=1000)
+    configs.upload("10.0.0.1", "running", CONFIG + "logging host 1.1.1.1\n", "alice", now=2000)
+    configs.upload("10.0.0.2", "running", CONFIG, "alice", name="R2", address="10.0.0.2", now=1500)
+    configs.upload("10.0.0.2", "running", CONFIG + "ip domain name x\n", "alice", now=3000)
+    configs.upload("10.0.0.1", "running", CONFIG + "logging host 2.2.2.2\n", "alice", now=4000)
+    page.refresh_views()
+    panel = page.changes_panel
+    table = panel.table  # First copies aren't changes
+    assert [table.item(row, 1).text() for row in range(table.rowCount())] == ["R1", "R2", "R1"]  # Newest first
+    panel.table_filter.set_filter(1, {"R1"})
+    shown = [row for row in range(table.rowCount()) if not table.isRowHidden(row)]
+    assert [table.item(row, 1).text() for row in shown] == ["R1", "R1"] and panel.count_label.text() == "2 of 3 shown"
+    page.refresh_views()  # The filter carries over to new contents
+    assert sum(not table.isRowHidden(row) for row in range(table.rowCount())) == 2
+    panel.table_filter.set_filter(1, None)
+    panel.table_filter.sort(0, Qt.AscendingOrder)
+    assert [table.item(row, 0).data(Qt.UserRole) for row in range(table.rowCount())] == \
+        sorted(table.item(row, 0).data(Qt.UserRole) for row in range(table.rowCount()))  # Oldest first
+    for filtered in (page.standards_panel.table_filter, page.backups_panel.runners_filter,
+                     page.backups_panel.results_filter, panel.overdue_filter):
+        assert filtered.table.isSortingEnabled()
+
+    tree = page.archive_panel.tree
+    archive_filter = page.archive_panel.tree_filter
+    archive_filter.sort(0, Qt.DescendingOrder)
+    assert [tree.topLevelItem(index).text(0) for index in range(tree.topLevelItemCount())] == ["R2", "R1"]
+    device = tree.topLevelItem(1)
+    device.setExpanded(True)
+    assert all(isinstance(device.child(index), ArchiveItem) for index in range(device.childCount()))
+    times = [device.child(index).pulled_at for index in range(device.childCount())]
+    assert times == sorted(times, reverse=True) and len(times) == 3
+    archive_filter.sort(0, Qt.AscendingOrder)
+    device = tree.topLevelItem(0)
+    times = [device.child(index).pulled_at for index in range(device.childCount())]
+    assert device.text(0) == "R1" and times == sorted(times, reverse=True)
+    archive_filter.set_filter(0, {"R2"})
+    assert tree.topLevelItem(0).isHidden() and not tree.topLevelItem(1).isHidden()
+    page.archive_panel.filter_input.setText("R1")  # Both: nothing left
+    assert all(tree.topLevelItem(index).isHidden() for index in range(tree.topLevelItemCount()))
+    assert page.archive_panel.show_device("10.0.0.2") and not tree.topLevelItem(1).isHidden()
+
+
+def test_changes_right_click_pulls_and_compares(page, app, monkeypatch):
+    """Right-click a change > Pull Config Now: the device is read again and compared with that copy (or with the
+    copy before the change), and the new copy goes in the archive."""
+    from nomad.configs import pull
+    configs = page.configs
+    configs.upload("10.0.0.1", "running", CONFIG, "alice", name="R1", address="10.0.0.1", now=1000)
+    change = configs.upload("10.0.0.1", "running", CONFIG + "logging host 1.1.1.1\n", "alice", now=2000)
+    page.refresh_views()
+    now_text = CONFIG + "logging host 1.1.1.1\nsnmp-server location Lab\n"
+    pulled = []
+
+    class Pusher:
+        def close(self):
+            pass
+
+    def fake_pull(pusher, address, names=(), platform="", which=(pull.RUNNING,), keep=False):
+        pulled.append((address, which))
+        return pull.PullResult(texts={pull.RUNNING: now_text}, platform="ios")
+    monkeypatch.setattr(pull, "pull_device", fake_pull)
+    monkeypatch.setattr(page, "pull_logins", lambda target: (object(), ""))
+    monkeypatch.setattr(page.login_row, "pusher_maker", lambda logins: lambda cancelled: Pusher())
+    labels = []
+
+    def choose(label):
+        def exec_(menu, position):
+            labels.extend(action.text() for action in menu.actions() if action.text())
+            return next(action for action in menu.actions() if action.text() == label)
+        return exec_
+    monkeypatch.setattr(editor_tab.QMenu, "exec_", choose("Pull Config Now: What's Changed Since This Copy"))
+    page.show_changes_menu(change["version_id"], None)
+    settle(app)
+    assert labels[0] == "Review the Change" and "Pull Config Now: This Change and Everything Since" in labels
+    assert pulled == [("10.0.0.1", (pull.RUNNING,))]
+    view = page.current_document()
+    assert isinstance(view, CompareView) and view.result.counts() == (1, 0)  # Only what came since
+    assert len(page.history_of("10.0.0.1")) == 3  # The new copy is archived
+
+    monkeypatch.setattr(editor_tab.QMenu, "exec_", choose("Pull Config Now: This Change and Everything Since"))
+    page.show_changes_menu(change["version_id"], None)
+    settle(app)
+    view = page.current_document()
+    assert view.result.counts() == (2, 0)  # The change and what came since

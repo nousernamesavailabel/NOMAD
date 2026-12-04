@@ -222,6 +222,7 @@ class EditorTab(QWidget):
         self.archive_panel.menu_requested.connect(self.show_archive_menu)
         self.archive_panel.pull_button.clicked.connect(self.pull_dialog)
         self.changes_panel.open_change.connect(self.open_change)
+        self.changes_panel.menu_requested.connect(self.show_changes_menu)
         self.changes_panel.acknowledge_button.clicked.connect(self.acknowledge_all)
         self.changes_panel.settings_requested.connect(self.review_settings)
         self.changes_panel.export_requested.connect(self.export_review_log)
@@ -1077,6 +1078,41 @@ class EditorTab(QWidget):
         if chosen in actions:
             actions[chosen]()
 
+    def show_changes_menu(self, version_id, position):
+        """Right-click on a change: review or show it, pull the device again to see what's changed since (or the
+        change and everything since), open the copy, or find the device in the Archive."""
+        version = self.version_row(version_id)
+        if version is None:
+            return
+        menu = QMenu(self)
+        actions = {}
+        first = bool(version.get("first"))
+        label = "Open" if first else "Review the Change" if review.needs_attention(version) else "Show the Change"
+        default = menu.addAction(label)
+        menu.setDefaultAction(default)  # What double-clicking does
+        actions[default] = lambda: self.open_change(version_id)
+        menu.addSeparator()
+        target = self.target_of(version["device_id"])
+        which = pull.WHICH_NAMES.get(version.get("which"), "config")
+        action = menu.addAction("Pull Config Now: What's Changed Since This Copy")
+        action.setToolTip(f"Read {target['name']}'s {which} over SSH now (into the archive) and compare this copy "
+                          f"with it")
+        actions[action] = lambda: self.pull(target, mode="last", base=version_id)
+        if version.get("previous_id"):
+            action = menu.addAction("Pull Config Now: This Change and Everything Since")
+            action.setToolTip(f"Read {target['name']}'s {which} over SSH now and compare the copy before this change "
+                              f"with it")
+            actions[action] = lambda: self.pull(target, mode="last", base=version["previous_id"])
+        menu.setToolTipsVisible(True)
+        menu.addSeparator()
+        if not first:
+            actions[menu.addAction("Open This Copy")] = lambda: self.open_version(version_id)
+        actions[menu.addAction("Compare with the Newest")] = lambda: self.compare_with_newest(version_id)
+        actions[menu.addAction("Show in Archive")] = lambda: self.show_history(version["device_id"])
+        chosen = menu.exec_(position)
+        if chosen in actions:
+            actions[chosen]()
+
     def compare_two_versions(self):
         _, versions = self.archive_panel.selected()
         first, second = sorted(versions[:2])
@@ -1410,17 +1446,19 @@ class EditorTab(QWidget):
         from .ssh_push import SavedLogins
         return backup_logins.DeviceLogins(SavedLogins(store), self.own_login), self.login_row.enable_input.text()
 
-    def pull(self, target, mode="open", other=None):
+    def pull(self, target, mode="open", other=None, base=None):
         """Read a device's configuration over SSH into the archive, then: open it (open), compare it with the copy
-        before (last), with its startup-config (startup), or with a text (with: a standard is checked instead)."""
+        before (last; or with the archived version base, of whichever configuration that is), with its
+        startup-config (startup), or with a text (with: a standard is checked instead)."""
         if self.configs is None:
             return
         logins = self.pull_logins(target)
         if logins is None:
             return
         make = self.login_row.pusher_maker(logins)
-        previous = self.newest_id(target["id"]) if mode == "last" else None
-        which = (pull.RUNNING, pull.STARTUP) if mode == "startup" else (pull.RUNNING,)
+        previous = base if base is not None else self.newest_id(target["id"]) if mode == "last" else None
+        base_which = (self.version_row(base) or {}).get("which") or pull.RUNNING if base is not None else pull.RUNNING
+        which = (pull.RUNNING, pull.STARTUP) if mode == "startup" or base_which == pull.STARTUP else (pull.RUNNING,)
 
         def work():
             before = self.configs.text(previous) if previous else None
@@ -1437,10 +1475,10 @@ class EditorTab(QWidget):
                                                         result.changed_by, target["name"], target["address"],
                                                         result.platform)
             return result, uploads, before
-        self.run_job(work, lambda outcome: self.pulled(target, mode, other, previous, outcome),
+        self.run_job(work, lambda outcome: self.pulled(target, mode, other, previous, outcome, base_which),
                      busy=f"Pulling {target['name']}'s configuration...")
 
-    def pulled(self, target, mode, other, previous, outcome):
+    def pulled(self, target, mode, other, previous, outcome, base_which="running"):
         result, uploads, before = outcome
         self.poke_sync()
         if not result.ok:
@@ -1466,8 +1504,16 @@ class EditorTab(QWidget):
             self.open_compare(startup, running, f"{target['name']} startup-config",
                               f"{target['name']} running-config {now}", (True, True), (context, context))
         elif mode == "last" and before is not None:
-            self.open_compare(before, running, self.version_title(previous), f"{target['name']} running-config {now}",
-                              (True, True), (context, context))
+            after = result.texts.get(base_which)
+            if after is None:
+                self.status(f"{target['name']} wouldn't show its {pull.WHICH_NAMES[base_which]}; here's the "
+                            f"running-config.", "warning")
+                after, base_which = running, pull.RUNNING
+            elif after == before:
+                self.status(f"Pulled {target['name']}: its {pull.WHICH_NAMES[base_which]} is the same as "
+                            f"{self.version_title(previous)}.", "success")
+            self.open_compare(before, after, self.version_title(previous),
+                              f"{target['name']} {pull.WHICH_NAMES[base_which]} {now}", (True, True), (context, context))
         elif mode == "preview" and other is not None:
             self.show_preview_diff(target["name"], running, other[0], context)
         elif mode == "with" and other is not None:
