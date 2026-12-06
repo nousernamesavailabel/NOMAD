@@ -6,6 +6,8 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.21.0] - 2026-12-06
+
 ### Added
 - **Editor: Palo Alto fix commands and sending.** **Fix Commands** now works for Palo Alto firewalls when both sides are set commands. A setting only on the wanted side is set, and an object, rule or setting only on the current side is deleted (`delete address old`). A changed value is deleted and set again, because `set` adds to a member list instead of replacing it (`source any` to `source [ web1 web2 ]` would otherwise keep `any`). A new rule is moved to its place with `move ... top` or `move ... after`, and so is a rule that changed order, using as few moves as possible. **Send to Device...** types the lines in configure mode with the pager off and scripting mode on. It first runs `check pending-changes` and stops if anyone has uncommitted changes. **Commit afterwards** (ticked by default) commits once every line is in. If a line is refused or the commit fails, NOMAD runs `revert config`. The write-memory and revert-timer options are hidden for PAN-OS. Standards' fix commands are wrapped in `configure` and `commit` for PAN-OS. Code in `nomad/configs/panos.py`.
 - **Editor: PAN-OS highlighting and folding.** Set commands have their own **Highlight** choice, picked automatically for a set-format config. `set` and its section are in the mode color, `delete` and `move` in the No color, and a rule's action, addresses and secrets are colored. Each rule or object folds under its first line, and each section folds under its first line. A **Section-aware** comparison says which rule, object or section each change is in (`rulebase security rules allow-web`).

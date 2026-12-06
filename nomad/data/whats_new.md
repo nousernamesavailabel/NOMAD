@@ -4,6 +4,8 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.21.0] - 2026-12-06
+
 - **New:** the **Editor** writes fix commands for Palo Alto firewalls (set, delete and move) and can send them, with **Commit afterwards** as a choice. A refused line or failed commit is reverted.
 - **New:** Palo Alto set commands are colored, and each rule, object and section folds away.
 - **New:** Cisco FTD is recognized. Its configuration can be pulled, archived, backed up and compared. Fixes are made in FMC or FDM, so NOMAD doesn't send to it.
