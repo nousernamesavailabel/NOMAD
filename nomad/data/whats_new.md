@@ -4,6 +4,11 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+- **New:** the **Editor** writes fix commands for Palo Alto firewalls (set, delete and move) and can send them, with **Commit afterwards** as a choice. A refused line or failed commit is reverted.
+- **New:** Palo Alto set commands are colored, and each rule, object and section folds away.
+- **New:** Cisco FTD is recognized. Its configuration can be pulled, archived, backed up and compared. Fixes are made in FMC or FDM, so NOMAD doesn't send to it.
+- **Changed:** ASA backups now keep the real keys (`more system:running-config`), and ASA fix commands put new access-list rules at their place in the list.
+
 ## [2.20.0] - 2026-12-04
 
 - **New:** every list on the **Editor**'s side tabs can be sorted by clicking a column's header and filtered with the funnel in it.

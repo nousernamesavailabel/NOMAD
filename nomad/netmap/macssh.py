@@ -32,7 +32,7 @@ POLL = 0.05
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Za-z0-9]")
 MORE = re.compile(r"\s*(?:--More--|<--- More --->|-- More --)\s*", re.IGNORECASE)
-PROMPT = re.compile(r"^\S[^\r\n]{0,79}[>#]$")
+PROMPT = re.compile(r"^(?:>|\S[^\r\n]{0,79}[>#])$")  # A bare > is FTD's
 INVALID = re.compile(r"^\s*% ?(?:Invalid|Incomplete|Ambiguous|Unknown|Unrecognized)|Invalid command|Syntax error",
                      re.IGNORECASE | re.MULTILINE)
 MAC_TOKEN = re.compile(r"^(?:[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}|(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2})$",

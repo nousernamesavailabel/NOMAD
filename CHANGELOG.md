@@ -6,6 +6,17 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+### Added
+- **Editor: Palo Alto fix commands and sending.** **Fix Commands** now works for Palo Alto firewalls when both sides are set commands. A setting only on the wanted side is set, and an object, rule or setting only on the current side is deleted (`delete address old`). A changed value is deleted and set again, because `set` adds to a member list instead of replacing it (`source any` to `source [ web1 web2 ]` would otherwise keep `any`). A new rule is moved to its place with `move ... top` or `move ... after`, and so is a rule that changed order, using as few moves as possible. **Send to Device...** types the lines in configure mode with the pager off and scripting mode on. It first runs `check pending-changes` and stops if anyone has uncommitted changes. **Commit afterwards** (ticked by default) commits once every line is in. If a line is refused or the commit fails, NOMAD runs `revert config`. The write-memory and revert-timer options are hidden for PAN-OS. Standards' fix commands are wrapped in `configure` and `commit` for PAN-OS. Code in `nomad/configs/panos.py`.
+- **Editor: PAN-OS highlighting and folding.** Set commands have their own **Highlight** choice, picked automatically for a set-format config. `set` and its section are in the mode color, `delete` and `move` in the No color, and a rule's action, addresses and secrets are colored. Each rule or object folds under its first line, and each section folds under its first line. A **Section-aware** comparison says which rule, object or section each change is in (`rulebase security rules allow-web`).
+- **Editor: Cisco FTD.** NOMAD now tells an FTD from an ASA by its `NGFW Version` line and, on the map, by Firepower in its SNMP description. FTDs were taken for IOS before. It pulls `show running-config` at FTD's bare `>` prompt without trying `enable`. The archive, Compare, scheduled backups and standards work for FTD. Fix Commands and Send to Device explain that an FTD's configuration is made in FMC or FDM. A standard's report lists the fixing lines as comments.
+
+### Changed
+- **Editor: ASA backups keep the real keys.** ASA pulls turn paging off (`terminal pager 0`) and read `more system:running-config`, which shows pre-shared keys and passwords instead of `*****`, so a changed key shows as a change. With privilege below 15, NOMAD falls back to `show running-config`. The first backup of each ASA after updating will show its keys as changed. When an ASA's running-config is compared with its startup-config (which still shows `*****`), the running-config's matching lines get `*****` back (`pull.masked_like`).
+- **Editor: ASA fix commands keep access-list order.** A new rule goes in at its place with `access-list NAME line N`, instead of at the bottom of the list. Rules that keep their order stay put. A rule that moved is removed and added again at its line.
+- **Editor: ASA highlighting.** `object`, `tunnel-group`, `group-policy`, `webvpn`, `aaa-server`, `dynamic-access-policy-record`, `username ... attributes` and other ASA blocks are colored as modes, and more kinds of keys are colored as secrets.
+- SSH: a bare `>` prompt (FTD) is now taken as a prompt everywhere NOMAD logs in over SSH. Before, logging in to an FTD waited until it timed out.
+
 ## [2.20.0] - 2026-12-04
 
 ### Added

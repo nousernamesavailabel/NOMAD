@@ -16,14 +16,15 @@ from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox, \
     QPushButton, QShortcut, QSplitter, QTabWidget, QToolButton, QVBoxLayout, QWidget
 
-from ..configs import apply, archive, checks, diff, fix, pull, review, scope, standards, text as config_text
+from ..configs import apply, archive, checks, diff, fix, panos, pull, review, scope, standards, \
+    text as config_text
 from ..configs import logins as backup_logins
 from ..configs.archive import ArchiveError
 from ..configs.local import LocalConfigs
 from ..ipam.client import IpamError, OldServerError
 from ..system import account_name, app_data_dir, replace_file
 from .backup_logins_sync import UPDATE_LINK, BackupLoginSync
-from .code_editor import CISCO, LANGUAGE_NAMES, PLAIN, XML, CodeEditor, FindBar, language_for
+from .code_editor import CISCO, LANGUAGE_NAMES, PANOS, PLAIN, XML, CodeEditor, FindBar, language_for
 from .common import add_action, release_thread, run_in_background, set_hint
 from .compare_view import CompareView
 from .config_review import AcknowledgeDialog, ReviewController, ReviewLogDialog, ReviewSettingsDialog, \
@@ -186,7 +187,7 @@ class EditorTab(QWidget):
         bar.addStretch(1)
         bar.addWidget(QLabel("Highlight:"))
         self.language_combo = QComboBox()
-        for value in (CISCO, XML, PLAIN):
+        for value in (CISCO, PANOS, XML, PLAIN):
             self.language_combo.addItem(LANGUAGE_NAMES[value], value)
         self.language_combo.currentIndexChanged.connect(self.language_chosen)
         bar.addWidget(self.language_combo)
@@ -1215,17 +1216,28 @@ class EditorTab(QWidget):
 
     def open_fix(self, current, wanted, title, context):
         platform = (context or {}).get("platform") or config_text.platform_of(current)
-        if platform not in config_text.FIXABLE:
-            QMessageBox.information(self, "Fix Commands", "NOMAD writes fix commands for Cisco IOS / IOS XE, NX-OS "
-                                                          "and ASA only.")
+        if platform in config_text.READ_ONLY:
+            QMessageBox.information(self, "Fix Commands", config_text.READ_ONLY[platform])
             return
-        lines = fix.fix_commands(current, wanted)
+        if platform not in config_text.FIXABLE:
+            QMessageBox.information(self, "Fix Commands", "NOMAD writes fix commands for Cisco IOS / IOS XE, NX-OS, "
+                                                          "ASA and Palo Alto PAN-OS only.")
+            return
+        if platform == config_text.PANOS and not (config_text.is_set_format(current) and
+                                                  config_text.is_set_format(wanted)):
+            QMessageBox.information(self, "Fix Commands", "NOMAD writes Palo Alto fix commands from set commands "
+                                                          "(set cli config-output-format set): one side isn't.")
+            return
+        lines = fix.fix_commands(current, wanted, platform)
         if not lines:
             self.status("Nothing to type: they're the same (once noise and order are left out).", "success")
             return
         heading = [f"! {title}", "! The commands NOMAD worked out (check them before sending)", "!"]
-        self.open_text("\n".join(heading) + "\n" + fix.as_config(lines) + "\n", f"Fix: {title}", Document.FIX, False,
-                       context)
+        if platform == config_text.PANOS:
+            heading[2:2] = ["! A changed value is deleted and set again: set adds to a list of members rather than "
+                            "replacing it.", "! Nothing takes effect until it's committed."]
+        self.open_text("\n".join(heading) + "\n" + fix.as_config(lines, platform=platform) + "\n", f"Fix: {title}",
+                       Document.FIX, False, context)
 
     def send_target(self, widget, text):
         """The device a tab's lines go to, without asking: where the tab came from (an archived copy, fix commands,
@@ -1272,12 +1284,17 @@ class EditorTab(QWidget):
                         "out).", "warning")
             return
         known = self.send_target(widget, editor.text())
+        platform = (known or {}).get("platform") or config_text.platform_of(editor.text())
+        if platform in config_text.READ_ONLY:
+            QMessageBox.information(self, "Send to Device", config_text.READ_ONLY[platform])
+            return
         label = ""
         if known is not None:
             name = known.get("name") or known["address"]
             label = name if name == known["address"] else f"{name} ({known['address']})"
-        dialog = SendDialog(self, known["address"] if known else "", (known or {}).get("platform") or
-                            config_text.platform_of(editor.text()) or config_text.IOS, len(lines), label,
+        if platform not in config_text.FIXABLE:
+            platform = config_text.PANOS if config_text.is_set_format(editor.text()) else config_text.IOS
+        dialog = SendDialog(self, known["address"] if known else "", platform, len(lines), label,
                             self.device_choices())
         if dialog.exec_() != SendDialog.Accepted:
             return
@@ -1287,6 +1304,9 @@ class EditorTab(QWidget):
             target = dialog.chosen(self.target_for_address)
             if target is None:
                 return
+        if target.get("platform") in config_text.READ_ONLY:
+            QMessageBox.information(self, "Send to Device", config_text.READ_ONLY[target["platform"]])
+            return
         address, names = target["address"], list(target.get("names") or [])
         logins = self.login_row.logins(self.status_label, [(address, names)])
         if logins is None:
@@ -1294,11 +1314,18 @@ class EditorTab(QWidget):
         make = self.login_row.pusher_maker(logins)
         minutes = dialog.minutes.value() if dialog.revert.isChecked() else 0
         save, pull_after = dialog.save.isChecked(), dialog.pull_after.isChecked()
+        chosen_platform = dialog.platform.currentData()
+        commit = dialog.commit.isChecked()
+        if chosen_platform == config_text.PANOS:
+            save = False
+            target = dict(target, platform=target.get("platform") or config_text.PANOS)
 
         def work():
             pusher = make(lambda: False)
             try:
-                if minutes:
+                if chosen_platform == config_text.PANOS:
+                    outcome = panos.send(pusher, address, lines, commit, names)
+                elif minutes:
                     outcome = pusher.set_up_guarded(address, fix.as_config(lines, minutes), minutes, names)
                 else:
                     outcome = pusher.set_up(address, fix.as_config(lines), "", names)
@@ -1326,6 +1353,13 @@ class EditorTab(QWidget):
                 lines.append("! The device's configuration was put back.")
             elif outcome.reverts_at:
                 lines.append(f"! The device puts its old configuration back at {outcome.reverts_at}.")
+        if getattr(outcome, "committed", False):
+            lines.append("! Committed.")
+        elif getattr(outcome, "left_in_candidate", False):
+            lines.append("! Not committed: the lines are in its candidate configuration. Commit them in the web "
+                         "interface or with commit, or take them out with revert config.")
+        elif outcome.reverted and getattr(outcome, "committed", None) is not None:
+            lines.append("! revert config took NOMAD's lines back out of its candidate configuration.")
         if saved is not None:
             lines.append("! Saved to the startup-config." if saved[0] else f"! write memory failed: {saved[1]}")
         if uploaded is not None:
@@ -1501,6 +1535,8 @@ class EditorTab(QWidget):
                             "warning")
                 self.open_text(running, f"{target['name']} running-config {now}", Document.VERSION, True, context)
                 return
+            if target.get("platform") == config_text.ASA:
+                running = pull.masked_like(running, startup)  # The startup-config has ***** for keys
             self.open_compare(startup, running, f"{target['name']} startup-config",
                               f"{target['name']} running-config {now}", (True, True), (context, context))
         elif mode == "last" and before is not None:
@@ -1673,7 +1709,12 @@ class EditorTab(QWidget):
                 fixes[device_id] = standards.fix_lines(results)
         if len(texts) == 1 and fixes:
             device_id = next(iter(texts))
-            lines += ["!", "! Commands that fix it:", fix.as_config(fixes[device_id])]
+            platform = config_text.platform_of(texts[device_id] or "")
+            if platform in config_text.READ_ONLY:
+                lines += ["!", "! Lines that fix it (make the change in FMC or FDM):"] + \
+                    [f"!   {line}" for line in fixes[device_id]]
+            else:
+                lines += ["!", "! Commands that fix it:", fix.as_config(fixes[device_id], platform=platform)]
         elif fixes:
             for device_id, device_lines in fixes.items():
                 lines += ["!", f"! Commands that fix {names[device_id]}:"] + [f"!   {line}" for line in device_lines]
@@ -1699,8 +1740,12 @@ class EditorTab(QWidget):
                   f"{result.rule}" + (f"   ({result.detail})" if result.detail else "") +
                   ("" if result.fix else "   (report only)") for result in failed]
         fixes = standards.fix_lines(results)
-        if fixes:
-            lines += ["!", "! Commands that fix it:", fix.as_config(fixes)]
+        with self.configs.lock:
+            platform = (self.configs.store.device(device_id) or {}).get("platform") or ""
+        if fixes and platform in config_text.READ_ONLY:
+            lines += ["!", "! Lines that fix it (make the change in FMC or FDM):"] + [f"!   {line}" for line in fixes]
+        elif fixes:
+            lines += ["!", "! Commands that fix it:", fix.as_config(fixes, platform=platform)]
         context = self.target_of(device_id)
         context["device_id"] = device_id
         self.open_text("\n".join(lines) + "\n", f"{name}: {standard_name}", Document.REPORT, False, context)
@@ -2078,11 +2123,12 @@ class EditorTab(QWidget):
 
 
 def config_lines(text):
-    """The lines of a tab to type into a device: without comments, blank lines, configure terminal and end."""
+    """The lines of a tab to type into a device: without comments, blank lines, configure terminal and end (PAN-OS:
+    configure and commit)."""
     lines = []
     for line in (text or "").splitlines():
         stripped = line.strip()
-        if not stripped or stripped.startswith("!") or stripped == "end" or \
+        if not stripped or stripped.startswith("!") or stripped in ("end", "configure", "commit") or \
                 stripped.startswith(("configure terminal", "conf t")):
             continue
         lines.append(line.rstrip())

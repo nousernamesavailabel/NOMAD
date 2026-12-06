@@ -1,5 +1,5 @@
 """The Editor page's text editor (QScintilla, the engine Notepad++ is built on): Cisco highlighting and folding by
-mode, XML for pfSense, line numbers, column selection (Alt+drag), and a Find/Replace bar with regular expressions."""
+mode, PAN-OS set commands (folding by rule, object and section), XML for pfSense, line numbers, column selection (Alt+drag), and a Find/Replace bar with regular expressions."""
 import re
 
 from PyQt5.Qsci import QsciLexerCustom, QsciLexerXML, QsciScintilla
@@ -10,8 +10,8 @@ from PyQt5.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButt
 from .common import set_hint
 from .theme import COLORS, monospace_font
 
-CISCO, XML, PLAIN = "cisco", "xml", "plain"
-LANGUAGE_NAMES = {CISCO: "Cisco config", XML: "XML", PLAIN: "Plain text"}
+CISCO, PANOS, XML, PLAIN = "cisco", "panos", "xml", "plain"
+LANGUAGE_NAMES = {CISCO: "Cisco config", PANOS: "PAN-OS set commands", XML: "XML", PLAIN: "Plain text"}
 
 # Cisco styles
 DEFAULT, COMMENT, MODE, NEGATION, ADDRESS, SECRET, KEYWORD = range(7)
@@ -23,12 +23,18 @@ MODE_WORDS = re.compile(r"^(?:interface|router|line|ip access-list|ipv6 access-l
                         r"vlan|vrf definition|ip vrf|key chain|crypto|object-group|controller|address-family|"
                         r"monitor session|aaa group server|ip dhcp pool|track|ip sla|event manager applet|"
                         r"spanning-tree mst configuration|redundancy|archive|control-plane|template|"
-                        r"af-interface|topology|policy-list|zone|zone-pair|parameter-map)\b")
+                        r"af-interface|topology|policy-list|zone|zone-pair|parameter-map|"
+                        r"object|tunnel-group|group-policy|webvpn|aaa-server|dynamic-access-policy-record|"
+                        r"ldap attribute-map|failover group|context|username \S+ attributes|"
+                        r"anyconnect-custom-data|call-home|dhcprelay|threat-detection statistics)\b")
 ADDRESS_PATTERN = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?\b|\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{0,4}){2,7}"
                              r"(?:/\d{1,3})?\b")
-SECRET_PATTERN = re.compile(r"\b(?:secret|password|key|community|pre-shared-key|key-string|authentication-key)"
-                            r"(?:\s+[0-9])?\s+(\S+)")
+SECRET_PATTERN = re.compile(r"\b(?:secret|password|key|community|pre-shared-key|key-string|authentication-key|"
+                            r"ikev[12] (?:local|remote)-authentication pre-shared-key|phash|auth-password|"
+                            r"priv-password|authpwd|privpwd)(?:\s+[0-9])?\s+(\S+)")
 KEYWORD_PATTERN = re.compile(r"\b(?:permit|deny|shutdown|remark)\b")
+PANOS_ACTION = re.compile(r"\baction\s+(?:allow|deny|drop|reset-client|reset-server|reset-both)\b|"
+                          r"\b(?:disabled\s+yes)\b")
 
 # Markers the Compare view puts on lines
 MARK_ADDED, MARK_REMOVED, MARK_CHANGED, MARK_MOVED, MARK_HIDDEN, MARK_COPY, MARK_CURRENT = range(7)
@@ -79,6 +85,86 @@ class CiscoLexer(QsciLexerCustom):
                                                                                     if line + 1 < count else ""))
 
 
+class PanosLexer(CiscoLexer):
+    """PAN-OS set commands: set in the Mode color with the section after it, delete and move as No, a rule's
+    action, addresses and secrets. Each rule or object (its lines one after another) folds away under
+    its first line, and so does each section (all the address lines, all the rulebase lines)."""
+
+    def language(self):
+        return "PAN-OS"
+
+    def styleText(self, start, end):
+        editor = self.editor()
+        if editor is None:
+            return
+        first = editor.SendScintilla(QsciScintilla.SCI_LINEFROMPOSITION, start)
+        last = editor.SendScintilla(QsciScintilla.SCI_LINEFROMPOSITION, end)
+        first = max(first - 1, 0)
+        count = editor.lines()
+        for line in range(first, min(last, count - 1) + 1):
+            text = editor.text(line)
+            position = editor.SendScintilla(QsciScintilla.SCI_POSITIONFROMLINE, line)
+            self.startStyling(position)
+            for length, style in panos_styles(text):
+                self.setStyling(length, style)
+            editor.SendScintilla(QsciScintilla.SCI_SETFOLDLEVEL, line, set_fold_level(
+                editor.text(line - 1) if line > 0 else "", text, editor.text(line + 1) if line + 1 < count else ""))
+
+
+def panos_styles(text):
+    """[(length in bytes, style)] for one PAN-OS line (newline included)."""
+    stripped = text.lstrip()
+    if stripped.startswith(("#", "!")):
+        return [(len(text.encode("utf-8")), COMMENT)]
+    body = text.rstrip("\r\n")
+    indent = len(body) - len(body.lstrip())
+    spans = []
+    words = body[indent:].split(" ")
+    if words and words[0] in ("set", "delete", "move", "rename", "edit"):
+        end = indent + len(words[0])
+        spans.append((indent, end, MODE if words[0] in ("set", "edit") else NEGATION))
+        if len(words) > 1 and words[0] != "move":
+            spans.append((end + 1, end + 1 + len(words[1]), MODE))
+    for match in PANOS_ACTION.finditer(body):
+        spans.append((match.start(), match.end(), KEYWORD))
+    for match in ADDRESS_PATTERN.finditer(body):
+        spans.append((match.start(), match.end(), ADDRESS))
+    for match in SECRET_PATTERN.finditer(body):
+        spans.append((match.start(1), match.end(1), SECRET))
+    return runs_of(text, spans)
+
+
+def set_keys(line):
+    """(section, entry) of a set line for folding: (set address, set address web1)."""
+    from ..configs.text import set_entry
+    stripped = line.strip()
+    if not stripped.startswith(("set ", "delete ")):
+        return None, None
+    entry = set_entry(stripped)
+    return " ".join(entry[:2]), " ".join(entry)
+
+
+def set_depth(before, line):
+    """0 for the first line of a section, 1 for the first line of an entry in it, 2 for the lines after."""
+    section, entry = set_keys(line)
+    if section is None:
+        return 0
+    old_section, old_entry = set_keys(before)
+    if old_section != section:
+        return 0
+    return 1 if old_entry != entry else 2
+
+
+def set_fold_level(before, line, following):
+    level = QsciScintilla.SC_FOLDLEVELBASE
+    if not line.strip() or set_keys(line)[0] is None:
+        return level | QsciScintilla.SC_FOLDLEVELWHITEFLAG
+    depth = set_depth(before, line)
+    after = set_depth(line, following) if following.strip() and set_keys(following)[0] is not None else 0
+    flags = QsciScintilla.SC_FOLDLEVELHEADERFLAG if after > depth else 0
+    return (level + depth) | flags
+
+
 def indent_of(text):
     stripped = text.rstrip("\r\n")
     return len(stripped) - len(stripped.lstrip(" \t")) if stripped.strip() else None
@@ -114,8 +200,14 @@ def line_styles(text):
         spans.append((match.start(), match.end(), ADDRESS))
     for match in SECRET_PATTERN.finditer(body):
         spans.append((match.start(1), match.end(1), SECRET))
+    return runs_of(text, spans)
+
+
+def runs_of(text, spans):
+    """[(length in bytes, style)] from (start, end, style) spans in characters: later ones win (a secret over an
+    address), except that a mode only colors what nothing else has."""
     styles = [DEFAULT] * len(text)
-    for start, end, style in spans:  # Later ones win (a secret over an address)
+    for start, end, style in spans:
         for index in range(start, min(end, len(styles))):
             if style != MODE or styles[index] == DEFAULT:
                 styles[index] = style
@@ -130,9 +222,13 @@ def line_styles(text):
 
 
 def language_for(path="", sample=""):
-    """Which highlighting suits a file: XML for .xml files and pfSense configs, else Cisco."""
-    if path.lower().endswith((".xml", ".html", ".htm")) or sample.lstrip().startswith(("<?xml", "<pfsense")):
+    """Which highlighting suits a file: XML for .xml files and pfSense configs (and PAN-OS XML), PAN-OS for set
+    commands, else Cisco."""
+    from ..configs.text import is_set_format
+    if path.lower().endswith((".xml", ".html", ".htm")) or sample.lstrip().startswith(("<?xml", "<pfsense", "<config")):
         return XML
+    if is_set_format(sample[:40000]):
+        return PANOS
     return CISCO
 
 
@@ -188,6 +284,8 @@ class CodeEditor(QsciScintilla):
         self.language = language
         if language == CISCO:
             self.setLexer(CiscoLexer(self))
+        elif language == PANOS:
+            self.setLexer(PanosLexer(self))
         elif language == XML:
             lexer = QsciLexerXML(self)
             lexer.setDefaultPaper(qcolor("input"))

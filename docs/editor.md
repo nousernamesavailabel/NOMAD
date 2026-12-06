@@ -17,7 +17,7 @@ The **Editor** page (under Utilities) is a text editor for configurations, like 
 
 Open files with **Open...** (Ctrl+O), or drag them onto the NOMAD window. Each file opens in its own tab. Tabs aren't reopened the next time NOMAD starts, so NOMAD asks about unsaved changes when you close a tab or NOMAD.
 
-The editor colors Cisco configurations and folds each mode (an interface, `router bgp`, a `line`) with the boxes in the margin. pfSense configs are colored as XML. **Highlight** changes the coloring for a tab.
+The editor colors Cisco configurations (IOS, IOS XE, NX-OS, ASA and FTD) and folds each mode (an interface, `router bgp`, a `line`, an ASA `object` or `tunnel-group`) with the boxes in the margin. Palo Alto set commands are colored too. Each rule or object folds under its first line, and each section (all the `address` lines, all the `rulebase` lines) folds under its first line. pfSense configs and PAN-OS XML are colored as XML. **Highlight** changes the coloring for a tab.
 
 | Key | What it does |
 | --- | --- |
@@ -56,15 +56,33 @@ Both sides can be edited. The arrows in the margin copy a change to the other si
 
 ## Fix commands
 
-**Fix Commands** in a comparison writes the Cisco commands that make one side like the other. It works for IOS, IOS XE, NX-OS and ASA.
+**Fix Commands** in a comparison writes the commands that make one side like the other. It works for Cisco IOS, IOS XE, NX-OS and ASA, and for Palo Alto firewalls. It doesn't work for FTD, because an FTD's configuration is made in FMC or FDM.
+
+For Cisco devices:
 
 - A line that's only on the wanted side is typed in its mode.
 - A line that's only on the current side is removed with `no`.
 - A line that replaces another, such as a description, is typed on its own.
 - A physical interface is never removed. Its lines are removed instead.
 - An ACL's changed rules are removed first and then added, so a rule can take another rule's number.
+- On an ASA, a new access-list rule goes in at its place with `access-list NAME line N`. Without a line number, the ASA would put it at the bottom of the list. A rule that moved is removed and added again at its new line.
+
+For Palo Alto firewalls, both sides must be set commands:
+
+- A setting that's only on the wanted side is set.
+- An object, rule or setting that's only on the current side is deleted, such as `delete address old-server`.
+- A changed value is deleted and then set again. For example, a rule's `source any` changing to `source [ web1 web2 ]` becomes `delete ... source` and then `set ... source [ web1 web2 ]`. On its own, `set` adds members to a list and would leave `any` in it.
+- A new rule is set at the bottom of the rulebase and then moved to its place with `move ... top` or `move ... after`. Rules that change order are moved too.
 
 The commands open in a new tab. Check them, then **Copy** them, save them, or click **Send to Device...**. Sending types them in configuration mode and stops at the first line the device refuses. On IOS it can use the revert timer: the device puts its old configuration back unless NOMAD can log in again afterward. It can also save to the startup-config and pull the new running-config into the archive.
+
+Sending to a Palo Alto works like this:
+
+1. NOMAD checks that nobody has changes waiting to be committed. If someone does, NOMAD stops, so its lines don't get committed along with someone else's.
+2. It types the lines in configure mode.
+3. If **Commit afterwards** is ticked, it commits. Untick it to leave the lines in the candidate configuration, so you can look them over and commit them in the web interface.
+
+If the firewall refuses a line or the commit fails, NOMAD runs `revert config` to take its lines back out. **Send to Device...** refuses to send to an FTD.
 
 **Send to Device...** doesn't ask which device when NOMAD can tell. A tab of fix commands, an archived copy, or a Compare side goes to the device it came from. Any other tab goes to the device its `hostname` line names, if that device is on the map, in the archive or a saved SSH session. The dialog shows the device. Click **Change...** to pick another one from the same list as **Pull Config...**: the open map's routers, switches, firewalls and WLCs, the archive's devices and your saved SSH sessions. Type to search the list, or type an address. When NOMAD can't tell the device, the list is shown straight away.
 
@@ -174,7 +192,17 @@ Saved passwords are encrypted for the Windows account that saved them. If your s
 
 ### Palo Alto firewalls
 
-NOMAD backs up a Palo Alto (PAN-OS) firewall as set commands, one setting per line, so **Compare** shows exactly what changed. It turns the pager off and runs `show config running`. The login needs an admin role that's allowed the CLI. There's no enable password on PAN-OS. NOMAD doesn't write fix commands for PAN-OS.
+NOMAD backs up a Palo Alto (PAN-OS) firewall as set commands, one setting per line, so **Compare** shows exactly what changed. It turns the pager off and runs `show config running`. The login needs an admin role that's allowed the CLI. There's no enable password on PAN-OS. In a **Section-aware** comparison, each change says which rule, object or section it's in, such as `rulebase security rules allow-web`. To send fix commands, the login also needs to be allowed to change the configuration and commit.
+
+### Cisco ASA
+
+NOMAD turns paging off and reads the configuration with `more system:running-config`. Unlike `show running-config`, it shows pre-shared keys and passwords as they are instead of `*****`, so a changed key shows up as a change. The archive keeps the keys as they are. That needs privilege level 15. With a lower level, NOMAD reads `show running-config` instead. The first backup after this change will show every key as changed, because the copy before it had `*****`.
+
+The startup-config still shows `*****` for keys. When you compare an ASA's running-config with its startup-config, NOMAD puts `*****` back in the running-config's matching lines, so keys don't all show as changes.
+
+### Cisco FTD
+
+NOMAD backs up an FTD (Firepower Threat Defense) with `show running-config` at its `>` prompt. FTD has no enable mode. The archive, **Compare**, scheduled backups and standards all work for FTD. NOMAD doesn't write fix commands for an FTD or send to it, because an FTD's configuration is made in FMC or FDM. A standard's report lists the lines that would fix an FTD so you can make the change there.
 
 ### Devices that need a different login
 

@@ -1,18 +1,25 @@
-"""The commands that take a device's configuration (current) to another (wanted): Cisco IOS / IOS XE, NX-OS and ASA.
+"""The commands that take a device's configuration (current) to another (wanted): Cisco IOS / IOS XE, NX-OS and ASA
+(Palo Alto PAN-OS: panos.py).
 
 By mode, as the section-aware comparison sees them: a line only wanted is typed in its mode; a line only current is
 taken away with its no form; a line that takes another's place (description, ip address...) is just typed. A physical
 interface is never removed (it can't be): its lines are taken away instead. Lines nobody can type (version, the
-certificate data, the boot markers) are left alone, and an ACL rule that only changed number is left as it is."""
+certificate data, the boot markers) are left alone, and an ACL rule that only changed number is left as it is.
+
+ASA: an access-list's rules are top-level lines in order, and a rule typed without a line number goes at the bottom.
+So the rules that stay keep their order, the ones that don't are taken away, and each new rule goes in at its line
+(access-list NAME line N ...)."""
+import difflib
 import re
 
 from ..configtext import separated
 from ..netmap import routepolicy, vpn
-from . import diff, noise, text
+from . import diff, noise, panos, text
 
 UNTOUCHABLE = re.compile(r"^(?:version\s|boot-start-marker|boot-end-marker|Building configuration|Current configuration"
                          r"|end$|ASA Version|Cryptochecksum|: )")
 UNTOUCHABLE_MODES = ("crypto pki certificate chain", "crypto ca certificate chain")
+ASA_RULE = re.compile(r"^access-list\s+(\S+)\s+(?!line\s)(.*)$")
 LOGICAL_INTERFACES = re.compile(r"^interface\s+(?:Loopback|Tunnel|Vlan|Port-channel|port-channel|BDI|Dialer|"
                                 r"Virtual-Template|Virtual-Access|nve|BVI|Null|Management\d)", re.IGNORECASE)
 
@@ -22,7 +29,8 @@ def physical_interface(line):
 
 
 class FixBuilder:
-    def __init__(self):
+    def __init__(self, platform=""):
+        self.platform = platform
         self.groups = {}  # (mode lines...) -> {"remove": [lines], "add": [lines]}, in the order first met
 
     def group(self, path):
@@ -47,6 +55,8 @@ class FixBuilder:
         if any(" ".join(path).startswith(mode) for mode in UNTOUCHABLE_MODES):
             return
         parent_line = path[-1] if path else ""
+        if not path and self.platform == text.ASA:
+            current, wanted = self.compare_asa_rules(current, wanted)
         if vpn.parent_type(parent_line) == "acl":
             self.compare_acl(current, wanted, path)
             return
@@ -86,6 +96,40 @@ class FixBuilder:
             if node.line not in current_lines:
                 self.add(path, node)
 
+    def compare_asa_rules(self, current, wanted):
+        """The ASA access-list rules, by list: (current, wanted) without them, for the rest of the comparison."""
+        def by_list(nodes):
+            lists, others = {}, []
+            for node in nodes:
+                found = ASA_RULE.match(node.line)
+                if found and not node.children:
+                    lists.setdefault(found.group(1), []).append(node)
+                else:
+                    others.append(node)
+            return lists, others
+        current_lists, current_others = by_list(current)
+        wanted_lists, wanted_others = by_list(wanted)
+        for name in dict.fromkeys([*current_lists, *wanted_lists]):
+            have = [node.line for node in current_lists.get(name, [])]
+            want = [node.line for node in wanted_lists.get(name, [])]
+            kept = set()
+            for block in difflib.SequenceMatcher(None, have, want, autojunk=False).get_matching_blocks():
+                kept.update(range(block.b, block.b + block.size))
+            kept_lines = [want[index] for index in sorted(kept)]
+            for line in have:
+                if line in kept_lines:
+                    kept_lines.remove(line)
+                else:
+                    self.group([])["remove"].append("no " + line)
+            for index, line in enumerate(want):
+                if index in kept:
+                    continue
+                rest = ASA_RULE.match(line).group(2)
+                at_end = index == len(want) - 1 and all(other in kept for other in range(index))
+                self.group([])["add"].append(line if at_end or not have else
+                                             f"access-list {name} line {index + 1} {rest}")
+        return current_others, wanted_others
+
     def lines(self):
         result = []
         for path, group in self.groups.items():
@@ -111,18 +155,24 @@ def acl_renumbered(old, new, parent_line):
                 old_words[1:] == new_words[1:])
 
 
-def fix_commands(current, wanted):
+def fix_commands(current, wanted, platform=""):
     """The configuration lines (in their modes, with exit after each) that take current to wanted, or [] when
-    nothing needs typing."""
+    nothing needs typing. platform: text.IOS..., told from current when not given."""
+    platform = platform or text.platform_of(current if isinstance(current, str) else "\n".join(current))
+    if platform == text.PANOS:
+        return panos.fix_commands(current, wanted)
     current_lines, wanted_lines = diff.lines_of(current), diff.lines_of(wanted)
     current_tree = text.parse(current_lines, skip=noise.noise_lines(current_lines))
     wanted_tree = text.parse(wanted_lines, skip=noise.noise_lines(wanted_lines))
-    builder = FixBuilder()
+    builder = FixBuilder(platform)
     builder.compare(current_tree, wanted_tree, [])
     return builder.lines()
 
 
-def as_config(lines, revert_minutes=0):
-    """Lines wrapped for typing: configure terminal (with the revert timer when given), "!" between blocks, end."""
+def as_config(lines, revert_minutes=0, platform=""):
+    """Lines wrapped for typing: configure terminal (with the revert timer when given), "!" between blocks, end.
+    PAN-OS: configure, the lines, commit."""
+    if platform == text.PANOS:
+        return panos.as_config(lines)
     first = f"configure terminal revert timer {revert_minutes}" if revert_minutes else "configure terminal"
     return "\n".join(separated([first] + list(lines) + ["end"]))

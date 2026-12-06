@@ -12,7 +12,7 @@ from PyQt5.QtWidgets import QAbstractItemView, QButtonGroup, QCheckBox, QComboBo
     QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from ..configs import archive, pull, review, runner
-from ..configs.text import FIXABLE, IOS, PLATFORM_NAMES
+from ..configs.text import FIXABLE, IOS, PANOS, PLATFORM_NAMES
 from ..ipam.client import OldServerError, ServerUnreachable, TeamKeyError
 from .common import SortableTableItem, add_action, read_only_table, set_hint
 from .table_filter import TableFilter, TreeFilter, natural_key
@@ -741,7 +741,8 @@ def target_label(target):
 
 
 class SendDialog(QDialog):
-    """Send configuration lines to a device over SSH (with the revert timer on IOS). device: what the tab is known to
+    """Send configuration lines to a device over SSH (with the revert timer on IOS; on PAN-OS, configure, the lines and
+    commit when ticked). device: what the tab is known to
     be of ("R1 (10.0.0.1)"): shown, not asked for (Change... picks another from the device dropdown, choices); without
     it the dropdown is shown straight away."""
 
@@ -785,12 +786,18 @@ class SendDialog(QDialog):
         form.addRow("", revert_row)
         self.save = QCheckBox("Save to the startup-config afterwards (write memory)")
         form.addRow("", self.save)
+        self.commit = QCheckBox("Commit afterwards")
+        self.commit.setChecked(True)
+        self.commit.setToolTip("Commit the lines once they're all in. Untick to leave them in the candidate "
+                               "configuration, to look over and commit in the web interface. Either way, a refused line "
+                               "or a failed commit is taken back out with revert config.")
+        form.addRow("", self.commit)
         self.pull_after = QCheckBox("Pull its running-config into the archive afterwards")
         self.pull_after.setChecked(True)
         form.addRow("", self.pull_after)
         layout.addLayout(form)
-        note = QLabel(f"{line_count} line{'s' if line_count != 1 else ''} go in configuration mode, one at a time; "
-                      f"NOMAD stops at the first one the device refuses.")
+        self.line_count = line_count
+        self.note = note = QLabel()
         note.setWordWrap(True)
         layout.addWidget(note)
         self.hint = QLabel()
@@ -805,12 +812,25 @@ class SendDialog(QDialog):
 
     def platform_changed(self, *_):
         ios = self.platform.currentData() == IOS
+        palo_alto = self.platform.currentData() == PANOS
         self.revert.setEnabled(ios)
         self.minutes.setEnabled(ios)
         if not ios:
             self.revert.setChecked(False)
         else:
             self.revert.setChecked(True)
+        self.revert.setVisible(not palo_alto)
+        self.minutes.setVisible(not palo_alto)
+        self.save.setVisible(not palo_alto)
+        self.commit.setVisible(palo_alto)
+        count = f"{self.line_count} line{'s' if self.line_count != 1 else ''}"
+        if palo_alto:
+            self.note.setText(f"{count} go in configure mode, one at a time. NOMAD first checks that nobody has "
+                              f"changes waiting to be committed, and stops at the first line refused, taking its lines "
+                              f"back out (revert config).")
+        else:
+            self.note.setText(f"{count} go in configuration mode, one at a time; NOMAD stops at the first one the "
+                              f"device refuses.")
 
     def change_device(self):
         self.changed = True

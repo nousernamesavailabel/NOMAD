@@ -78,7 +78,7 @@ class ConfigShell(macssh.SshShell):
 
     def open(self):
         super().open()
-        if self.prompt.endswith(">") and not NO_ENABLE_PROMPT.match(self.prompt):
+        if self.prompt.endswith(">") and self.prompt != ">" and not NO_ENABLE_PROMPT.match(self.prompt):
             self.enable()
 
     def enable(self):

@@ -952,3 +952,46 @@ def test_changes_right_click_pulls_and_compares(page, app, monkeypatch):
     settle(app)
     view = page.current_document()
     assert view.result.counts() == (2, 0)  # The change and what came since
+
+
+def test_send_to_palo_alto_uses_configure_and_commit_choice(page, app, monkeypatch):
+    from nomad.configs import panos
+    doc = page.open_text("! Fix\nconfigure\nset address web2 ip-netmask 10.0.0.11/32\ndelete address old\ncommit\n",
+                         "Fix", Document.FIX, False, {"address": "10.10.10.52", "platform": "panos"})
+    seen = {}
+
+    def answer(dialog):
+        seen.update(commit_shown=not dialog.commit.isHidden(), save_shown=not dialog.save.isHidden(),
+                    platform=dialog.platform.currentData())
+        dialog.pull_after.setChecked(False)
+        dialog.commit.setChecked(False)
+        return editor_tab.SendDialog.Accepted
+    monkeypatch.setattr(editor_tab.SendDialog, "exec_", answer)
+    monkeypatch.setattr(page.login_row, "logins", lambda status=None, devices=None: (object(), ""))
+    monkeypatch.setattr(page.login_row, "pusher_maker", lambda logins: (lambda should_stop: FakePusher()))
+    sent = []
+
+    def fake_send(pusher, address, lines, commit=True, names=()):
+        sent.append((address, list(lines), commit))
+        from nomad.netmap import configpush
+        outcome = configpush.Outcome(ok=True)
+        outcome.committed, outcome.left_in_candidate = False, True
+        return outcome
+    monkeypatch.setattr(panos, "send", fake_send)
+    page.docs.setCurrentWidget(doc)
+    page.send_current()
+    settle(app)
+    assert seen == {"commit_shown": True, "save_shown": False, "platform": "panos"}
+    assert sent == [("10.10.10.52", ["set address web2 ip-netmask 10.0.0.11/32", "delete address old"], False)]
+    assert "candidate configuration" in page.current_document().editor.text()
+
+
+def test_ftd_is_not_sent_to(page, app, monkeypatch):
+    told = []
+    monkeypatch.setattr(editor_tab.QMessageBox, "information", lambda *args: told.append(args[2]))
+    monkeypatch.setattr(editor_tab.SendDialog, "exec_", lambda self: (_ for _ in ()).throw(AssertionError("asked")))
+    page.open_text(": Saved\n:\nNGFW Version 7.2.5\nhostname firepower\n", "ftd.txt", Document.FILE, False)
+    page.send_current()
+    assert told and "FMC or FDM" in told[0]
+    page.open_fix(": Saved\nNGFW Version 7.2.5\nhostname a\n", ": Saved\nNGFW Version 7.2.5\nhostname b\n", "x", {})
+    assert len(told) == 2

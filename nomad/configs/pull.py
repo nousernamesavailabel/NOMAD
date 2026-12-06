@@ -1,6 +1,9 @@
 """Reading a device's configuration over SSH, and who changed it last.
 
-Cisco IOS / IOS XE, NX-OS and ASA: show running-config (and show startup-config when asked). ArubaOS: no paging, then
+Cisco IOS / IOS XE and NX-OS: show running-config (and show startup-config when asked). ASA: paging off, then more
+system:running-config, which shows keys and passwords as they are (show running-config puts ***** in their place, so
+a changed key would never show as a change); show running-config when that isn't allowed. FTD: show running-config at
+its > prompt (no enable there). ArubaOS: no paging, then
 show running-config. Palo Alto PAN-OS: pager off and set-command output, then show config running (no enable there;
 a device whose platform isn't known is taken for PAN-OS by its user@host> prompt). pfSense: cat /conf/config.xml, run
 on its own (not typed at a prompt: its shell's prompt isn't one NOMAD knows, and the admin user gets the console menu
@@ -21,8 +24,11 @@ from . import text
 RUNNING, STARTUP = "running", "startup"
 WHICH_NAMES = {RUNNING: "running-config", STARTUP: "startup-config"}
 SHOW = {RUNNING: "show running-config", STARTUP: "show startup-config"}
-COMMANDS = {text.IOS: SHOW, text.NXOS: SHOW, text.ASA: SHOW, text.ARUBA: {RUNNING: "show running-config"},
-            text.OTHER: {RUNNING: "show running-config"}}
+ASA_RUNNING = "more system:running-config"
+COMMANDS = {text.IOS: SHOW, text.NXOS: SHOW, text.ASA: dict(SHOW, **{RUNNING: ASA_RUNNING}), text.FTD: SHOW,
+            text.ARUBA: {RUNNING: "show running-config"}, text.OTHER: {RUNNING: "show running-config"}}
+PAGER_OFF = {text.ASA: "terminal pager 0", text.FTD: "terminal pager 0", text.ARUBA: "no paging"}
+MASK = "*****"
 PFSENSE_COMMAND = "cat /conf/config.xml"
 PANOS_SETUP = ("set cli pager off", "set cli config-output-format set")
 PANOS_COMMAND = "show config running"
@@ -94,14 +100,16 @@ def pull_device(pusher, address, names=(), platform="", which=(RUNNING,), keep=F
     try:
         if platform == text.PANOS or (platform in ("", text.OTHER) and panos_prompt(shell)):
             return read_panos(shell, result)
-        if platform == text.ARUBA:
-            shell.run("no paging")
+        if platform in PAGER_OFF:
+            shell.run(PAGER_OFF[platform])
         commands = COMMANDS.get(platform) or SHOW
         for kind in which:
             command = commands.get(kind)
             if not command:
                 continue
             output = shell.run(command, timeout=macssh.TABLE_TIMEOUT)
+            if command == ASA_RUNNING and refused(output):  # more isn't allowed (below privilege 15)
+                output = shell.run(SHOW[RUNNING], timeout=macssh.TABLE_TIMEOUT)
             if refused(output):
                 if kind == RUNNING:
                     result.problem = "It wouldn't show its running-config (not enabled, or not allowed)."
@@ -143,6 +151,32 @@ def read_panos(shell, result):
         return result
     result.texts[RUNNING] = clean(output)
     return result
+
+
+def masked_like(config, masked):
+    """config with ***** put where masked (the same configuration as show running-config / show startup-config give
+    it on an ASA) has ***** in a line otherwise the same: for comparing more system:running-config with a startup-config
+    without every key showing as a change."""
+    patterns = {}
+    for line in diff_lines(masked):
+        if MASK in line:
+            words = line.split()
+            patterns.setdefault(len(words), []).append((words, line))
+    if not patterns:
+        return config
+    result = []
+    for line in diff_lines(config):
+        words = line.split()
+        for candidate, masked_line in patterns.get(len(words), ()):
+            if all(want == MASK or want == have for want, have in zip(candidate, words)):
+                line = masked_line
+                break
+        result.append(line)
+    return "\n".join(result)
+
+
+def diff_lines(config):
+    return (config or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
 
 def pull_pfsense(pusher, address, names=()):
