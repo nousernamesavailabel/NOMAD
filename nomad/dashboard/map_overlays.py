@@ -23,6 +23,9 @@ CHECKS = [
                                               "whose ends' speed or duplex differ."),
     (overlays.UTIL, "Utilization and Errors", "How busy each link is and whether it's seeing errors, from the "
                                               "counters the Map Watcher reads."),
+    (overlays.HEALTH, "Hardware Health", "Each device colored by its hardware's health: red when a fan or power "
+                                         "supply has failed or it's too hot, amber for a warning (CPU or memory "
+                                         "high...), with its CPU, memory and hottest temperature on its box."),
     (overlays.SOFTWARE, "Software Targets", "Each device colored by whether it runs its model's software target: on "
                                             "it, behind it, ahead of it, or other software."),
     (overlays.VPNS, "VPN Tunnels", "The tunnels between this map's routers, colored by whether they're up."),
@@ -134,6 +137,13 @@ def build(snapshot, entry, kind, argument="", link=""):
                                                      if mine == entry.id})
     if kind == overlays.SOFTWARE:
         argument = list(snapshot.tribe.targets)
+    if kind == overlays.HEALTH:
+        watcher = snapshot.watcher or {}
+        monitoring = bool(watcher.get("available")) and entry.id in (watcher.get("maps") or [])
+        readings = {key: reading for (mine, key), reading in snapshot.hardware.items()
+                    if mine == entry.id and key in network_map.devices}
+        argument = (readings, "the Map Watcher isn't monitoring this map, so its devices' hardware isn't read"
+                    if not monitoring else "nothing read yet: the Map Watcher reads the hardware every few minutes")
     if kind == overlays.UTIL:
         watcher = snapshot.watcher or {}
         monitoring = bool(watcher.get("available")) and entry.id in (watcher.get("maps") or [])

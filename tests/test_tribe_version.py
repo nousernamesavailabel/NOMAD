@@ -65,13 +65,14 @@ def test_what_the_update_brings_is_only_what_the_server_lacks():
     traffic = "the Map Watcher's traffic history on every NOMAD's Traffic Graphs"
     merge = "merging and forgetting devices in the config archive"
     reviews = "config change reviews (every block checked) and the review log"
+    hardware = "the Map Watcher's hardware history (CPU, memory, temperatures, fans) on every NOMAD's Hardware tab"
     assert server_update(status(NETWORK_API)).missing == ["the config archive and scheduled backups",
                                                           "viewer keys for the NOMAD Dashboard", monitoring, traffic,
-                                                          merge, reviews]
+                                                          merge, reviews, hardware]
     assert server_update(status(CONFIG_API - 2)).missing == ["sharing a whole network with a map",
                                                              "the config archive and scheduled backups",
                                                              "viewer keys for the NOMAD Dashboard", monitoring,
-                                                             traffic, merge, reviews]
+                                                             traffic, merge, reviews, hardware]
     assert "locked map icons" in server_update(status(LOCK_API - 1)).missing
 
 

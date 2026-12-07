@@ -126,6 +126,8 @@ class DashboardServer:
             return views.reviews(snapshot, query.get("show", ""))
         if name == "whatsnew":
             return views.whats_new(snapshot)
+        if name == "hardware":
+            return views.hardware(snapshot, query.get("device", ""))
         raise KeyError(name)
 
 

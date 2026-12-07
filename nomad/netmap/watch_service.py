@@ -11,7 +11,9 @@ their IP SLA probes), reads the traffic on their links and graphed ports, and sw
 keeping what it finds in status.db in its folder. Each map's monitoring (statuses and uptime, nothing secret) is
 shared for NOMAD's own map: in %ProgramData%\\NOMAD\\monitoring for anyone on this computer, and through the tribe
 (API 18) for everyone else. So are the ports' traffic readings, for NOMAD's Traffic Graphs (traffic_history.py: in
-traffic.db there, and through the tribe with API 19).
+traffic.db there, and through the tribe with API 19), and the devices' hardware readings, for the Hardware tab's graphs
+(health_history.py: in hardware.db there, and through the tribe with API 22; the latest of each device rides in the
+map's monitoring summary).
 
 It can monitor maps on this computer that aren't shared with the tribe too (watch_local.py), and then runs without a
 tribe at all if it has no tribe maps.
@@ -39,7 +41,7 @@ from ..snmp import TRAP_PORT
 from ..syslog import SYSLOG_PORT, SyslogReceiver
 from ..syslogs.feed import SyslogListener
 from ..syslogs.service import DISPLAY_NAME as SYSLOG_SERVICE_NAME
-from . import monitor_record, traffic_history, triggers, watch, watch_local, watch_monitor
+from . import health_history, monitor_record, traffic_history, triggers, watch, watch_local, watch_monitor
 from .crawl import credentials_from_json, ordered_credentials
 
 log = logging.getLogger(__name__)
@@ -60,6 +62,7 @@ MONITORING_RETRY_SECONDS = 3600  # After a tribe server too old to take it
 TRAFFIC_SECONDS = 60  # The ports' traffic readings are copied for this computer and sent to the tribe this often
 TRAFFIC_BATCH = 5000  # Readings a request (and a copy)
 TRAFFIC_BATCHES = 10  # At most this many each time (catching up after being offline takes a few minutes)
+HARDWARE_COPIED, HARDWARE_SENT = "hardware_copied", "hardware_sent"  # status.db's meta, as TRAFFIC_COPIED's
 TRAFFIC_COPIED, TRAFFIC_SENT = "traffic_copied", "traffic_sent"  # status.db's meta: the last reading copied, sent
 
 
@@ -197,6 +200,8 @@ class WatchEngine:
         self.traffic = None  # traffic_history.TrafficStore shared on this computer, while monitoring
         self.next_traffic = 0.0
         self.traffic_refused_until = 0.0
+        self.hardware = None  # health_history.HealthStore shared on this computer, while monitoring
+        self.hardware_refused_until = 0.0
 
     # ----------------------------------------------------------------- Listening
 
@@ -280,9 +285,12 @@ class WatchEngine:
         if self.summaries and now >= self.next_summaries and now >= self.monitoring_refused_until:
             self.next_summaries = now + MONITORING_SEND_SECONDS
             self.send_summaries()
-        if self.monitoring is not None and self.traffic is not None and now >= self.next_traffic:
+        if self.monitoring is not None and now >= self.next_traffic:
             self.next_traffic = now + TRAFFIC_SECONDS
-            self.share_traffic()
+            if self.traffic is not None:
+                self.share_traffic()
+            if self.hardware is not None:
+                self.share_hardware()
         due = self.queue.due()
         for watched in self.watched.values():
             if self.stop_event.is_set():
@@ -401,6 +409,70 @@ class WatchEngine:
                     log.info("The tribe server didn't take the traffic of %s: %s", self.map_name(map_id), error)
             after = rows[-1]["id"]
             store.set_meta(TRAFFIC_SENT, after)
+
+    def share_hardware(self):
+        """The devices' hardware readings since last time (status.db's), as share_traffic does the ports' traffic:
+        copied into hardware.db for anyone on this computer (the NOMAD Dashboard draws its graphs from it), and sent
+        to the tribe for tribe maps."""
+        try:
+            self.copy_hardware()
+        except Exception as error:  # Tried again next time
+            log.info("Couldn't keep the hardware readings for NOMAD on this computer: %s", error)
+        if self.clock() >= self.hardware_refused_until:
+            try:
+                self.send_hardware()
+            except Exception as error:  # Sent from where it got to next time
+                log.info("Couldn't send the hardware readings to the tribe: %s", error)
+
+    @staticmethod
+    def hardware_reading(row):
+        return {"device": row["device"], "metric": row["metric"], "at": row["at"], "value": row["value"]}
+
+    def copy_hardware(self):
+        store = self.monitoring.store
+        after = int(store.get_meta(HARDWARE_COPIED, 0) or 0)
+        for _ in range(TRAFFIC_BATCHES):
+            rows = store.hardware_values_after(after, TRAFFIC_BATCH)
+            if not rows:
+                break
+            by_map = {}
+            for row in rows:
+                by_map.setdefault(row["map_id"], []).append(self.hardware_reading(row))
+            for map_id, readings in by_map.items():
+                self.hardware.add(self.record_of(map_id), readings)
+            after = rows[-1]["id"]
+            store.set_meta(HARDWARE_COPIED, after)
+        self.hardware.prune(keep_maps={self.record_of(map_id) for map_id in self.monitoring.map_ids})
+
+    def send_hardware(self):
+        from ..ipam.client import IpamError, OldServerError, ServerUnreachable
+        store = self.monitoring.store
+        tribe_maps = {map_id for map_id in self.monitoring.map_ids if map_id >= 0}
+        after = int(store.get_meta(HARDWARE_SENT, 0) or 0)
+        for _ in range(TRAFFIC_BATCHES):
+            rows = store.hardware_values_after(after, TRAFFIC_BATCH)
+            if not rows:
+                return
+            by_map = {}
+            for row in rows:
+                if row["map_id"] in tribe_maps:
+                    by_map.setdefault(row["map_id"], []).append(self.hardware_reading(row))
+            for map_id, readings in by_map.items():
+                try:
+                    self.maps.send_hardware(map_id, readings)
+                except OldServerError:  # A server before API 22: try again in an hour (it may be updated by then)
+                    log.info("The tribe server is too old to share the devices' hardware history with every NOMAD "
+                             "(update it)")
+                    self.hardware_refused_until = self.clock() + MONITORING_RETRY_SECONDS
+                    return
+                except (ServerUnreachable, OSError) as error:  # Offline: sent from here when it's back
+                    log.info("Couldn't send the hardware readings of %s: %s", self.map_name(map_id), error)
+                    return
+                except IpamError as error:  # Refused (the map's been deleted, say): not sent again
+                    log.info("The tribe server didn't take the hardware readings of %s: %s", self.map_name(map_id),
+                             error)
+            after = rows[-1]["id"]
+            store.set_meta(HARDWARE_SENT, after)
 
     def sync(self):
         try:
@@ -612,10 +684,11 @@ def add_monitoring(engine, config, key, client, directory, local=None):
     except OSError:
         pass
     if not monitored:
-        try:  # Nothing's graphed from here any more
-            traffic_history.watcher_path(engine.shared_dir).unlink(missing_ok=True)
-        except OSError:
-            pass
+        for path in (traffic_history.watcher_path(engine.shared_dir), health_history.watcher_path(engine.shared_dir)):
+            try:  # Nothing's graphed from here any more
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
         return
     from ..dashboard.history import HISTORY_FILE
     from ..dashboard.service import dashboard_dir
@@ -624,6 +697,10 @@ def add_monitoring(engine, config, key, client, directory, local=None):
         engine.traffic = traffic_history.TrafficStore(traffic_history.watcher_path(engine.shared_dir), shared=True)
     except Exception as error:  # Monitoring still works: NOMAD just can't graph its readings from this computer
         log.warning("Couldn't open the traffic kept for NOMAD on this computer: %s", error)
+    try:
+        engine.hardware = health_history.HealthStore(health_history.watcher_path(engine.shared_dir), shared=True)
+    except Exception as error:  # As above: the Hardware tab just can't graph the Watcher's readings
+        log.warning("Couldn't open the hardware readings kept for NOMAD on this computer: %s", error)
     engine.monitoring = watch_monitor.MonitorRunner(engine.maps, list(engine.watched) + local_ids, store,
                                                     engine.options, settings, on_summary=engine.share_summary,
                                                     source=f"the Map Watcher on {socket.gethostname()}",

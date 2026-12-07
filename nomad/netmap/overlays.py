@@ -1,8 +1,8 @@
 """Overlays on the network map's physical view, beside Highlight VLAN: what one failure would cut off (and the
 single points of failure), links whose two ends are set up differently, a VRF, a subnet, coloring devices by what
 they run or where they are, whether they run their model's software target (the Assets page's), and the wireless
-controllers with their access points, each device's make and model, and which devices have addresses their map's
-IPAM network doesn't (Not in IPAM).
+controllers with their access points, each device's make and model, which devices have addresses their map's IPAM
+network doesn't (Not in IPAM), and each device's hardware health (CPU, memory, temperatures, fans, power supplies).
 
 Each is an Overlay worked out from the map alone: marks for devices (by key) and links (by id(Link), as the view
 draws the map's own Link objects), the rest fading when it fades, and a legend.
@@ -25,6 +25,7 @@ SOFTWARE = "software"  # Each device against its model's software target (ipam.t
 WIRELESS = "wireless"  # Wireless controllers, their access points (up or down) and the line from each AP to its own
 MAKE = "make"  # Each device colored by who makes it, with its make and model on its box
 NOT_IN_IPAM = "ipam"  # Each device by whether its map's IPAM network has its addresses (ipam.map_subnets)
+HEALTH = "health"  # Each device by its hardware's health (netmap.health), as monitoring last read it
 # How a link's drawn
 SOLID, DASH, DOT = "solid", "dash", "dot"
 # Color By: what devices can be colored by, and what each is called
@@ -858,6 +859,72 @@ def utilization(network_map, rates, monitoring=True):
     return overlay
 
 
+# ----------------------------------------------------------------- Hardware health
+
+def health_label(reading):
+    """What a device's box says under its address: its CPU and memory, and its hottest temperature."""
+    parts = []
+    if reading.cpu is not None:
+        parts.append(f"CPU {reading.cpu:.0f}%")
+    if reading.memory is not None:
+        parts.append(f"mem {reading.memory:.0f}%")
+    hottest = reading.hottest()
+    if hottest is not None:
+        parts.append(hottest.value_text())
+    return " · ".join(parts)
+
+
+def health_note(label, reading):
+    """A device's tooltip: its health, what's wrong, and a line for each part."""
+    from .health import FAN, POWER, STATE_TEXT, TEMPERATURE
+    lines = [f"{label}: hardware {STATE_TEXT[reading.state()].lower()}"]
+    lines += [f"  {text}" for _, text in reading.problems()]
+    if reading.cpu is not None:
+        lines.append(f"CPU {reading.cpu:.0f}%" + "".join(f", {cpu.name} {cpu.figure:.0f}%" for cpu in reading.cpus
+                                                          if len(reading.cpus) > 1 and cpu.figure is not None))
+    if reading.memory is not None:
+        lines.append(f"Memory {reading.memory:.0f}% used")
+    hottest = reading.hottest()
+    if hottest is not None:
+        lines.append(f"Hottest: {hottest.name} {hottest.value_text()}")
+    for kind, name in ((FAN, "Fans"), (POWER, "Power supplies"), (TEMPERATURE, "Temperatures")):
+        summary = reading.kind_summary(kind)
+        if summary:
+            lines.append(f"{name}: {summary}")
+    return "\n".join(lines)
+
+
+def hardware_health(network_map, readings, note=""):
+    """Each device colored by its hardware's health (netmap.health): red when something's critical, amber for a
+    warning, green when all's well, with its CPU, memory and hottest temperature on its box. readings {device key:
+    health.Reading}, as monitoring (NOMAD's or the Map Watcher's) last read them; note: what to say when there are
+    none."""
+    from .health import CRITICAL, STATE_COLORS, UNKNOWN, WARNING
+    overlay = Overlay(HEALTH, "Hardware health")
+    counts = {}
+    for key, device in network_map.devices.items():
+        reading = readings.get(key)
+        if reading is None:
+            continue
+        state = reading.state()
+        counts[state] = counts.get(state, 0) + 1
+        overlay.devices[key] = Mark(STATE_COLORS.get(state, "muted"), health_note(device.label, reading),
+                                    label=health_label(reading))
+    read = sum(counts.values())
+    if not read:
+        overlay.summary = [note or "nothing read yet: turn Monitor on (or Read Now on the Hardware tab)"]
+        overlay.tone = "warning"
+    else:
+        overlay.summary = [f"{count_text(read, 'device')} read",
+                           f"{counts.get(CRITICAL, 0)} critical, {counts.get(WARNING, 0)} with warnings"]
+        if counts.get(UNKNOWN):
+            overlay.summary.append(f"{counts[UNKNOWN]} unknown")
+        overlay.tone = "error" if counts.get(CRITICAL) else "warning" if counts.get(WARNING) else ""
+    overlay.legend = [("success", "all OK"), ("warning", "a warning (CPU, memory, a temperature...)"),
+                      ("error", "critical (a fan or power supply failed, too hot...)"), ("muted", "unknown")]
+    return overlay
+
+
 # ----------------------------------------------------------------- VPN tunnels
 
 TUNNEL_COLORS = {"up": "success", "negotiating": "warning", "down": "error", "unknown": "muted"}
@@ -1086,7 +1153,8 @@ def make_and_model(network_map):
 def build(network_map, kind, argument=None, rates=None, monitoring=False):
     """The overlay of a kind for the map, or None if it can't be made (a VRF or device no longer there, a subnet
     that isn't one). argument: the device key, or the Link.keys of the links, for IMPACT; the VRF, the subnet, or the
-    attribute; for STP (VLAN, {device key: StpView}, [keys that didn't answer]). rates and monitoring: UTIL's."""
+    attribute; for STP (VLAN, {device key: StpView}, [keys that didn't answer]); for HEALTH ({device key:
+    health.Reading}, what to say when there are none). rates and monitoring: UTIL's."""
     if network_map is None:
         return None
     try:
@@ -1102,6 +1170,9 @@ def build(network_map, kind, argument=None, rates=None, monitoring=False):
             return make_and_model(network_map)
         if kind == NOT_IN_IPAM:
             return not_in_ipam(network_map, argument)
+        if kind == HEALTH:
+            readings, note = argument if isinstance(argument, tuple) else (argument or {}, "")
+            return hardware_health(network_map, readings, note)
         if kind == STP:
             vlan, views, unread = argument
             return spanning_tree(network_map, vlan, views, unread)

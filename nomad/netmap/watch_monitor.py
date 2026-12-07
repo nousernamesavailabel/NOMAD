@@ -1,6 +1,7 @@
 """The Map Watcher's monitoring, for the NOMAD Dashboard: whether each device on the maps it watches is up (ping, or an
 IP SLA probe on a router), the traffic on the ports at the ends of links and on the ports marked Graph on Dashboard,
-the routers' tunnels, and scheduled sweeps of the maps' IPAM subnets.
+the routers' tunnels, the network devices' hardware (health.py: CPU, memory, temperatures, fans and power supplies),
+and scheduled sweeps of the maps' IPAM subnets.
 
 What it finds goes in status.db in the watcher's folder (MonitorStore), which the NOMAD Dashboard service reads (read
 only, with StatusReader). Each device's status, since and uptime are worked out here only, after each round of pings,
@@ -22,13 +23,14 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import checks, counters, monitor, monitor_record, probes, tunnels
+from . import checks, counters, health, health_history, monitor, monitor_record, probes, tunnels
 from .model import SNMP, port_key
 
 log = logging.getLogger(__name__)
 
 STATUS_FILE = "status.db"
-KEEP_SECONDS = 3 * 86400  # Rates kept here: the dashboard keeps its own history
+KEEP_SECONDS = 3 * 86400  # Rates and hardware readings kept here: the dashboard keeps its own history
+HARDWARE_EVENTS_KEEP_SECONDS = 90 * 86400  # Hardware changes (a fan failing, CPU over its limit) kept this long
 CHANGES_KEEP_SECONDS = 366 * 86400  # Status changes (and gaps) kept here: since and uptime are worked out from them
 SUMMARY_META = "summary:"  # status.db's meta name for each map's summary ("summary:<map id>"), for the dashboard
 OLDER_HISTORY_META = "older_history_taken"
@@ -51,6 +53,13 @@ CREATE TABLE IF NOT EXISTS rates (id INTEGER PRIMARY KEY AUTOINCREMENT, map_id I
     at REAL, in_bps REAL, out_bps REAL, speed INTEGER, errors INTEGER, discards INTEGER);
 CREATE INDEX IF NOT EXISTS rates_at ON rates(at);
 CREATE TABLE IF NOT EXISTS tunnels (map_id INTEGER, device TEXT, at REAL, data TEXT, PRIMARY KEY (map_id, device));
+CREATE TABLE IF NOT EXISTS hardware (map_id INTEGER, device TEXT, at REAL, data TEXT, PRIMARY KEY (map_id, device));
+CREATE TABLE IF NOT EXISTS hardware_values (id INTEGER PRIMARY KEY AUTOINCREMENT, map_id INTEGER, device TEXT,
+    metric TEXT, at REAL, value REAL);
+CREATE INDEX IF NOT EXISTS hardware_values_at ON hardware_values(at);
+CREATE TABLE IF NOT EXISTS hardware_events (id INTEGER PRIMARY KEY AUTOINCREMENT, map_id INTEGER, device TEXT,
+    at REAL, state TEXT, text TEXT);
+CREATE INDEX IF NOT EXISTS hardware_events_at ON hardware_events(at);
 """  # With monitor_record's: device_status, changes, gaps and meta
 
 
@@ -75,7 +84,8 @@ def monitor_settings(config):
 
 class MonitorStore(monitor_record.RecordStore):
     """status.db, written by the watcher's monitoring (any thread: one connection, behind a lock): the monitoring
-    record of the maps it watches (monitor_record), and their ports' traffic and routers' tunnels."""
+    record of the maps it watches (monitor_record), their ports' traffic and routers' tunnels, and their devices'
+    hardware (the latest reading of each, its readings over the last few days, and its changes)."""
 
     def __init__(self, path, clock=time.time):
         super().__init__(path, clock)
@@ -99,6 +109,47 @@ class MonitorStore(monitor_record.RecordStore):
             self.db.executemany("INSERT INTO tunnels VALUES (?, ?, ?, ?)",
                                 [(int(map_id), key, when, json.dumps(reading)) for key, reading in readings.items()])
 
+    def set_hardware(self, map_id, readings, keep):
+        """A map's devices' latest hardware ({device key: health.Reading}), keeping the last of devices that didn't
+        answer this time, and forgetting devices no longer on the map (keep: the keys of those that are)."""
+        keep = sorted(keep)
+        marks = ", ".join("?" * len(keep)) or "''"
+        with self.lock, self.db:
+            self.db.execute(f"DELETE FROM hardware WHERE map_id = ? AND device NOT IN ({marks})", [int(map_id), *keep])
+            self.db.executemany("INSERT OR REPLACE INTO hardware VALUES (?, ?, ?, ?)",
+                                [(int(map_id), key, reading.at, json.dumps(reading.to_json()))
+                                 for key, reading in readings.items()])
+
+    def saved_hardware(self, map_id):
+        """{device key: health.Reading} as last kept for a map."""
+        found = {}
+        for row in self.rows("SELECT * FROM hardware WHERE map_id = ?", (int(map_id),)):
+            try:
+                reading = health.Reading.from_json(json.loads(row["data"]))
+            except ValueError:
+                continue
+            if reading is not None:
+                found[row["device"]] = reading
+        return found
+
+    def add_hardware_values(self, map_id, rows):
+        """[{device, metric, at, value}] (health_history.rows_of), to copy and send on."""
+        if rows:
+            with self.lock, self.db:
+                self.db.executemany("INSERT INTO hardware_values (map_id, device, metric, at, value) VALUES "
+                                    "(?, ?, ?, ?, ?)", [(int(map_id), row["device"], row["metric"], row["at"],
+                                                         row["value"]) for row in rows])
+
+    def hardware_values_after(self, after, limit=5000):
+        return self.rows("SELECT * FROM hardware_values WHERE id > ? ORDER BY id LIMIT ?", (int(after), int(limit)))
+
+    def add_hardware_events(self, map_id, events):
+        """[(device key, when, state, text)]: what changed (health.changes)."""
+        if events:
+            with self.lock, self.db:
+                self.db.executemany("INSERT INTO hardware_events (map_id, device, at, state, text) VALUES "
+                                    "(?, ?, ?, ?, ?)", [(int(map_id), *event) for event in events])
+
     def forget_maps(self, keep):
         """Drop what's kept for maps no longer watched."""
         super().forget_maps(keep)
@@ -107,7 +158,8 @@ class MonitorStore(monitor_record.RecordStore):
         names = [f"{SUMMARY_META}{map_id}" for map_id in keep]
         name_marks = ", ".join("?" * len(names)) or "''"
         with self.lock, self.db:
-            self.db.execute(f"DELETE FROM tunnels WHERE map_id NOT IN ({marks})", keep)
+            for table in ("tunnels", "hardware", "hardware_values", "hardware_events"):
+                self.db.execute(f"DELETE FROM {table} WHERE map_id NOT IN ({marks})", keep)
             self.db.execute(f"DELETE FROM meta WHERE name LIKE ? AND name NOT IN ({name_marks})",
                             [SUMMARY_META + "%", *names])
 
@@ -163,6 +215,8 @@ class MonitorStore(monitor_record.RecordStore):
         super().prune(CHANGES_KEEP_SECONDS if keep_seconds is None else keep_seconds, now)
         with self.lock, self.db:
             self.db.execute("DELETE FROM rates WHERE at < ?", (now - KEEP_SECONDS,))
+            self.db.execute("DELETE FROM hardware_values WHERE at < ?", (now - KEEP_SECONDS,))
+            self.db.execute("DELETE FROM hardware_events WHERE at < ?", (now - HARDWARE_EVENTS_KEEP_SECONDS,))
 
 
 class StatusReader:
@@ -216,6 +270,34 @@ class StatusReader:
 
     def tunnels(self):
         return [dict(row, data=json.loads(row["data"])) for row in self.rows("SELECT * FROM tunnels")]
+
+    def hardware(self):
+        """[{map_id, device, at, data: health.Reading's JSON}] ([] from an older status.db)."""
+        try:
+            return [dict(row, data=json.loads(row["data"])) for row in self.rows("SELECT * FROM hardware")]
+        except sqlite3.OperationalError:
+            return []
+
+    def hardware_values_after(self, after, limit=20000):
+        """The hardware readings after id `after` ([] from an older status.db)."""
+        try:
+            return self.rows("SELECT * FROM hardware_values WHERE id > ? ORDER BY id LIMIT ?", (int(after), int(limit)))
+        except sqlite3.OperationalError:
+            return []
+
+    def newest_hardware_value(self):
+        try:
+            return self.rows("SELECT max(id) AS id FROM hardware_values")[0]["id"] or 0
+        except sqlite3.OperationalError:
+            return 0
+
+    def hardware_events(self, since, limit=2000):
+        """The hardware changes since a time, newest first ([] from an older status.db)."""
+        try:
+            return self.rows("SELECT * FROM hardware_events WHERE at >= ? ORDER BY at DESC, id DESC LIMIT ?",
+                             (float(since), int(limit)))
+        except sqlite3.OperationalError:
+            return []
 
     def meta(self):
         return {row["name"]: json.loads(row["value"]) for row in self.rows("SELECT * FROM meta")
@@ -293,6 +375,8 @@ class MapState:
         self.last_results = {}  # Device key -> (router, entry, time of the result used last)
         self.next_ping = 0.0
         self.next_counters = 0.0
+        self.hardware = {}  # Device key -> health.Reading, the latest of each
+        self.hardware_caches = {}  # Device key -> health.DeviceCache
 
 
 class MonitorRunner:
@@ -338,6 +422,7 @@ class MonitorRunner:
             self.store.take_older_history(self.older_history)
         for map_id in self.map_ids:
             monitor_record.restore(self.states[map_id].tracker, self.store.saved_statuses(map_id))
+            self.states[map_id].hardware = self.store.saved_hardware(map_id)  # So a restart logs only what's new
         gap = self.store.note_restart(self.clock(), self.settings["interval"])
         if gap is not None:
             log.info("Nothing was monitoring for %s (from %s): left out of the uptime",
@@ -375,6 +460,10 @@ class MonitorRunner:
             if counters_due:
                 state.next_counters = now + self.settings["counter_interval"]
                 self.read_counters(map_id, state, network_map, options)
+                try:
+                    self.read_hardware(map_id, state, network_map, options)
+                except Exception:  # The counters and pings carry on
+                    log.exception("Couldn't read the hardware of %s's devices", map_id)
         self.store.set_meta("monitor_at", self.clock())
         self.store.prune()
 
@@ -470,6 +559,9 @@ class MonitorRunner:
         self.store.fill_in(map_id, labels, state.tracker.devices)
         self.store.checked(self.clock())
         summary = self.store.summary(map_id, self.source, self.settings["interval"], dict(state.tracker.devices))
+        if state.hardware:  # Its devices' latest hardware, for NOMAD's Hardware tab (as the dashboard has it)
+            summary["hardware"] = health.summary_of({key: reading for key, reading in state.hardware.items()
+                                                     if key in devices})
         self.store.set_summary(map_id, summary)
         if self.on_summary is not None:
             try:
@@ -515,6 +607,30 @@ class MonitorRunner:
             for key, (index, _) in live.items():
                 state.indexes[key] = index
             self.store.set_tunnels(map_id, {key: reading for key, (_, reading) in live.items()}, self.clock())
+
+
+    # ----------------------------------------------------------------- Hardware
+
+    def read_hardware(self, map_id, state, network_map, options):
+        """Read the map's network devices' hardware (health.py), keep it, and log what changed."""
+        keys = health.targets_of(network_map)
+        devices = network_map.devices
+        state.hardware = {key: reading for key, reading in state.hardware.items() if key in devices}
+        state.hardware_caches = {key: cache for key, cache in state.hardware_caches.items() if key in devices}
+        found = self.access.access(map_id, network_map, keys, options) if keys else {}
+        targets = [(key, address, credential, options.version, options.timeout)
+                   for key, (address, credential) in sorted(found.items())]
+        readings = health.poll(targets, state.hardware_caches, self.client_factory, clock=self.clock)
+        events = []
+        for key, reading in sorted(readings.items()):
+            device = devices[key]
+            for change_state, text in health.changes(device.label, device.mgmt_ip, state.hardware.get(key), reading):
+                log.info("%s", text)
+                events.append((key, reading.at, change_state, text))
+        state.hardware.update(readings)
+        self.store.set_hardware(map_id, readings, set(devices))
+        self.store.add_hardware_values(map_id, health_history.rows_of(readings))
+        self.store.add_hardware_events(map_id, events)
 
 
 # --------------------------------------------------------------------- Scheduled sweeps

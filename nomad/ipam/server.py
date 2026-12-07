@@ -47,6 +47,10 @@ Tribe maps (network maps shared by everyone; see nomad/netmap/shared.py), kept i
                                       "hourly"}, as traffic_history draws it
     POST /api/maps/traffic            {"map_id", "rates": [{device, port, at, in_bps, out_bps, speed}]}: the Map
                                       Watcher's readings (each kept once)
+    GET  /api/maps/hardware?map_id=N&device=K&metric=M&start=T&end=T  a device's CPU, memory, a temperature, a fan's
+                                      speed... over time (API 22): {"points", "hourly"}, as health_history draws it
+    POST /api/maps/hardware           {"map_id", "values": [{device, metric, at, value}]}: the Map Watcher's
+                                      readings of the devices' hardware (each kept once)
     POST /api/maps/lease              {"map_id", "holder", "kind", "release", "take"}: who's watching it for new
                                       devices (so two computers don't both poll the network)
     /api/wait also takes maps_since, and answers when a map changes.
@@ -106,7 +110,7 @@ from .. import __version__
 from ..system import replace_file
 from ..configs import checks as config_checks, scope as config_scope
 from ..configs.archive import ArchiveError, ConfigStore
-from ..netmap import traffic_history
+from ..netmap import health_history, traffic_history
 from ..netmap.shared import MapError, MapStore
 from .store import IpamError, IpamStore
 from .assets import AssetStore, label as asset_label
@@ -126,7 +130,8 @@ TEAM, ADMIN, VIEWER = "team", "admin", "viewer"
 # What a viewer key may ask (all reading): never a map's credentials (/api/maps/secrets) or a config's text
 # (/api/configs/version), and nothing that changes anything
 VIEWER_GETS = frozenset({"/api/status", "/api/wait", "/api/changes", "/api/log", "/api/sightings",
-                         "/api/maps/changes", "/api/maps/monitoring", "/api/maps/traffic", "/api/configs/changes", "/api/configs/results",
+                         "/api/maps/changes", "/api/maps/monitoring", "/api/maps/traffic", "/api/maps/hardware",
+                         "/api/configs/changes", "/api/configs/results",
                          "/api/configs/runners", "/api/configs/reviews"})
 ADMIN_ONLY_ACTIONS = {"add_network", "delete_network"}
 WHOLE_NETWORK_ACTIONS = {"take_network"}  # Their reply carries every row made, however many
@@ -137,7 +142,7 @@ VIEWER_RECHECK_SECONDS = 5
 STOP_WAIT_SECONDS = 10  # How long stop() waits for the listener to close
 HANDSHAKE_SECONDS = 15  # A connection that hasn't finished its TLS handshake by then is dropped
 IDLE_SECONDS = MAX_WAIT_SECONDS + 30  # A connection that sends nothing for this long is closed (past /api/wait's)
-API_LEVEL = 21  # 2 added /api/wait (instant sync), 3 /api/log (history), 4 loopback subnets, 5 sightings (last seen),
+API_LEVEL = 22  # 2 added /api/wait (instant sync), 3 /api/log (history), 4 loopback subnets, 5 sightings (last seen),
 # 6 tribe maps, 7 VLANs, 8 subnet placement, 9 subnet roles, 10 moving subnets between networks, 11 assets,
 # 12 software targets, 13 wireless controller assets, 14 map icons locked in place, 15 taking a laptop's whole network,
 # 16 the config archive, 17 viewer keys (the NOMAD Dashboard) and ports graphed on the dashboard (a map section),
@@ -145,7 +150,8 @@ API_LEVEL = 21  # 2 added /api/wait (instant sync), 3 /api/log (history), 4 loop
 # readings of the ports' traffic (/api/maps/traffic, kept in traffic.db), for every NOMAD's Traffic Graphs, 20 merging
 # and forgetting config archive devices (/api/configs/merge and /forget; changes name the devices gone), 21 reviews
 # that prove someone went through a change (review_finish, review_close, acknowledge, the review log), and NOMAD's
-# pushes kept to explain changes (/api/configs/push, /pushes).
+# pushes kept to explain changes (/api/configs/push, /pushes), 22 the Map Watcher's readings of the devices' hardware
+# (/api/maps/hardware, kept in hardware.db), for every NOMAD's Hardware tab graphs.
 # Clients cope with servers below this, and recommend updating them (add each new level to client.SERVER_FEATURES)
 
 
@@ -345,6 +351,7 @@ class IpamServer:
         self.latest_maps = self.maps.revision()
         # The ports' traffic the Map Watcher reads (API 19): history only, so left out of the backups
         self.traffic = traffic_history.TrafficStore(self.directory / traffic_history.FILE_NAME)
+        self.hardware = health_history.HealthStore(self.directory / health_history.FILE_NAME)  # Likewise (API 22)
         self.configs = ConfigStore(self.directory / "configs.db")
         self.latest_configs = self.configs.revision()
         self.scope_revision = None  # The map revision the backups' devices were last taken from
@@ -360,6 +367,7 @@ class IpamServer:
             self.maps.close()
             self.configs.close()
             self.traffic.close()
+            self.hardware.close()
             raise OSError(f"Couldn't listen on port {self.port}: {error.strerror or error}. Another program may be "
                           f"using it (see which with: netstat -ano | findstr :{self.port}).") from error
         self.port = self.httpd.server_address[1]  # The actual port, when asked for any free one (0)
@@ -385,6 +393,7 @@ class IpamServer:
             with self.configs.lock:
                 self.configs.close()
             self.traffic.close()
+            self.hardware.close()
             log.info("IPAM server stopped")
 
     def stop(self):
@@ -536,6 +545,8 @@ class IpamServer:
         """A change to the tribe's maps. Returns the reply; announces the new map revision."""
         if action == "traffic":  # Not a change anyone waits for, and kept outside the maps' lock
             return self.add_traffic(request)
+        if action == "hardware":  # Likewise
+            return self.add_hardware(request)
         with self.maps.lock:
             if action == "create":
                 map_id, revision = self.maps.create(request["name"], user, request.get("changes", []),
@@ -600,6 +611,29 @@ class IpamServer:
         hourly = traffic_history.use_hourly(start, end)
         return {"points": self.traffic.points(str(map_id), query["device"][0], query["port"][0], start, end, hourly),
                 "hourly": hourly}
+
+    def add_hardware(self, request):
+        """The Map Watcher's readings of a map's devices' hardware (API 22). Readings of deleted maps go within the
+        hour."""
+        map_id = int(request["map_id"])
+        with self.maps.lock:
+            self.maps._map(map_id)  # Still on the server
+            keep = [str(item["id"]) for item in self.maps.maps()] if time.time() >= self.hardware.next_prune else None
+        added = self.hardware.add(str(map_id), health_history.clean_rows(request.get("values")))
+        if keep is not None:
+            self.hardware.prune(keep_maps=keep)
+        return {"added": added}
+
+    def map_hardware(self, query):
+        """A device's metric over time: {"points", "hourly"} (health_history.points)."""
+        map_id = int(query["map_id"][0])
+        with self.maps.lock:
+            self.maps._map(map_id)
+        end = float(query.get("end", [time.time()])[0])
+        start = float(query.get("start", [end - 86400])[0])
+        hourly = health_history.use_hourly(start, end)
+        return {"points": self.hardware.points(str(map_id), query["device"][0], query["metric"][0], start, end,
+                                               hourly), "hourly": hourly}
 
     # ----------------------------------------------------------------- The config archive
 
@@ -1124,6 +1158,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._reply(200, app.map_monitoring(int(parse_qs(url.query)["map_id"][0])))
             if method == "GET" and url.path == "/api/maps/traffic":
                 return self._reply(200, app.map_traffic(parse_qs(url.query)))
+            if method == "GET" and url.path == "/api/maps/hardware":
+                return self._reply(200, app.map_hardware(parse_qs(url.query)))
             if method == "GET" and url.path == "/api/maps/secrets":
                 return self._reply(200, app.map_secrets(int(parse_qs(url.query)["map_id"][0])))
             if method == "POST" and url.path.startswith("/api/maps/"):

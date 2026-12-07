@@ -93,6 +93,7 @@ The service restarts with the new certificate. **Use Self-Signed** goes back to 
 | **Events** | The last day: devices going down and coming back, new devices and hosts, links not seen lately, and failed config backups. |
 | **Syslog** | How many syslog messages each device sent in the last day, by severity. Choose **Error or worse** or **Warning or worse** at the top right to show only the devices that sent one. The dashboard never shows the messages themselves. |
 | **Traffic** | The traffic on each link and graphed port, as the Map Watcher last read it, and the NetFlow top talkers. Click a port to open its graph on the Trends page. |
+| **Hardware** | Each switch's, router's and firewall's CPU, memory, hottest temperature, fans, power supplies and transceivers, as the Map Watcher last read them, worst first. Red rows have something critical and amber rows have a warning, the same as NOMAD's Hardware tab. Click a device to see its parts and transceivers, and to graph its CPU and memory, temperatures, fan speeds, power or transceiver light over time. Click a transceiver's port to graph its receive and transmit power. The hardware changes of the last week are listed at the bottom, and they also show on the Events page. The Overview's **Hardware problems** count opens this page. |
 | **VPNs** | Each tunnel and whether it's up, and the devices checked from routers with IP SLA. |
 | **IPAM** | How full each subnet is, and when it was last swept. |
 | **Hosts** | How many hosts each subnet has, from the maps, the sweeps and NetFlow. Choose the last 15 minutes, hour, day or week. Each host counts once, however many of these saw it. Switches, routers and other network devices on the maps don't count as hosts, and neither do hosts added to a map by hand. NetFlow only counts an address that sent something, so the addresses a sweep pings don't count unless they answer. |
@@ -137,7 +138,7 @@ On the map page, a device's details have a **Graph** link beside each port the M
 
 The map page's **Overlay...** list shows the same overlays as the **Overlay** menu on NOMAD's Network Map. They're worked out the same way, from the tribe map and what the Map Watcher has read. They show on the Physical (L2) view, so choosing one switches to it.
 
-- **Checks:** Single Points of Failure, Trunk and Port Problems, Link Speed and Status, Utilization and Errors, Software Targets, VPN Tunnels, Wireless, and Make and Model.
+- **Checks:** Single Points of Failure, Trunk and Port Problems, Link Speed and Status, Utilization and Errors, Hardware Health, Software Targets, VPN Tunnels, Wireless, and Make and Model.
 - **Highlight VLAN:** what carries a VLAN stays bright and the rest fades. Its links are colored by how they carry it.
 - **VRF** and **Subnet:** the devices and links in one. **Other Subnet or Address...** lets you type one that isn't listed.
 - **Color By:** color the devices by kind, model, software version, site, VTP domain or mode, spanning tree mode, AP group, or how they were found.
@@ -148,7 +149,7 @@ A bar over the map says what the overlay found and shows its key. Hover over a d
 
 To see what one failure would cut off, click a device and choose **What If It Fails?** in its details. For a link, click the link and choose **What If It Fails?** there. If there are several links between the same two devices, it shows what happens if all of them fail, as NOMAD does.
 
-Utilization and Errors uses the counters the Map Watcher reads every few minutes, so it shows only on the maps it monitors. Software Targets uses the targets set on NOMAD's Assets page. Spanning Tree isn't offered, because it has to read the switches when you choose it, and the dashboard never asks the network.
+Utilization and Errors and Hardware Health use what the Map Watcher reads every few minutes, so they show only on the maps it monitors. Software Targets uses the targets set on NOMAD's Assets page. Spanning Tree isn't offered, because it has to read the switches when you choose it, and the dashboard never asks the network.
 
 The overlay is part of the page's address, so a bookmark or a kiosk can open the map with it showing.
 

@@ -159,6 +159,10 @@ th.sorted-down::after { content: " \25BC"; font-size: 9px; }
 td.number, th.number { text-align: right; font-variant-numeric: tabular-nums; }
 tr:hover td { background: var(--hover); }
 tr.row-down td { background: var(--down-soft); }
+tr.row-warn td { background: var(--warn-soft); }
+.hw-critical { color: var(--down); font-weight: 600; }
+.hw-warning { color: var(--warn); font-weight: 600; }
+.pill.hardware { background: var(--down-soft); color: var(--down); }
 .filter { min-width: 220px; }
 .table-tools { margin-bottom: 8px; justify-content: flex-start; gap: 12px; }
 button.small { padding: 2px 8px; font-size: 12px; }
@@ -356,6 +360,10 @@ svg .tunnel.unknown { stroke: var(--muted); }
 .chart .series-a { stroke: var(--accent); fill: none; stroke-width: 2; }
 .chart .series-b { stroke: var(--link); fill: none; stroke-width: 2; }
 .chart .series-peak { stroke: var(--warn); fill: none; stroke-width: 1; stroke-dasharray: 3 3; }
+.chart .series-line { fill: none; stroke-width: 2; }
+.chart circle.series-line { stroke-width: 0; }
+.chart-legend .swatch::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px;
+  margin-right: 5px; background: var(--swatch); }
 .chart-legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); }
 .chart-legend .a::before, .chart-legend .b::before, .chart-legend .p::before { content: ""; display: inline-block;
   width: 14px; height: 3px; margin-right: 5px; vertical-align: middle; }

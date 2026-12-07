@@ -389,11 +389,14 @@
     const series = options.series;
     let max = 0;
     for (const point of points) for (const index of series) max = Math.max(max, point[index] || 0);
-    max = max || 1;
+    max = options.max || max || 1;
+    // options.range: [bottom, top] of the axis, for values below zero (light in dBm)
+    const min = options.range ? options.range[0] : 0;
+    if (options.range) max = options.range[1];
     const x = (t) => left + (t - t0) / Math.max(1, t1 - t0) * (width - left - right);
-    const y = (v) => top + (1 - v / max) * (height - top - bottom);
+    const y = (v) => top + (1 - (v - min) / Math.max(1e-9, max - min)) * (height - top - bottom);
     for (let i = 0; i <= 4; i++) {
-      const v = max * i / 4;
+      const v = min + (max - min) * i / 4;
       add("line", {x1: left, x2: width - right, y1: y(v), y2: y(v), class: "grid-line"});
       add("text", {x: left - 6, y: y(v) + 4, class: "tick", "text-anchor": "end"}, options.format(v));
     }
@@ -402,13 +405,24 @@
       add("text", {x: x(t), y: height - 8, class: "tick", "text-anchor": i === 0 ? "start" : i === 5 ? "end" : "middle"},
         fmtTime(t));
     }
-    const classes = options.classes;
+    const classes = options.classes || [];
     series.forEach((index, n) => {
-      const d = points.map((point, i) => `${i ? "L" : "M"}${x(point[0]).toFixed(1)},${y(point[index] || 0).toFixed(1)}`)
-        .join(" ");
-      add("path", {d, class: classes[n]});
+      // A point a series has no value at (null: another series was read then) breaks its line
+      let move = true;
+      const d = points.map((point) => {
+        if (point[index] === null || point[index] === undefined) { move = true; return ""; }
+        const step = `${move ? "M" : "L"}${x(point[0]).toFixed(1)},${y(point[index] || 0).toFixed(1)}`;
+        move = false;
+        return step;
+      }).filter(Boolean).join(" ");
+      const look = options.colors ? {class: "series-line", style: `stroke: ${options.colors[n]}`} : {class: classes[n]};
+      add("path", {d, ...look});
       if (points.length < 40) {  // Few samples: mark each one
-        for (const point of points) add("circle", {cx: x(point[0]), cy: y(point[index] || 0), r: 3, class: classes[n]});
+        for (const point of points) {
+          if (point[index] === null || point[index] === undefined) continue;
+          add("circle", {cx: x(point[0]), cy: y(point[index] || 0), r: 3, ...look,
+            ...(options.colors ? {style: `stroke: ${options.colors[n]}; fill: ${options.colors[n]}`} : {})});
+        }
       }
     });
     return svg;
@@ -508,6 +522,8 @@
           stat("Not monitored", c.unmonitored, "", "#devices?status=unmonitored"),
           stat(`Hosts seen (last ${data.hosts.window})`, data.hosts.total, "accent", `#hosts?window=${data.hosts.window}`),
           stat("Syslog errors (24 h)", data.syslog_severe, data.syslog_severe ? "warn" : "", "#syslog?level=error"),
+          data.hardware ? stat("Hardware problems", data.hardware.critical + data.hardware.warning,
+            data.hardware.critical ? "down" : data.hardware.warning ? "warn" : "up", "#hardware") : null,
           stat("NetFlow (last hour)", data.flows.available ? fmtBytes(data.flows.bytes) : "–", "accent",
             "#traffic?at=netflow"),
           data.reviews && data.reviews.available ? stat("Config changes to review",
@@ -836,6 +852,146 @@
             {key: "count", label: "Hosts", number: true}], data.mac_only)) : null];
     },
 
+    // NOMAD's Hardware tab: each device's CPU, memory, temperatures, fans, power supplies and transceivers as the Map
+    // Watcher last read them, a device's parts and transceivers (#hardware?device=map|key) and its graphs (a
+    // transceiver's light with &port=), and the hardware changes of the last week
+    hardware(data) {
+      const tone = (value) => value === "critical" ? "hw-critical" : value === "warning" ? "hw-warning" : "";
+      const marked = (value, text) => tone(value) ? h("span", {class: tone(value)}, text) : text;
+      const pill = (value, text) => h("span", {class: `pill ${value === "critical" ? "down" : value === "warning" ?
+        "unknown" : value === "ok" ? "up" : ""}`}, text);
+      const ORDER = {critical: 0, warning: 1, unknown: 2, ok: 3, absent: 4};
+      const chosen = state.params.device || "";
+      const deviceKey = (r) => `${r.map_id}|${r.key}`;
+      const c = data.counts;
+      const limits = data.limits;
+      const rows = data.devices;
+      const detail = data.detail;
+      let detailPanel = null;
+      if (chosen) {
+        if (!detail) detailPanel = panel("", empty("That device isn't on a map any more."));
+        else {
+          const graph = state.params.graph || "load";
+          const span = state.params.span || "24h";
+          const port = graph === "light" ? state.params.port || "" : "";
+          const graphSelect = h("select", {"aria-label": "Graph", onchange: () => setParam("graph", graphSelect.value)},
+            detail.graphs.map((item) => h("option", {value: item.value, selected: item.value === graph}, item.text)));
+          const spanButtons = data.spans.map((code) => h("button", {class: `plain ${span === code ? "active" : ""}`,
+            onclick: () => setParam("span", code)}, code));
+          const graphBox = h("div", {});
+          const COLORS = ["#3b82f6", "#f59e0b", "#35f28b", "#c792ea", "#ff6b6b", "#4ecdc4", "#ff9f43", "#f78fb3"];
+          const [mapId, key] = chosen.split("|");
+          api(`/api/series/hardware?${new URLSearchParams({map: mapId, device: key, graph, span, port})}`).then((answer) => {
+            if (!answer.series.length) {
+              graphBox.replaceChildren(empty({temp: "No temperature readings from this device.",
+                fan: "This device doesn't say how fast its fans spin (most Cisco IOS gear only says whether each works).",
+                power: "This device doesn't say how much power it draws.",
+                light: "This device doesn't say how much light its transceivers send and receive."}[graph] ||
+                "Nothing read yet."));
+              return;
+            }
+            // One row per time, a column per series (null where a series has nothing then)
+            const times = [...new Set(answer.series.flatMap((item) => item.points.map((point) => point[0])))].sort((a, b) => a - b);
+            const at = answer.series.map((item) => new Map(item.points.map((point) => [point[0], point[1]])));
+            const points = times.map((time) => [time, ...at.map((values) => values.has(time) ? values.get(time) : null)]);
+            const unit = answer.unit;
+            const format = (value) => unit === "%" ? `${Math.round(value)}%` : unit === "dBm" ? `${value.toFixed(1)} dBm` :
+              `${Math.round(value).toLocaleString()} ${unit}`;
+            // Light is below zero: the axis runs between the 5s round its lowest and highest
+            let range = null;
+            if (unit === "dBm") {
+              const values = points.flatMap((point) => point.slice(1)).filter((value) => value !== null);
+              const high = Math.ceil(Math.max(...values) / 5) * 5;
+              range = [Math.min(Math.floor(Math.min(...values) / 5) * 5, high - 10), high];
+            }
+            graphBox.replaceChildren(chart(points, {series: answer.series.map((_, index) => index + 1),
+              colors: answer.series.map((_, index) => COLORS[index % COLORS.length]),
+              max: unit === "%" ? 100 : 0, range, format}),
+              h("div", {class: "chart-legend"}, answer.series.map((item, index) => h("span", {class: "swatch",
+                style: `--swatch: ${COLORS[index % COLORS.length]}`}, item.name))),
+              answer.port ? h("p", {class: "muted small"}, `${answer.port}'s receive (Rx) and transmit (Tx) power.`) :
+                graph === "light" ? h("p", {class: "muted small"}, "Every transceiver's receive power. Choose a port " +
+                  "below to graph its Rx and Tx.") : null,
+              answer.hourly ? h("p", {class: "muted small"}, "Each hour's average.") : null);
+          }).catch((error) => graphBox.replaceChildren(empty(error.message)));
+          detailPanel = panel(`${detail.name}${detail.at ? " · read " + fmtAgo(detail.at) + " ago" : " · not read yet"}`,
+            h("div", {class: "grid two"},
+              h("div", {}, table("hw-parts", [
+                {key: "name", label: "Part"}, {key: "what", label: "What"},
+                {key: "value", label: "Reading"},
+                {key: "state_text", label: "State", render: (r) => marked(r.state, r.state_text), value: (r) => ORDER[r.state]},
+                {key: "note", label: "Limits or why"},
+              ], detail.parts, {empty: "Nothing read from this device yet."})),
+              h("div", {}, h("div", {class: "page-head"}, graphSelect, ...spanButtons), graphBox)),
+            detail.optics.length ? h("div", {},
+              h("h2", {class: "section"}, `Transceivers (${detail.optics.length})`),
+              table("hw-optics", [
+                {key: "port", label: "Port", value: (r) => r.port.replace(/\d+/g, (digits) => digits.padStart(6, "0")),
+                 render: (r) => h("a", {href: "#", title: "Graph its light",
+                   class: r.port === port ? "active" : "",
+                   onclick: (event) => { event.preventDefault(); setParams({graph: "light", port: r.port}); }}, r.port)},
+                {key: "state_text", label: "State", value: (r) => ORDER[r.state] * 2 + (r.dark ? 1 : 0),
+                 render: (r) => r.dark && !tone(r.state) ? h("span", {class: "muted"}, r.state_text) :
+                   marked(r.state, r.state_text)},
+                ...[["rx", "Rx"], ["tx", "Tx"], ["temp", "Temperature"], ["voltage", "Voltage"], ["bias", "Bias"]].map(
+                  ([measure, label]) => ({key: measure, label, number: true,
+                    value: (r) => r.values[measure] ? r.values[measure].value : null,
+                    render: (r) => {
+                      const item = r.values[measure];
+                      if (!item) return "";
+                      const look = tone(item.state) || (item.state === "absent" ? "muted" : "");
+                      return h("span", {class: look, title: item.note || "The device gives no limits for it."}, item.text);
+                    }})),
+                {key: "description", label: "Description"},
+                {key: "connects", label: "Connects to"},
+              ], detail.optics),
+              h("p", {class: "muted small"}, "Judged by the device's own thresholds (hover over a reading for them). " +
+                "A port with no light coming in, or its laser off, isn't judged on those.")) : null,
+            h("p", {}, h("a", {href: "#hardware", onclick: (event) => { event.preventDefault(); setParams({device: "", port: ""}); }},
+              "Close")));
+        }
+      }
+      return [...notices(data.freshness),
+        head("Hardware", "CPU, memory, temperatures, fans, power supplies and transceivers, as the Map Watcher last read them",
+          csvLink("hardware")),
+        data.unmonitored.length ? h("div", {class: "notice"}, `The Map Watcher doesn't monitor ${data.unmonitored.join(", ")}, ` +
+          "so those devices' hardware isn't read.") : null,
+        h("div", {class: "stats"},
+          stat("Critical", c.critical || 0, c.critical ? "down" : "up"),
+          stat("Warnings", c.warning || 0, c.warning ? "warn" : "up"),
+          stat("OK", c.ok || 0, "up"),
+          stat("Not read", (c.unread || 0) + (c.unknown || 0), "")),
+        detailPanel,
+        table("hardware", [
+          {key: "state", label: "Health", render: (r) => r.state ? pill(r.state, r.state_text) : h("span", {class: "muted"}, r.state_text),
+           value: (r) => r.state ? ORDER[r.state] : 9},
+          {key: "name", label: "Device", render: (r) => h("a", {href: "#", title: "Its parts, transceivers and graphs",
+            onclick: (event) => { event.preventDefault(); setParams({device: deviceKey(r), port: ""}); }}, r.name)},
+          {key: "address", label: "Address", render: (r) => h("span", {class: "mono"}, r.address)},
+          {key: "kind", label: "Kind"}, {key: "map", label: "Map"},
+          {key: "site", label: "Site"}, {key: "building", label: "Building"}, {key: "room", label: "Room"},
+          {key: "cpu", label: "CPU", number: true, render: (r) => r.cpu === null ? "" : marked(r.states.cpu, `${Math.round(r.cpu)}%`)},
+          {key: "memory", label: "Memory", number: true,
+           render: (r) => r.memory === null ? "" : marked(r.states.memory, `${Math.round(r.memory)}%`)},
+          {key: "hottest", label: "Hottest", number: true, render: (r) => marked(r.states.hottest, r.hottest_text)},
+          {key: "fans", label: "Fans", render: (r) => marked(r.states.fans, r.fans)},
+          {key: "power", label: "Power", render: (r) => marked(r.states.power, r.power)},
+          {key: "optics", label: "Transceivers", render: (r) => marked(r.states.optics, r.optics)},
+          {key: "at", label: "Read", render: (r) => r.at ? fmtAgo(r.at) + " ago" : "", value: (r) => -(r.at || 0)},
+          {key: "problems", label: "Problems", value: (r) => r.problems.join("; "), render: (r) => r.problems.join("; ")},
+        ], rows, {empty: "No switch, router or firewall on the maps answers SNMP.",
+          rowClass: (r) => r.state === "critical" ? "row-down" : r.state === "warning" ? "row-warn" : ""}),
+        h("p", {class: "muted small"}, `CPU: the 5-minute average where the device gives one (Cisco), else the last ` +
+          `minute's; amber from ${limits.cpu[0]}%, red from ${limits.cpu[1]}%. Memory: amber from ${limits.memory[0]}%, ` +
+          `red from ${limits.memory[1]}%. Temperatures, fans, power supplies and transceivers: as the device itself judges them.`),
+        h("div", {class: "page-head"}, h("h2", {}, "Hardware changes, last 7 days"), csvLink("hardware-events")),
+        table("hardware-events", [
+          {key: "at", label: "When", render: (r) => fmtTime(r.at), value: (r) => -(r.at || 0)},
+          {key: "state_text", label: "State", render: (r) => pill(r.state, r.state_text), value: (r) => ORDER[r.state]},
+          {key: "map", label: "Map"}, {key: "text", label: "What happened"},
+        ], data.events, {empty: "No hardware changes in the last week."})];
+    },
+
     trends(data) {
       const span = state.params.span || "24h";
       const spanButtons = data.spans.map((code) => h("button", {class: `plain ${span === code ? "active" : ""}`,
@@ -1105,8 +1261,13 @@
   }
 
   function setParam(name, value) {
-    const params = {...state.params, [name]: value};
-    if (!value) delete params[name];
+    setParams({[name]: value});
+  }
+
+  // Several of the page's parameters at once ("" or null: left out)
+  function setParams(changes) {
+    const params = {...state.params, ...changes};
+    for (const [name, value] of Object.entries(params)) if (!value) delete params[name];
     const query = new URLSearchParams(params).toString();
     location.hash = `#${state.page}${query ? "?" + query : ""}`;
   }

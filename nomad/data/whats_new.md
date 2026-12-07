@@ -6,6 +6,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [2.21.0] - 2026-12-06
 
+- **New:** a **Hardware** tab on the Network Map shows each switch's, router's and firewall's CPU, memory, temperatures, fans and power supplies, in amber or red when something's wrong, with graphs over time. It's read while Monitor is on, or with **Read Now**.
+- **New:** the Hardware tab lists each device's transceivers too: receive and transmit light, temperature, voltage and bias, judged by the device's own limits. Click a port to graph its light over time.
+- **New:** the **Hardware Health** overlay colors the map by each device's hardware, and hardware changes (a fan failing, CPU too high) go in the Monitor log.
+- **New:** the Map Watcher reads the hardware too, and the NOMAD Dashboard has a **Hardware** page with the same table, graphs and changes. The history needs the tribe server updated to this version.
 - **New:** the **Editor** writes fix commands for Palo Alto firewalls (set, delete and move) and can send them, with **Commit afterwards** as a choice. A refused line or failed commit is reverted.
 - **New:** Palo Alto set commands are colored, and each rule, object and section folds away.
 - **New:** Cisco FTD is recognized. Its configuration can be pulled, archived, backed up and compared. Fixes are made in FMC or FDM, so NOMAD doesn't send to it.

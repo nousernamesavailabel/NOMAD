@@ -56,6 +56,7 @@ from .integration import IPAM, PLACEMENT, VLAN, MapNetworkDialog, TribeNetworkDi
 from .integration import link as page_link
 from .netmap_key import MapKeyDialog
 from .netmap_counters import LinkCounters
+from .netmap_hardware import HardwarePanel, HardwareReader
 from .netmap_credentials import edit_credentials
 from .menu_list import add_choices
 from .netmap_monitor import NetworkMonitor
@@ -230,6 +231,7 @@ class NetworkMapTab(QWidget):
         self.monitor.access = self.probe_access
         self.probe_dialog = None  # Monitor from a Router (made the first time it's used, then kept)
         self.counters = LinkCounters(self)  # While monitoring: the links' traffic and errors, and the tunnels
+        self.hardware = HardwareReader(self)  # While monitoring (or Read Now): the devices' CPU, fans, temperatures...
         self.tunnels_seen = None  # While monitoring: (map, tunnels.by_ends) at the last poll, for the log
         self.stp_reading = None  # While the Spanning Tree overlay's switches are read: {"map", "vlan", "views"...}
         self.tribe_map_id = None  # The tribe map open (None: a map file, or none)
@@ -496,12 +498,14 @@ class NetworkMapTab(QWidget):
         self.links_table = read_only_table(export.LINK_COLUMNS)
         self.hosts_table = read_only_table(export.HOST_COLUMNS + ["IPAM"])  # IPAM: what the map's network has
         self.vlan_panel = VlanPanel()
+        self.hardware_panel = HardwarePanel(self, self.hardware)
         self.tabs.addTab(self.view, "Physical (L2)")
         self.tabs.addTab(self.l3_view, "Logical (L3)")
         self.tabs.addTab(self.devices_table, "Devices")
         self.tabs.addTab(self.links_table, "Links")
         self.tabs.addTab(self.hosts_table, "Hosts")
         self.tabs.addTab(self.vlan_panel, "VLANs")
+        self.tabs.addTab(self.hardware_panel, "Hardware")
         self.tabs.addTab(self.crawl_progress.tab, "Crawl")
         self.tabs.addTab(self.monitor.tab, "Monitor")
         self.tabs.addTab(self.watcher.tab, "Watch")
@@ -511,6 +515,10 @@ class NetworkMapTab(QWidget):
                               for table in self.table_names}
         self.table_names[self.vlan_panel] = "VLANs"  # Its find box filters its VLANs
         self.table_filters[self.vlan_panel] = TableFilter(self.vlan_panel.table, self.show_vlan_filter_count)
+        self.table_names[self.hardware_panel] = "Hardware"  # Its find box filters its devices
+        self.table_filters[self.hardware_panel] = TableFilter(self.hardware_panel.table,
+                                                              self.show_hardware_filter_count)
+        self.hardware_panel.table_filter = self.table_filters[self.hardware_panel]
         self.details = QTextBrowser()
         self.details_shown = (None, None)  # The selection and HTML showing, so a refresh can keep the scroll
         self.details.setOpenLinks(False)
@@ -587,6 +595,11 @@ class NetworkMapTab(QWidget):
         self.monitor.statuses_changed.connect(self.show_statuses)
         self.monitor.polled.connect(self.counters.poll_now)
         self.counters.updated.connect(self.on_counters_updated)
+        self.monitor.polled.connect(self.hardware.poll_if_due)
+        self.hardware.updated.connect(self.on_hardware_updated)
+        self.hardware.log_line.connect(self.monitor.log)
+        self.hardware_panel.show_requested.connect(self.show_device_key)
+        self.hardware_panel.overlay_requested.connect(self.show_hardware_overlay)
         self.monitor.probes_button.clicked.connect(self.show_probes)
         for view in (self.view, self.l3_view):
             view.selection_changed.connect(self.show_details)
@@ -978,6 +991,7 @@ class NetworkMapTab(QWidget):
             self.carry_dialog.session_sender.stop_waiting()
         self.monitor.shutdown()
         self.counters.shutdown()
+        self.hardware.shutdown()
         self.watcher.shutdown()
         for thread in list(self.check_threads):
             thread.stop()
@@ -1287,11 +1301,13 @@ class NetworkMapTab(QWidget):
             table.setRowCount(0)
         self.vlan_shown, self.overlay_shown = None, None
         self.vlan_panel.set_map(None)
+        self.hardware_panel.refresh()
         self.apply_vlan_focus()
         self.monitor.set_map(NetworkMap())
         self.record_shown = None
         self.monitor.set_record(None)
         self.monitor.set_watcher({})
+        self.hardware.reset()
         self.watcher_applied = None
         self.watcher_timer.stop()
         self.show_details(None)
@@ -1518,6 +1534,7 @@ class NetworkMapTab(QWidget):
         self.show_statuses()
         self.fill_tables()
         self.vlan_panel.set_map(network_map)
+        self.hardware_panel.refresh()
         self.show_map_tunnels()
         self.apply_vlan_focus()
         self.show_details(None)
@@ -2010,6 +2027,9 @@ class NetworkMapTab(QWidget):
     def show_vlan_filter_count(self, shown, total):
         self.show_filtered_count(self.vlan_panel, shown, total)
 
+    def show_hardware_filter_count(self, shown, total):
+        self.show_filtered_count(self.hardware_panel, shown, total)
+
     # ----------------------------------------------------------------- VLANs
 
     def highlight_vlan(self, vlan, domain=None):
@@ -2108,6 +2128,9 @@ class NetworkMapTab(QWidget):
             shown = (overlays.SOFTWARE, self.software_targets())
         if shown is not None and shown[0] == overlays.NOT_IN_IPAM:  # IPAM as it is now
             shown = (overlays.NOT_IN_IPAM, self.ipam_states())
+        if shown is not None and shown[0] == overlays.HEALTH:  # The hardware as last read
+            shown = (overlays.HEALTH, (self.hardware.plain(), "" if self.monitor.running else
+                                       "not read yet: turn Monitor on, or Read Now on the Hardware tab"))
         overlay = overlays.build(network_map, *shown, rates=self.counters.rates,
                                  monitoring=self.monitor.running) if shown is not None else None
         if overlay is None:
@@ -2369,6 +2392,13 @@ class NetworkMapTab(QWidget):
             action.setCheckable(True)
             action.setChecked(shown is not None and shown[0] == kind)
             action.setEnabled(usable)
+        action = menu.addAction("Hardware Health", self.show_hardware_overlay)
+        action.setToolTip("Each device colored by its hardware's health: red when a fan or power supply has failed or "
+                          "it's too hot, amber for a warning (CPU or memory high...), with its CPU, memory and hottest "
+                          "temperature on its box. Read while Monitor is on, or by the Map Watcher.")
+        action.setCheckable(True)
+        action.setChecked(shown is not None and shown[0] == overlays.HEALTH)
+        action.setEnabled(usable)
         action = menu.addAction("Software Targets", self.show_software_overlay)
         action.setToolTip("Each device colored by whether it runs its model's software target (Assets > Software "
                           "Targets): on it, behind it, ahead of it, or other software.")
@@ -3076,6 +3106,13 @@ class NetworkMapTab(QWidget):
 
     def carry_vlan_from_panel(self, vlan, _domain):
         self.carry_vlan(vlan=vlan)
+
+    def show_device_key(self, key):
+        """Show a device (by its key) on the physical view."""
+        if self.network_map is None or key not in self.network_map.devices:
+            return
+        self.tabs.setCurrentWidget(self.view)
+        self.view.show_device(key)
 
     def show_on_map(self, kind, row):
         item = (self.devices_table if kind == "device" else self.hosts_table).item(row, 0)
@@ -4535,6 +4572,19 @@ class NetworkMapTab(QWidget):
         if self.overlay_shown is not None and self.overlay_shown[0] in (overlays.UTIL, overlays.VPNS):
             self.apply_vlan_focus()
 
+    def show_hardware_overlay(self):
+        """Overlay > Hardware Health: read the hardware first when nothing has been (and it can be)."""
+        if self.network_map is None:
+            return
+        if not self.hardware.readings():
+            self.hardware.poll_now()
+        self.show_overlay(overlays.HEALTH)
+
+    def on_hardware_updated(self):
+        """New hardware readings: the Hardware Health overlay shows them."""
+        if self.overlay_shown is not None and self.overlay_shown[0] == overlays.HEALTH:
+            self.apply_vlan_focus()
+
     def on_counters_updated(self):
         """A poll's counters and tunnels are in: the Utilization overlay shows them, the tunnels drawn on the map
         (and the VPN Tunnels overlay) are as the routers say now, and tunnels whose state changed go in the log."""
@@ -4610,6 +4660,7 @@ class NetworkMapTab(QWidget):
                 record = None
             self.monitor.set_record(record, network_map.status_log)
             self.monitor.set_watcher({})
+            self.hardware.reset()
             self.watcher_applied = None
             self.refresh_watcher()
         if not self.watcher_timer.isActive():
@@ -4649,6 +4700,7 @@ class NetworkMapTab(QWidget):
         self.watcher_applied = (name, updated, now)
         self.monitor.set_watcher(states, (summary or {}).get("source", "") if states else "",
                                  (summary or {}).get("interval"))
+        self.hardware.set_watcher(summary if states else None)
 
     def on_watcher_fetched(self, result):
         name, summary = result

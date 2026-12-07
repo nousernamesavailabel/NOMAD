@@ -77,6 +77,7 @@ MONITOR_API = 18  # And the Map Watcher's monitoring of each map, for every NOMA
 TRAFFIC_API = 19  # And the Map Watcher's readings of the ports' traffic, for every NOMAD's Traffic Graphs
 MERGE_API = 20  # And merging and forgetting devices in the config archive
 REVIEW_API = 21  # And reviews that prove someone went through a config change, and NOMAD's pushes kept
+HARDWARE_API = 22  # And the Map Watcher's readings of the devices' hardware, for every NOMAD's Hardware tab graphs
 SERVER_FEATURES = ((2, "instant sync"), (3, "change history"), (4, "loopback subnets"), (5, "Last Seen sweep results"),
                    (6, "tribe maps"), (VLAN_API, "VLANs"), (PLACEMENT_API, "Subnet Placement"),
                    (ROLES_API, "subnet roles"), (MOVE_API, "moving subnets between networks"), (ASSET_API, "assets"),
@@ -87,7 +88,9 @@ SERVER_FEATURES = ((2, "instant sync"), (3, "change history"), (4, "loopback sub
                    (MONITOR_API, "the Map Watcher's monitoring on every NOMAD's map"),
                    (TRAFFIC_API, "the Map Watcher's traffic history on every NOMAD's Traffic Graphs"),
                    (MERGE_API, "merging and forgetting devices in the config archive"),
-                   (REVIEW_API, "config change reviews (every block checked) and the review log"))
+                   (REVIEW_API, "config change reviews (every block checked) and the review log"),
+                   (HARDWARE_API, "the Map Watcher's hardware history (CPU, memory, temperatures, fans) on every "
+                                  "NOMAD's Hardware tab"))
 
 
 @dataclass
@@ -495,6 +498,13 @@ class TeamClient:
         query = urlencode({"map_id": int(map_id), "device": device, "port": port, "start": float(start),
                            "end": float(end)})
         return self.request("GET", f"/api/maps/traffic?{query}")
+
+    def map_hardware(self, map_id, device, metric, start, end):
+        """A device's metric graph as the Map Watcher read it: {"points", "hourly"} (server API 22)."""
+        from urllib.parse import urlencode
+        query = urlencode({"map_id": int(map_id), "device": device, "metric": metric, "start": float(start),
+                           "end": float(end)})
+        return self.request("GET", f"/api/maps/hardware?{query}")
 
     # ----------------------------------------------------------------- The config archive (server API 16)
 

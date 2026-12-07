@@ -585,6 +585,16 @@ class TribeMaps:
         server can't be reached or is older than API 19."""
         return self.client.map_traffic(map_id, device, port, start, end)
 
+    def send_hardware(self, map_id, readings):
+        """Send the Map Watcher's readings of a map's devices' hardware ([{device, metric, at, value}]) to the server
+        (API 22; an older one raises OldServerError)."""
+        self.client.map_request("hardware", map_id=int(map_id), values=readings)
+
+    def fetch_hardware(self, map_id, device, metric, start, end):
+        """A device's metric graph (health_history) as the Map Watcher read it, from the server: {"points",
+        "hourly"}. Raises when the server can't be reached or is older than API 22."""
+        return self.client.map_hardware(map_id, device, metric, start, end)
+
     def kept_monitoring(self, map_id):
         """The summary fetch_monitoring got last, or None."""
         with self.lock:

@@ -12,7 +12,8 @@ import time
 from . import map_overlays
 from .. import __version__, whats_new as whats_new_notes
 from ..configs import review as config_review
-from ..netmap import checks, details, layout, monitor, monitor_record, traffic_history, tunnels as tunnel_module
+from ..netmap import checks, details, health, health_history, layout, monitor, monitor_record, traffic_history, \
+    tunnels as tunnel_module
 from ..netmap.monitor import duration_text
 from ..netmap.monitor_record import UPTIME_NAMES, uptime_text
 from ..netmap.model import AP_DOWN, FIREWALL, NETWORK_KINDS, ROUTER, SWITCH, WLC, port_key, port_sort_key
@@ -26,7 +27,8 @@ SPANS = traffic_history.SPANS  # NOMAD's Traffic Graphs page offers the same
 STALE_WATCHER = monitor_record.STALE_SECONDS  # Seconds without a poll before the watcher counts as stopped
 KIND_WEIGHTS = {FIREWALL: 3, ROUTER: 2, SWITCH: 1, WLC: 1}
 PAGES = ("overview", "devices", "events", "syslog", "traffic", "vpns", "ipam", "hosts", "sites", "map", "trends",
-         "reviews", "whatsnew")
+         "reviews", "whatsnew", "hardware")
+HARDWARE_GRAPHS = {code: f"{name} ({unit})" for code, name, unit in health.GRAPHS}  # As NOMAD's Hardware tab
 # The Syslog page's choice: the least severe level a sender's messages must reach to be listed ("" lists every sender).
 # "error" lists the senders the Overview's Syslog errors count comes from
 SYSLOG_LEVELS = {"error": 3, "warning": 4}
@@ -187,7 +189,18 @@ def overview(snapshot, history=None, now=None, engine=None):
                       "bytes": (snapshot.flows.get("total") or [0])[0], "span": snapshot.flows.get("span", 3600)},
             "fullest": fullest, "busiest": busiest, "freshness": freshness(snapshot, now),
             "hosts": {"window": OVERVIEW_WINDOW, "total": seen["total"], "mac_only": seen["mac_only_total"]},
-            "map_subnets": on_maps, "reviews": review_counts(snapshot)}
+            "map_subnets": on_maps, "reviews": review_counts(snapshot), "hardware": hardware_counts(snapshot)}
+
+
+def hardware_counts(snapshot):
+    """{"critical", "warning"}: how many devices' hardware is in each state (the Overview's Hardware problems)."""
+    found = {health.CRITICAL: 0, health.WARNING: 0}
+    for entry in snapshot.tribe.maps:
+        for key in entry.network_map.devices:
+            reading = snapshot.hardware.get((entry.id, key))
+            if reading is not None and reading.state() in found:
+                found[reading.state()] += 1
+    return found
 
 
 # --------------------------------------------------------------------- What's New
@@ -377,6 +390,12 @@ def event_rows(snapshot, history=None, now=None, since=86400):
                 continue
             events.append({"at": when or now, "kind": "stale", "map": entry.name,
                            "text": f"Link {a.label} {link.a_port} - {b.label} {link.b_port} not seen lately"})
+    names_by_map = {entry.id: (entry.name, entry.network_map) for entry in snapshot.tribe.maps}
+    for row in snapshot.hardware_events:
+        if row["at"] < now - since or row["map_id"] not in names_by_map:
+            continue
+        events.append({"at": row["at"], "kind": "hardware" if row["state"] in health.PROBLEMS else "up",
+                       "map": names_by_map[row["map_id"]][0], "text": row["text"]})
     for result in snapshot.tribe.backups:
         if not result.get("ok"):
             when = _iso_time(result.get("at"))
@@ -480,6 +499,152 @@ def traffic(snapshot, now=None):
         "total": flows.get("total", [0, 0, 0]), "exporters": flows.get("exporters", []),
         "sources": top.get("src", []), "destinations": top.get("dst", []), "applications": top.get("app", []),
         "conversations": top.get("conv", [])}, "freshness": freshness(snapshot, now)}
+
+
+# --------------------------------------------------------------------- Hardware
+
+def hardware_row(entry, key, reading, now):
+    """A device's row on the Hardware page (as NOMAD's Hardware tab has it)."""
+    network_map = entry.network_map
+    device = network_map.devices[key]
+    row = {"map_id": entry.id, "map": entry.name, "key": key, "name": device.label, "address": device.mgmt_ip,
+           "kind": device.kind, **place_of(network_map, key), "state": "", "state_text": "Not read", "cpu": None,
+           "memory": None, "hottest": None, "hottest_text": "", "fans": "", "power": "", "optics": "", "at": None,
+           "problems": [], "states": {}}
+    if reading is None:
+        return row
+    state = reading.state()
+    hottest = reading.hottest()
+    row.update({"state": state, "state_text": health.STATE_TEXT[state],
+                "cpu": round(reading.cpu, 1) if reading.cpu is not None else None,
+                "memory": round(reading.memory, 1) if reading.memory is not None else None,
+                "hottest": hottest.value if hottest is not None else None,
+                "hottest_text": f"{hottest.value_text()} ({hottest.name})" if hottest is not None else "",
+                "fans": reading.kind_summary(health.FAN), "power": reading.kind_summary(health.POWER),
+                "optics": reading.optics_summary(),
+                "at": reading.at, "problems": [text for _, text in reading.problems()],
+                "states": {"cpu": reading.cpu_state(), "memory": reading.memory_state(),
+                           "hottest": reading.kind_state(health.TEMPERATURE), "fans": reading.kind_state(health.FAN),
+                           "power": reading.kind_state(health.POWER), "optics": reading.optics_state()}})
+    return row
+
+
+def hardware_rows(snapshot, now=None):
+    """Every network device that answers SNMP on the maps, with its hardware as the Map Watcher last read it, worst
+    first."""
+    now = time.time() if now is None else now
+    rows = []
+    for entry in snapshot.tribe.maps:
+        for key in health.targets_of(entry.network_map):
+            rows.append(hardware_row(entry, key, snapshot.hardware.get((entry.id, key)), now))
+    rows.sort(key=lambda row: (-health.STATE_ORDER.get(row["state"], -1) if row["state"] else 1, row["map"].lower(),
+                               row["name"].lower()))
+    return rows
+
+
+def hardware_parts(reading):
+    """A device's parts as NOMAD's Hardware tab lists them: [{name, what, value, state, state_text, note}]."""
+    parts = []
+    for cpu in reading.cpus:
+        figures = ", ".join(f"{name} {value:.0f}%" for name, value in (("5 s", cpu.five_seconds),
+                                                                      ("1 min", cpu.one_minute),
+                                                                      ("5 min", cpu.five_minutes))
+                            if value is not None)
+        state = health.level(cpu.figure, reading.cpu_limits) or health.UNKNOWN
+        parts.append({"name": cpu.name, "what": "CPU", "value": figures, "state": state,
+                      "note": f"amber from {reading.cpu_limits[0]:.0f}%, red from {reading.cpu_limits[1]:.0f}%"})
+    for pool in reading.pools:
+        state = health.level(pool.percent, reading.memory_limits) or health.UNKNOWN
+        parts.append({"name": pool.name, "what": "Memory", "value": f"{pool.percent:.0f}% of "
+                      f"{pool.total / 2 ** 30:.1f} GB" if pool.percent is not None else "", "state": state,
+                      "note": f"amber from {reading.memory_limits[0]:.0f}%, red from "
+                              f"{reading.memory_limits[1]:.0f}%"})
+    for sensor in reading.sensors:
+        parts.append({"name": sensor.name, "what": health.KIND_TEXT.get(sensor.kind, sensor.kind),
+                      "value": sensor.value_text(), "state": sensor.state, "note": sensor.note})
+    for part in parts:
+        part["state_text"] = health.STATE_TEXT.get(part["state"], part["state"])
+    return parts
+
+
+def hardware_optics(reading, network_map, key):
+    """A device's transceivers as NOMAD's Hardware tab lists them: [{port, state, state_text, dark, description,
+    connects, values: {measure: {text, state, note}}}], in port order."""
+    context = health.port_context(network_map, key)
+    found = []
+    for optic in reading.optics:
+        state = optic.state()
+        description, connects = health.optic_context(context, optic)
+        values = {}
+        for measure, value in optic.values.items():
+            absent = value.state == health.ABSENT
+            limits = value.limits_text(measure)
+            note = "; ".join(part for part in (value.why if value.state in health.PROBLEMS else "",
+                                               f"limits: {limits}" if limits else "") if part)
+            values[measure] = {"text": value.why.capitalize() if absent else health.optic_text(value.value, measure),
+                               "value": None if absent else value.value, "state": value.state, "note": note}
+        found.append({"port": optic.label, "state": state, "dark": optic.dark,
+                      "state_text": health.STATE_TEXT[state] if state in health.PROBLEMS else
+                      "No light" if optic.dark else "OK", "description": description, "connects": connects,
+                      "values": values})
+    return found
+
+
+def hardware(snapshot, device="", now=None):
+    """The Hardware page: every device's row, the hardware changes of the last week, and with device ("map|key")
+    that device's parts and what can be graphed of it."""
+    now = time.time() if now is None else now
+    rows = hardware_rows(snapshot, now)
+    names = {entry.id: entry.name for entry in snapshot.tribe.maps}
+    events = [{"at": row["at"], "map": names[row["map_id"]], "state": row["state"],
+               "state_text": health.STATE_TEXT.get(row["state"], row["state"]), "text": row["text"]}
+              for row in snapshot.hardware_events if row["map_id"] in names]
+    detail = None
+    map_text, _, key = str(device).partition("|")
+    try:
+        map_id = int(map_text)
+    except ValueError:
+        map_id = None
+    entry = next((entry for entry in snapshot.tribe.maps if entry.id == map_id), None)
+    if entry is not None and key in entry.network_map.devices:
+        reading = snapshot.hardware.get((map_id, key))
+        detail = {"map_id": map_id, "key": key, "name": entry.network_map.devices[key].label,
+                  "at": reading.at if reading is not None else None,
+                  "parts": hardware_parts(reading) if reading is not None else [],
+                  "optics": hardware_optics(reading, entry.network_map, key) if reading is not None else [],
+                  "graphs": [{"value": code, "text": text, "metrics": len(health.graph_metrics(reading, code))}
+                             for code, text in HARDWARE_GRAPHS.items()]}
+    counts = {}
+    for row in rows:
+        counts[row["state"] or "unread"] = counts.get(row["state"] or "unread", 0) + 1
+    monitored = monitored_maps(snapshot)
+    return {"devices": rows, "events": events, "detail": detail, "spans": list(SPANS), "counts": counts,
+            "limits": {"cpu": list(health.CPU_LIMITS), "memory": list(health.MEMORY_LIMITS)},
+            "unmonitored": sorted(entry.name for entry in snapshot.tribe.maps if entry.id not in monitored
+                                  and health.targets_of(entry.network_map)),
+            "freshness": freshness(snapshot, now)}
+
+
+def hardware_series(engine, query, now=None):
+    """A device's graph: {"graph", "unit", "series": [{"name", "points"}], "hourly"} from the dashboard's own
+    hardware.db (the Map Watcher's readings, by map ID)."""
+    now = time.time() if now is None else now
+    span = SPANS.get(query.get("span", "24h"), 86400)
+    graph = query.get("graph", "load")
+    if graph not in HARDWARE_GRAPHS:
+        raise KeyError(graph)
+    map_id, key = int(query.get("map", 0)), query.get("device", "")
+    port = query.get("port", "") if graph == health.LIGHT else ""
+    reading = engine.snapshot.hardware.get((map_id, key)) if engine is not None else None
+    metrics = health.graph_metrics(reading, graph, port)
+    start, end = now - span, now
+    hourly = health_history.use_hourly(start, end)
+    store = engine.hardware_history if engine is not None else None
+    series = [{"name": health.graph_series_name(metric, port),
+               "points": store.points(str(map_id), key, metric, start, end, hourly) if store is not None else []}
+              for metric in metrics]
+    return {"graph": graph, "unit": health.GRAPH_UNITS.get(graph, ""), "series": series, "hourly": hourly,
+            "span": query.get("span", "24h"), "port": port}
 
 
 # --------------------------------------------------------------------- VPNs and probes
@@ -747,6 +912,8 @@ def series(history, kind, query, now=None, engine=None):
         points = history.rate_series(int(query.get("map", 0)), query.get("device", ""), query.get("port", ""),
                                      now - span, now)
         return {"kind": "port", "span": query.get("span", "24h"), "points": points}
+    if kind == "hardware":
+        return hardware_series(engine, query, now)
     if kind == "subnet":
         subnet, network = query.get("subnet", ""), query.get("network") or None
         points = history.host_series(subnet, now - span, now, network=network)
@@ -819,6 +986,15 @@ def csv_table(name, snapshot, history=None, engine=None, query=None):
                  row["changed_by"], row["kind_text"], row["outcome_text"], row["user"], row["reason"], row["total"], row["unexpected"],
                  row["seen"], row["seconds"], "yes" if row["self_review"] else "", "yes" if row["quick"] else "",
                  row["notes"]] for row in review_log_rows(snapshot)]
+    elif name == "hardware":
+        header = ["Map", "Site", "Building", "Room", "Name", "Address", "Kind", "Health", "CPU %", "Memory %",
+                  "Hottest", "Fans", "Power supplies", "Transceivers", "Read", "Problems"]
+        body = [[row["map"], row["site"], row["building"], row["room"], row["name"], row["address"], row["kind"],
+                 row["state_text"], row["cpu"], row["memory"], row["hottest_text"], row["fans"], row["power"],
+                 row["optics"], _when(row["at"]), "; ".join(row["problems"])] for row in hardware_rows(snapshot)]
+    elif name == "hardware-events":
+        header = ["When", "Map", "State", "What happened"]
+        body = [[_when(row["at"]), row["map"], row["state_text"], row["text"]] for row in hardware(snapshot)["events"]]
     elif name == "uptime":
         header = ["Map", "Name", "Status", "Uptime 24 h %", "Uptime 7 d %", "Uptime 30 d %"]
         body = [[row["map"], row["name"], STATUS_TEXT[row["status"]], row["uptime_24h"], row["uptime_7d"],
@@ -841,4 +1017,4 @@ def _safe_cell(value):
 
 
 __all__ = ["PAGES", "overview", "devices", "events", "syslog", "traffic", "vpns", "ipam", "hosts", "sites", "topology",
-           "trends", "series", "csv_table", "reviews", "whats_new", "NETWORK_KINDS"]
+           "trends", "series", "csv_table", "reviews", "whats_new", "hardware", "NETWORK_KINDS"]

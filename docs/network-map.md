@@ -349,6 +349,7 @@ The NOMAD Dashboard's map has the same overlays, except Spanning Tree (see [Over
 | **Trunk and Port Problems** | The VLANs tab's checks, on the links |
 | **Link Speed and Status** | Speed as color and thickness; links down at an end, speeds that differ, duplex mismatches |
 | **Utilization and Errors** | While Monitor is on: green, amber over 30% busy, red over 70% or with errors; rates in each link's tooltip |
+| **Hardware Health** | Each device green, amber or red by its hardware (see [Hardware](#hardware)), with its CPU, memory and hottest temperature on its box. Devices not read yet fade. |
 | **Spanning Tree** > a VLAN | Reads its switches, then shows the root bridge and blocking links |
 
 The Highlight VLAN, VRF and Subnet submenus and Spanning Tree list everything on the map. When there are more than 30, the submenu shows a search box over a list that scrolls. Type part of a number or name to narrow the list, then click one or press Enter.
@@ -426,6 +427,26 @@ The **Traffic Graphs** page (under **Capture & Logs**) graphs the traffic on any
 The solid lines are the Map Watcher's readings. They are the same numbers the NOMAD Dashboard graphs. On the Watcher's own computer NOMAD reads them directly, and on other computers a tribe map's readings come through the tribe server, which must be updated to this version. The dashed lines are this computer's readings, shown where the Map Watcher has none. While **Monitor** is on, NOMAD keeps the readings of the same ports for a year. The port you're looking at is also read every 5 seconds while the page shows, so the right-hand end of the graph is live. These live readings are kept on this computer too, so they're still on the graph when you come back to the page. Over 7 days or more, the graph shows each hour's average, with the hour's peak in a dotted line.
 
 The Map Watcher and Monitor keep the history of the ports at both ends of every link. Any other port, such as a bridge-domain or VLAN interface, is only read while the Traffic Graphs page shows it. To keep another port's history all the time, such as a server's port or an internet uplink, tick **Keep Its History** on the Traffic Graphs page. To choose several at once, right-click the device and choose **Tools** > **Ports to Graph...**. The choice is saved with the map, and a tribe map shares it.
+
+## Hardware
+
+The **Hardware** tab shows each switch's, router's and firewall's CPU, memory, temperatures, fans, power supplies and transceivers, read over SNMP. It works with Cisco IOS, IOS XE and NX-OS, Palo Alto, pfSense and Linux, and Aruba controllers.
+
+1. Turn **Monitor** on. While it's on, the hardware is read every 2 minutes. To read it once without monitoring, click **Read Now** on the Hardware tab.
+2. Look at the **Health** column. Red means something is critical, such as a failed fan or power supply, a temperature past the device's critical limit, or CPU at 95% or more. Amber means a warning, such as CPU at 80% or more, memory at 90% or more, or a temperature past the device's warning limit. The cell that's out of line is colored too.
+3. Click a device to see each of its parts below the table, with its reading, its state and its limits. The graph on the right shows the device's CPU and memory over time. Choose **Temperatures**, **Fan Speeds**, **Power** or **Transceiver Light** to graph those instead, and choose how far back to look.
+4. Click the **Transceivers** tab beside **Parts** to see the device's SFPs and QSFPs. Each port has its receive (Rx) and transmit (Tx) power, temperature, voltage and laser bias current, with the port's description and what it connects to on the map. Hover over a reading to see the device's limits for it. Click a port to graph its Rx and Tx power over time.
+5. Double-click a device to show it on the map. **Show on Map** colors every device by its health (the **Hardware Health** overlay).
+
+CPU is the 5-minute average when the device gives one (Cisco), and the last minute's otherwise. A stack or a firewall with several CPUs shows the busiest one, and the details list them all. Temperatures, fans, power supplies and transceivers are judged by the device itself, using its own states and thresholds.
+
+A transceiver with no light coming in shows **No light** and isn't judged on its receive power. This is usually a port with nothing plugged into its far end, or with the far end shut down. A port that is shut down has its laser off, so its transmit power and bias current aren't judged either. A transceiver with light that's too weak or too strong, or that runs too hot, colors the device like any other problem. Transceiver readings come from CISCO-ENTITY-SENSOR-MIB, so they show on Cisco switches and routers whose transceivers support digital optical monitoring. Copper SFPs and optics without digital optical monitoring don't report anything.
+
+Most Cisco IOS and IOS XE devices, and IOL in a lab, only say whether each fan is working, not how fast it spins. Fan speeds show on devices that report them, such as Catalyst 9000 and Nexus switches and Palo Alto firewalls. A power supply bay with nothing in it shows as **Not present** and isn't a problem.
+
+When the hardware changes, for example a fan fails, CPU goes over its limit, a transceiver's light gets weak, or something comes back to normal, a line goes in the Monitor log.
+
+When the Map Watcher monitors the map, it reads the hardware too, and the **From** column says whose reading is showing. The newer one wins. The graph's solid lines are the Map Watcher's readings, and the dashed lines are this computer's, shown where the Watcher has none. On other computers, a tribe map's history comes through the tribe server, which must be updated to this version. The latest readings show on any server.
 
 ## Links that are gone
 

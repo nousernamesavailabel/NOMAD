@@ -1,7 +1,8 @@
 """The NOMAD Dashboard's engine: threads that keep a Snapshot of everything the pages show, and its history.
 
 - The tribe thread syncs the tribe (viewer key) and waits on it for changes.
-- The main thread takes in the Map Watcher's status.db every INGEST_SECONDS, reads the collectors every
+- The main thread takes in the Map Watcher's status.db every INGEST_SECONDS (with its devices' hardware: the latest
+  of each, its changes, and its readings into the dashboard's own hardware.db for graphs), reads the collectors every
   COLLECTOR_SECONDS, counts hosts per subnet every HOST_COUNT_SECONDS, and prunes the history every hour.
 
 Each device's status, since and uptime are the Map Watcher's, as it worked them out last (its summary of each map in
@@ -17,7 +18,7 @@ import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from ..netmap import monitor_record
+from ..netmap import health, health_history, monitor_record
 from . import history as history_module
 from .sources import CollectorView, MapEntry, TribeData, TribeView
 
@@ -30,6 +31,7 @@ PRUNE_SECONDS = 3600
 TRIBE_RETRY_SECONDS = 30
 HOST_TREND_WINDOW = 3600  # Hosts seen in the last hour, for the trend
 UPTIME_SPANS = monitor_record.UPTIME_SPANS
+HARDWARE_EVENT_DAYS = 7  # The hardware changes the Hardware and Events pages show
 MAP, SWEEP, FLOW = "map", "sweep", "flow"
 
 
@@ -47,6 +49,8 @@ class Snapshot:
     uptime: dict = field(default_factory=dict)  # "24h"/"7d"/"30d" -> {(map id, device key): fraction up}, the watcher's
     syslog: dict = field(default_factory=dict)
     flows: dict = field(default_factory=dict)
+    hardware: dict = field(default_factory=dict)  # (map id, device key) -> health.Reading, the watcher's latest
+    hardware_events: list = field(default_factory=list)  # status.db's hardware_events rows, newest first
 
 
 # --------------------------------------------------------------------- Hosts per subnet
@@ -298,6 +302,8 @@ class Engine:
             self.history.set("flow_addresses_at", clock() - 7 * 86400)
             self.history.set("flow_senders_only", 1)
         self.reader = status_reader or StatusReader(watcher_dir() / STATUS_FILE)
+        # The devices' hardware over time (by map ID), for the Hardware page's graphs
+        self.hardware_history = health_history.HealthStore(self.directory / health_history.FILE_NAME, clock)
         self.collectors = collectors or CollectorView(clock=clock)
         self.tribe = tribe or (TribeView(key, self.directory, on_moved, clock) if key is not None else None)
         self.snapshot = Snapshot()
@@ -347,6 +353,7 @@ class Engine:
             thread.join(10)
         self.reader.close()
         self.history.close()
+        self.hardware_history.close()
 
     def run(self):
         while not self.stop_event.is_set():
@@ -405,6 +412,8 @@ class Engine:
             self.history.prune(float(self.settings.get("raw_days", history_module.RAW_DAYS)),
                                float(self.settings.get("hourly_days", history_module.HOURLY_DAYS)),
                                float(self.settings.get("max_gb", history_module.MAX_GB)))
+            self.hardware_history.prune(force=True, keep_maps={str(entry.id) for entry in self.snapshot.tribe.maps}
+                                        if self.snapshot.tribe.synced_at else None)
 
     def ingest(self):
         """Take in what the Map Watcher has found since last time."""
@@ -443,6 +452,7 @@ class Engine:
             statuses, uptime = statuses_with_summaries(self.reader.statuses(), self.reader.summaries(),
                                                        self.clock())
             tunnels = {(row["map_id"], row["device"]): row for row in self.reader.tunnels()}
+            hardware, hardware_events = self.read_hardware()
             watcher = {"available": True, "error": "", "monitor_at": meta.get("monitor_at", 0),
                        "sweep_at": meta.get("sweep_at", 0), **(meta.get("monitor") or {})}
         except Exception as error:  # No Map Watcher here (yet), or it isn't monitoring
@@ -456,13 +466,48 @@ class Engine:
                                   for key, row in statuses.items())),
                      tuple(sorted((key, row["at"]) for key, row in tunnels.items())),
                      tuple(sorted((name, key, round(value, 4)) for name, values in uptime.items()
-                                  for key, value in values.items())))
+                                  for key, value in values.items())),
+                     tuple(sorted((key, reading.at) for key, reading in hardware.items())),
+                     hardware_events[0]["id"] if hardware_events else 0)
         if changes or gaps or rates or signature != self.last_status_signature or not self.snapshot.watcher.get(
                 "available"):
             self.last_status_signature = signature
             self.publish(statuses=statuses, tunnels=tunnels, watcher=watcher, rates=latest, uptime=uptime,
+                         hardware=hardware, hardware_events=hardware_events,
                          peaks=self.history.peak_rates(self.clock() - 86400) if rates or not self.snapshot.peaks
                          else self.snapshot.peaks)
+
+    def read_hardware(self):
+        """({(map id, device key): health.Reading}, [hardware change rows]) as the Map Watcher has them, its readings
+        since last time taken into hardware.db. What was read before when they can't be read (the monitoring's
+        statuses still show)."""
+        try:
+            self.ingest_hardware()
+            hardware = {}
+            for row in self.reader.hardware():
+                reading = health.Reading.from_json(row["data"])
+                if reading is not None:
+                    hardware[(row["map_id"], row["device"])] = reading
+            return hardware, self.reader.hardware_events(self.clock() - HARDWARE_EVENT_DAYS * 86400, 1000)
+        except Exception as error:
+            log.debug("Couldn't read the Map Watcher's hardware readings: %s", error)
+            return self.snapshot.hardware, self.snapshot.hardware_events
+
+    def ingest_hardware(self):
+        """The Map Watcher's hardware readings since last time, into the dashboard's hardware.db (by map ID)."""
+        last = int(self.history.get("watcher_hardware_id"))
+        rows = self.reader.hardware_values_after(last)
+        if not rows and last and self.reader.newest_hardware_value() < last:  # Its status.db was made again
+            self.history.set("watcher_hardware_id", 0)
+            rows = self.reader.hardware_values_after(0)
+        by_map = {}
+        for row in rows:
+            by_map.setdefault(row["map_id"], []).append({"device": row["device"], "metric": row["metric"],
+                                                         "at": row["at"], "value": row["value"]})
+        for map_id, values in by_map.items():
+            self.hardware_history.add(str(map_id), values)
+        if rows:
+            self.history.set("watcher_hardware_id", rows[-1]["id"])
 
     def read_collectors(self):
         syslog = self.collectors.read_syslog()
