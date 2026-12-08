@@ -112,10 +112,11 @@ def test_enter_opens_first_search_result(nav, opening, key):
         QTest.mouseClick(nav.pages_button, Qt.LeftButton)
     assert nav.panel.isVisible()
     assert QApplication.focusWidget() is nav.search
-    QTest.keyClicks(nav.search, "trace")
+    QTest.keyClicks(nav.search, "tracer")
     QTest.keyClick(nav.search, key)
     assert nav.title(nav.currentWidget()) == "Traceroute"
     assert not nav.panel.isVisible()
+    assert nav.search.text() == ""
 
 
 def test_enter_uses_first_visible_tool_in_drawer_order(nav):
@@ -283,3 +284,96 @@ def test_recent_tools_on_the_rail_can_be_turned_off(nav, tmp_path):
     nav.restore_settings(settings)
     assert not nav.recent_on_rail and rail(nav) == [("Interfaces", True)]
     assert nav.recent[0] == "Ping"  # Still in the drawer's Recent
+
+
+TOOLS = [("Interfaces", "This Computer"), ("Terminal", "Connect & Transfer"), ("SCP", "Connect & Transfer"),
+         ("TFTP", "Connect & Transfer"), ("Wake-on-LAN", "Connect & Transfer"), ("Sweep", "Discover"),
+         ("MAC Finder", "Discover"), ("Ping", "Diagnostics: Connectivity & Performance"),
+         ("Traceroute", "Diagnostics: Connectivity & Performance"), ("iperf", "Diagnostics: Connectivity & Performance"),
+         ("DNS Lookup", "Diagnostics: DNS & Web"), ("Web Check", "Diagnostics: DNS & Web"),
+         ("Network Map", "Network Management"), ("IP Addresses", "Network Management"),
+         ("ACLs & Route Maps", "Network Management"), ("NetFlow Config", "Network Management"),
+         ("ARP", "This Computer"), ("NetFlow", "Capture & Logs")]
+
+
+@pytest.mark.parametrize("query, best", [
+    ("ip", "IP Addresses"),  # A whole word of the name beats the start of "iperf"
+    ("map", "Network Map"),
+    ("nm", "Network Map"),  # Initials
+    ("route map", "ACLs & Route Maps"),
+    ("map route", "ACLs & Route Maps"),  # Words in any order
+    ("transfer file", "SCP"),
+    ("mac", "MAC Finder"),
+    ("flow", "NetFlow"),  # Inside a name; the shorter name first
+    ("wake on", "Wake-on-LAN"),
+    ("pnig", "Ping"),  # Typos, when nothing fits as typed
+    ("tracerote", "Traceroute"),
+    ("netlfow", "NetFlow"),
+    ("bandwith", "iperf"),
+])
+def test_search_ranks_the_best_tool_first(query, best):
+    from nomad.ui.navigation import rank_tools
+    assert rank_tools(query, TOOLS)[0] == best
+
+
+def test_search_needs_every_word_and_no_loose_letters():
+    from nomad.ui.navigation import rank_tools
+    assert rank_tools("route map", TOOLS) == ["ACLs & Route Maps"]  # Network Map isn't about routes
+    assert "Interfaces" not in rank_tools("tion", TOOLS)  # Inside other words only counts in the name
+    assert rank_tools("dns", TOOLS)[:2] == ["DNS Lookup", "Web Check"]  # The section counts, after the name
+    assert rank_tools("zzz", TOOLS) == [] and rank_tools(" & ", TOOLS) == []
+
+
+def test_results_are_ranked_and_the_best_is_highlighted(nav):
+    nav.add_section("Network Management")
+    nav.add_page(QWidget(), "IP Addresses")
+    nav.open_search()
+    nav.search.setText("ip")
+    shown = [nav.drawer_list.item(row).text() for row in range(nav.drawer_list.count())]
+    assert shown == ["IP Addresses", "iperf", "Interfaces"]  # No section headings while searching
+    assert nav.drawer_list.currentItem().text() == "IP Addresses"
+    assert nav.drawer_list.item(1).toolTip() == "Diagnostics"
+
+
+def test_arrow_keys_choose_the_result_enter_opens(nav):
+    nav.add_section("Network Management")
+    nav.add_page(QWidget(), "IP Addresses")
+    nav.open_search()
+    nav.search.setText("ip")
+    QTest.keyClick(nav.search, Qt.Key_Down)
+    assert nav.drawer_list.currentItem().text() == "iperf"
+    QTest.keyClick(nav.search, Qt.Key_Down)
+    QTest.keyClick(nav.search, Qt.Key_Down)  # Stops at the last
+    assert nav.drawer_list.currentItem().text() == "Interfaces"
+    QTest.keyClick(nav.search, Qt.Key_Up)
+    assert QApplication.focusWidget() is nav.search  # Typing carries on
+    QTest.keyClick(nav.search, Qt.Key_Return)
+    assert nav.title(nav.currentWidget()) == "iperf"
+
+
+@pytest.mark.parametrize("closing", ["escape", "outside click", "close button", "tool chosen"])
+def test_closing_the_drawer_empties_the_search(nav, closing):
+    nav.open_search()
+    nav.search.setText("ping")
+    if closing == "escape":
+        QTest.keyClick(nav.search, Qt.Key_Escape)
+    elif closing == "outside click":
+        QTest.mouseClick(nav.currentWidget(), Qt.LeftButton)
+    elif closing == "close button":
+        nav.hide_button.click()
+    else:
+        nav.activate_current()
+    assert not nav.panel.isVisible()
+    assert nav.search.text() == ""
+    nav.open_drawer()
+    headers = [nav.drawer_list.item(row).data(SECTION_ROLE) for row in range(nav.drawer_list.count())
+               if nav.drawer_list.item(row).data(PAGE_ROLE) is None]
+    assert headers == ["Favorites", "Recent", "This Computer", "Diagnostics"]  # The whole list again
+
+
+def test_a_drawer_kept_open_keeps_its_search(nav):
+    nav.set_sidebar_visible(True)
+    nav.search.setText("ping")
+    nav.activate_current()
+    assert nav.title(nav.currentWidget()) == "Ping"
+    assert nav.panel.isVisible() and nav.search.text() == "ping"

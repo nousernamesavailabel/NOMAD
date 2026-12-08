@@ -1,4 +1,6 @@
 """Tool navigation: favorites rail, searchable drawer, and persistent page stack."""
+import re
+
 from PyQt5.QtCore import QEvent, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence, QPen
 from PyQt5.QtWidgets import QAbstractItemView, QHBoxLayout, QListWidget, QListWidgetItem, QMenu, QShortcut, \
@@ -14,6 +16,124 @@ HEADER_PADDING = 12  # Left indent of a heading's text
 HEADER_GAP = 10  # Space above each heading after the first, separating the sections
 HEADER_MARGIN = 6  # Space above and below a heading's text inside its band
 RAIL_PINNED_ROLE = Qt.UserRole + 2  # On the rail: True for a pinned favorite, False for a recently used tool
+
+# Other words people use for each tool, so Ctrl+K finds it by what it does as well as by its name
+TOOL_KEYWORDS = {
+    "Interfaces": "adapter nic ip configuration ipconfig address gateway ethernet wifi wireless static",
+    "Routing Table": "routes route print default gateway",
+    "ARP": "neighbors mac address cache",
+    "Connections": "netstat sockets tcp udp listening established processes",
+    "Network Reset": "winsock flush dns release renew repair fix",
+    "Terminal": "ssh telnet serial console putty cli session",
+    "SCP": "file transfer ssh sftp copy upload download",
+    "RDP": "remote desktop mstsc windows",
+    "TFTP": "file transfer firmware image upload download",
+    "Wake-on-LAN": "wol magic packet power wake",
+    "Sweep": "ping scan subnet range hosts alive discover",
+    "Switch Port": "cdp lldp neighbor which switch port plugged",
+    "MAC Finder": "mac address table locate trace switch port find where plugged",
+    "DHCP Servers": "dhcp rogue offer lease",
+    "SNMP Walk": "snmp mib oid get walk browse",
+    "Ping": "icmp echo reachability reachable",
+    "Latency": "jitter packet loss rtt delay",
+    "Traceroute": "tracert path hops route",
+    "MTU": "fragmentation packet size jumbo",
+    "Ports": "scan tcp open port check",
+    "iperf": "bandwidth throughput speed test",
+    "DNS Lookup": "nslookup dig resolve name records reverse ptr mx",
+    "DNS Servers": "dns benchmark speed resolver",
+    "Web Check": "http https url certificate tls ssl website",
+    "Network Map": "topology snmp crawl diagram devices cdp lldp",
+    "IP Addresses": "ipam subnets address management allocate",
+    "VLANs": "vlan trunk switchport",
+    "Subnet Placement": "vrf move subnets advertised",
+    "SNMP Config": "snmp community snmpv3 config builder",
+    "NetFlow Config": "netflow flow exporter monitor record config",
+    "ACLs & Route Maps": "acl access lists prefix lists route maps filter policy",
+    "VPNs": "vpn ipsec ikev2 tunnel crypto pki certificate",
+    "Assets": "inventory hardware serial numbers models ios versions software rma asset tags",
+    "Ansible Inventory": "ansible playbook hosts yaml ini export automation",
+    "Packet Capture": "pcap wireshark sniff capture packets pktmon",
+    "Port Mirroring": "span rspan erspan mirror monitor session",
+    "Syslog": "logs messages syslog collector events",
+    "NetFlow": "flows traffic top talkers collector",
+    "Traffic Graphs": "bandwidth utilization interface graph counters snmp",
+    "Subnet Calculator": "cidr netmask mask wildcard subnetting calculator",
+    "Editor": "notepad text config compare diff backup archive running startup standard compliance",
+}
+
+
+def search_words(text):
+    """Lowercase words, with punctuation as a break ("Wake-on-LAN" is wake, on, lan)."""
+    return [word for word in re.split(r"[^0-9a-z]+", text.casefold()) if word]
+
+
+def typo_distance(first, second):
+    """Edits to turn one word into the other, counting two swapped letters as one."""
+    previous2, previous = None, list(range(len(second) + 1))
+    for i, a in enumerate(first, 1):
+        row = [i] + [0] * len(second)
+        for j, b in enumerate(second, 1):
+            row[j] = min(previous[j] + 1, row[j - 1] + 1, previous[j - 1] + (a != b))
+            if i > 1 and j > 1 and a == second[j - 2] and first[i - 2] == b:
+                row[j] = min(row[j], previous2[j - 2] + 1)
+        previous2, previous = previous, row
+    return previous[-1]
+
+
+def word_score(word, title, section, keywords):
+    """How well one searched word fits a tool: its name first, then other words for it, then its section.
+    0 when it doesn't fit."""
+    names = search_words(title)
+    joined = "".join(names)
+    if joined.startswith(word):  # "trace" -> Traceroute, "wake on" -> Wake-on-LAN
+        score = 100
+    elif any(name.startswith(word) for name in names):  # "map" -> Network Map
+        score = 80
+    elif len(word) > 1 and "".join(name[0] for name in names).startswith(word):  # "nm" -> Network Map
+        score = 70
+    elif len(word) > 2 and word in joined:  # "flow" -> NetFlow
+        score = 50
+    elif any(term.startswith(word) for term in search_words(keywords)):
+        score = 40 + 5 * (word in search_words(keywords))
+    elif any(term.startswith(word) for term in search_words(section)):
+        score = 20
+    else:
+        return 0
+    return score + 5 * (word in names)  # A whole word of the name beats the start of a longer one
+
+
+def close_to(word, terms):
+    """A small typo: one wrong, missing, extra or swapped letter (two in long words), in a word or its start."""
+    if len(word) < 4:
+        return False
+    allowed = 1 if len(word) < 7 else 2
+    return any(typo_distance(word, term) <= allowed or typo_distance(word, term[:len(word)]) <= allowed
+               for term in terms)
+
+
+def rank_tools(query, tools, keywords=None):
+    """The tools (title, section) that fit every searched word, in any order, best first. Ties go to the shorter
+    name ("flow" -> NetFlow before NetFlow Config), then the list's own order. If none fit, tools that would fit
+    but for a typo, a typo in the name before one in its other words."""
+    keywords = TOOL_KEYWORDS if keywords is None else keywords
+    query_words = search_words(query)
+    if not query_words:
+        return []
+    ranked = []
+    for order, (title, section) in enumerate(tools):
+        scores = [word_score(word, title, section, keywords.get(title, "")) for word in query_words]
+        if all(scores):
+            ranked.append((-sum(scores), len("".join(search_words(title))), order, title))
+    if not ranked:
+        for order, (title, section) in enumerate(tools):
+            names = search_words(title) + ["".join(search_words(title))]
+            others = search_words(keywords.get(title, ""))
+            scores = [word_score(word, title, section, keywords.get(title, ""))
+                      or 15 * close_to(word, names) or 10 * close_to(word, others) for word in query_words]
+            if all(scores):
+                ranked.append((-sum(scores), len(names[-1]), order, title))
+    return [entry[-1] for entry in sorted(ranked)]
 
 
 def header_font(base):
@@ -433,7 +553,11 @@ class Navigator(SidebarNavigator):
             if (event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter)
                     and self.panel.isVisible() and isinstance(watched, QWidget)
                     and (watched is self.panel or self.panel.isAncestorOf(watched))):
-                self.activate_first()
+                self.activate_current()
+                return True
+            if (event.type() == QEvent.KeyPress and watched is self.search
+                    and event.key() in (Qt.Key_Down, Qt.Key_Up, Qt.Key_PageDown, Qt.Key_PageUp)):
+                self.move_highlight(1 if event.key() in (Qt.Key_Down, Qt.Key_PageDown) else -1)
                 return True
             if (event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape and self.drawer_open
                     and not self.sidebar_visible() and isinstance(watched, QWidget)
@@ -464,6 +588,10 @@ class Navigator(SidebarNavigator):
         self.keep_open.blockSignals(True)
         self.keep_open.setChecked(bool(visible))
         self.keep_open.blockSignals(False)
+        if not visible:
+            self.search.blockSignals(True)  # Filled just below
+            self.search.clear()
+            self.search.blockSignals(False)
         self.fill_drawer()
         self.apply_navigation()
         self.sidebarToggled.emit(bool(visible))
@@ -480,9 +608,11 @@ class Navigator(SidebarNavigator):
         self.search.selectAll()
 
     def close_drawer(self):
+        """Closes the drawer (unless it's kept open) and empties the search, so it opens fresh next time."""
         if not self.sidebar_visible():
             self.drawer_open = False
             self.apply_navigation()
+            self.search.clear()
 
     def dismiss_drawer(self):
         self.set_sidebar_visible(False)
@@ -516,51 +646,85 @@ class Navigator(SidebarNavigator):
                 self.activate_item(item)
                 return
 
+    def activate_current(self):
+        """Enter: the highlighted tool (the best search result, or one moved to with the arrow keys), else the
+        first."""
+        item = self.drawer_list.currentItem()
+        if item is not None and item.data(PAGE_ROLE) is not None and not item.isHidden():
+            self.activate_item(item)
+        else:
+            self.activate_first()
+
+    def move_highlight(self, step):
+        """Up and Down in the search box move through the tools in the list below it."""
+        rows = [row for row in range(self.drawer_list.count())
+                if self.drawer_list.item(row).data(PAGE_ROLE) is not None and not self.drawer_list.item(row).isHidden()]
+        if not rows:
+            return
+        current = self.drawer_list.currentRow()
+        if current in rows:
+            position = max(0, min(len(rows) - 1, rows.index(current) + step))
+        else:
+            position = 0 if step > 0 else len(rows) - 1
+        self.drawer_list.setCurrentRow(rows[position])
+        self.drawer_list.scrollToItem(self.drawer_list.currentItem())
+
     def fill_drawer(self):
-        query = self.search.text().strip().casefold()
-        aliases = {"iperf": "bandwidth throughput", "SCP": "file transfer ssh", "RDP": "remote desktop mstsc windows",
-                   "TFTP": "file transfer firmware",
-                   "Network Map": "topology snmp", "Interfaces": "adapter nic ip configuration",
-                   "ARP": "neighbors mac",
-                   "MAC Finder": "mac address table locate trace switch port find where plugged", "Ports": "scan tcp", "DNS Servers": "dns benchmark",
-                   "Ansible Inventory": "ansible playbook hosts yaml ini export automation",
-                   "Editor": "notepad text config compare diff backup archive running startup standard compliance",
-                   "Assets": "inventory hardware serial numbers models ios versions software rma asset tags"}
+        query = self.search.text()
         self.drawer_list.clear()
-        if not query:
-            for heading, titles in (("Favorites", self.favorites), ("Recent", self.recent)):
-                header = QListWidgetItem(heading.upper())
-                header.setFlags(Qt.ItemIsEnabled)
-                header.setData(SECTION_ROLE, heading)
-                header.setToolTip(heading + " — click to expand or collapse")
-                self.drawer_list.addItem(header)
-                if heading in self.collapsed_sections:
-                    continue
-                for title in titles:
-                    for row in self.page_rows():
-                        source = self.sidebar.item(row)
-                        if source.text() == title:
-                            item = QListWidgetItem(title)
-                            item.setIcon(source.icon())
-                            item.setData(PAGE_ROLE, source.data(PAGE_ROLE))
-                            self.drawer_list.addItem(item)
-        heading, visible = None, False
+        if search_words(query):
+            self.fill_search_results(query)
+            return
+        for heading, titles in (("Favorites", self.favorites), ("Recent", self.recent)):
+            header = QListWidgetItem(heading.upper())
+            header.setFlags(Qt.ItemIsEnabled)
+            header.setData(SECTION_ROLE, heading)
+            header.setToolTip(heading + " — click to expand or collapse")
+            self.drawer_list.addItem(header)
+            if heading in self.collapsed_sections:
+                continue
+            for title in titles:
+                for row in self.page_rows():
+                    source = self.sidebar.item(row)
+                    if source.text() == title:
+                        item = QListWidgetItem(title)
+                        item.setIcon(source.icon())
+                        item.setData(PAGE_ROLE, source.data(PAGE_ROLE))
+                        self.drawer_list.addItem(item)
         for row in range(self.sidebar.count()):
+            item = self.sidebar.item(row)
+            item.setHidden(item.data(PAGE_ROLE) is not None and self.sections[item.text()] in self.collapsed_sections)
+            if not item.isHidden():
+                self.drawer_list.addItem(QListWidgetItem(item))
+        self.position_drawer()
+
+    def fill_search_results(self, query):
+        """Searching: the tools that fit, best first, with the best one highlighted for Enter. Sections are left
+        out, so the order is the ranking; each tool's section shows when the mouse is over it."""
+        tools = [(self.sidebar.item(row).text(), self.sections[self.sidebar.item(row).text()])
+                 for row in self.page_rows()]
+        matches = rank_tools(query, tools)
+        found = set(matches)
+        heading, visible = None, False
+        for row in range(self.sidebar.count()):  # The registry shows the matches too, under their sections
             item = self.sidebar.item(row)
             if item.data(PAGE_ROLE) is None:
                 if heading is not None:
                     heading.setHidden(not visible)
                 heading, visible = item, False
             else:
-                match = query in (item.text() + " " + self.sections[item.text()] + " " + aliases.get(item.text(), "")).casefold()
-                item.setHidden(not match or (not query and self.sections[item.text()] in self.collapsed_sections))
-                visible |= match
+                item.setHidden(item.text() not in found)
+                visible |= item.text() in found
         if heading is not None:
             heading.setHidden(not visible)
-        for row in range(self.sidebar.count()):
-            source = self.sidebar.item(row)
-            if not source.isHidden():
-                self.drawer_list.addItem(QListWidgetItem(source))
+        for title in matches:
+            source = self.sidebar.item(next(row for row in self.page_rows() if self.sidebar.item(row).text() == title))
+            item = QListWidgetItem(source.icon(), title)
+            item.setData(PAGE_ROLE, source.data(PAGE_ROLE))
+            item.setToolTip(self.sections[title])
+            self.drawer_list.addItem(item)
+        if matches:
+            self.drawer_list.setCurrentRow(0)
         self.position_drawer()
 
     def rail_recent(self):

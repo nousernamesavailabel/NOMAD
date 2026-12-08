@@ -7,6 +7,8 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 ## [2.22.0] - 2026-12-08
 
 - **Changed:** the Map Watcher service can be installed before there are any maps. With **Take up new maps by themselves** ticked, it watches new tribe maps as they're shared and monitors maps made on this computer (given to it while NOMAD runs as administrator).
+- **Changed:** tool search (Ctrl+K) ranks the best match first and highlights it for Enter. Words can be typed in any order, small typos still find the tool, and every tool can be found by what it does. Use the Up and Down arrow keys to choose another result.
+- **Changed:** the tool search box is emptied when the drawer closes, so the next Ctrl+K shows the full list.
 
 ## [2.21.2] - 2026-12-08
 

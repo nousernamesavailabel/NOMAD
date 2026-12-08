@@ -19,7 +19,7 @@ This guide describes each page in NOMAD and how to move between them. The bigger
 
 ### Find a tool
 
-- **Ctrl+K** opens tool search. Try "bandwidth" or "file transfer".
+- **Ctrl+K** opens tool search. Type part of a tool's name or what it does, such as "bandwidth" or "file transfer". The words can be in any order, and a small typo still finds the tool. The best match is at the top and is highlighted. Press **Enter** to open it, or use the **Up** and **Down** arrow keys to choose another first.
 - The **favorites rail** on the left switches tools. Hover over an icon for its name. The selected tool is highlighted in green.
 - The **Tools drawer** has the full list: favorites, recent tools and collapsible categories.
 - **Ctrl+Tab** and **Ctrl+Shift+Tab** move between all tools.
@@ -34,7 +34,7 @@ This guide describes each page in NOMAD and how to move between them. The bigger
 
 ### Tools drawer
 
-The drawer closes when you choose a tool, click outside it or press Escape. To keep it open, choose **Keep drawer open**, **View** > **Keep Tool Drawer Open**, or press **Ctrl+B**. The preference is saved.
+The drawer closes when you choose a tool, click outside it or press Escape, and the search box is emptied for next time. To keep it open, choose **Keep drawer open**, **View** > **Keep Tool Drawer Open**, or press **Ctrl+B**. The preference is saved.
 
 ### Pop a tool out to its own window
 
