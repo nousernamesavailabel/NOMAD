@@ -10,6 +10,7 @@ from PyQt5.QtWidgets import QAbstractItemView, QComboBox, QFormLayout, QGroupBox
 
 from ..dnsclient import RCODE_MEANINGS, benchmark_server, forward_reverse
 from ..lookup import HOSTNAME_PATTERN
+from .busy import label_spinner
 from .common import ColumnFitter, SortableTableItem, StoppableThread, format_ms, release_thread, run_in_background, \
     set_hint, set_invalid
 from .name_lookup import resolve_now
@@ -321,6 +322,7 @@ class DnsServersTab(QWidget):
         self.dns_worker.finished.connect(self.on_dns_finished)
         self.dns_worker.start()
         self.window.set_busy("dns_test", "Testing DNS servers")
+        label_spinner(self.dns_status).start()
         self.update_buttons()
 
     def show_dns_result(self, result):
@@ -359,6 +361,7 @@ class DnsServersTab(QWidget):
         self.dns_worker.deleteLater()
         self.dns_worker = None
         self.window.clear_busy("dns_test")
+        label_spinner(self.dns_status).stop()
         self.dns_table.sortByColumn(COL_AVERAGE, Qt.AscendingOrder)
         fastest = self.dns_table.item(0, COL_AVERAGE)
         if stopped:
@@ -386,7 +389,8 @@ class DnsServersTab(QWidget):
         self.fr_table.setRowCount(0)
         set_hint(self.fr_status, f"Checking {name} on {server}...", "info")
         run_in_background(lambda: forward_reverse(name, server, self.dns_timeout_input.value()),
-                          lambda result: self.show_forward_reverse(name, result), self.forward_reverse_failed)
+                          lambda result: self.show_forward_reverse(name, result), self.forward_reverse_failed,
+                          busy=(self.fr_table, f"Checking {name} on {server}..."))
 
     def show_forward_reverse(self, name, result):
         self.fr_button.setEnabled(True)

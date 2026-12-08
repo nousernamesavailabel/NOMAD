@@ -37,6 +37,7 @@ from ..netmap.vpnstatus import DOWN, ERROR, GOOD, INFO, NEGOTIATING, UNKNOWN, UP
 from ..exporting import NO_PROGRESS, saving
 from ..terminal.files import NOT_IN_WINDOWS_NAMES, WINDOWS_DEVICE_NAMES
 from ..terminal.sessions import SSH
+from .busy import label_spinner
 from .common import StoppableThread, local_address_toward, read_only_table, release_thread, set_hint
 from .export_progress import error_text, run_export
 from .session_send import SessionSender
@@ -3136,11 +3137,13 @@ class VpnTab(QWidget):
         busy = getattr(self.window, "set_busy", None)
         if busy is not None:
             busy("vpns", text)
+        label_spinner(self.status_label).start()
 
     def clear_busy(self):
         clear = getattr(self.window, "clear_busy", None)
         if clear is not None:
             clear("vpns")
+        label_spinner(self.status_label).stop()
 
     def stop(self):
         for thread in (self.reader, self.sender, self.actor, self.pki):

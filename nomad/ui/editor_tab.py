@@ -25,6 +25,7 @@ from ..ipam.client import IpamError, OldServerError
 from ..system import account_name, app_data_dir, replace_file
 from .backup_logins_sync import UPDATE_LINK, BackupLoginSync
 from .code_editor import CISCO, LANGUAGE_NAMES, PANOS, PLAIN, XML, CodeEditor, FindBar, language_for
+from .busy import label_spinner
 from .common import add_action, release_thread, run_in_background, set_hint
 from .compare_view import CompareView
 from .config_review import AcknowledgeDialog, ReviewController, ReviewLogDialog, ReviewSettingsDialog, \
@@ -275,6 +276,7 @@ class EditorTab(QWidget):
         self.jobs[job] = (done, failed)
         if busy:
             self.status(busy)
+            label_spinner(self.status_label).start(job)
 
         def task():
             try:
@@ -288,6 +290,7 @@ class EditorTab(QWidget):
     def job_done(self, outcome):
         job, result, error = outcome
         done, failed = self.jobs.pop(job, (None, None))
+        label_spinner(self.status_label).stop(job)
         if error is not None:
             if failed is not None:
                 failed(error)

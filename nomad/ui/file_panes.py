@@ -489,7 +489,8 @@ class LocalPane(FilePane):
         self.status.setText("Listing...")
         # Off the UI thread: a slow network share or a drive that's gone mustn't freeze the window
         run_in_background(lambda: read_folder(path), lambda entries: done(path, entries),
-                          lambda error: done(path, f"Can't open {path}: {getattr(error, 'strerror', None) or error}"))
+                          lambda error: done(path, f"Can't open {path}: {getattr(error, 'strerror', None) or error}"),
+                          busy=(self.list, f"Listing {path}..."))
 
     def icon_for(self, entry):
         if not self.path:

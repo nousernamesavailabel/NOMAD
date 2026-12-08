@@ -136,7 +136,8 @@ class NeighborsTab(QWidget):
         self.loading = True
         self.refresh_button.setEnabled(False)
         self.window.set_busy("arp", "Reading the ARP table")
-        run_in_background(load_neighbors, self.on_loaded, self.on_load_failed)
+        run_in_background(load_neighbors, self.on_loaded, self.on_load_failed,
+                          busy=(self.table, "Reading the ARP table..."))
 
     def on_loaded(self, table_data):
         self.loading = False

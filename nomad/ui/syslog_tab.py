@@ -327,7 +327,8 @@ class SyslogTab(QWidget):
         self.search_button.setText("Searching...")
         self.update_buttons()
         run_in_background(lambda: source.search(text, severity, start=start, limit=HISTORY_LIMIT),
-                          self.on_history, self.on_history_failed)
+                          self.on_history, self.on_history_failed,
+                          busy=(self.table, "Searching the kept messages..."))
 
     def on_history(self, messages):
         self.searching = False

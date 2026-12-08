@@ -139,7 +139,9 @@ class ConnectionsTab(QWidget):
         if self.loading:
             return
         self.loading = True
-        run_in_background(list_connections, self.on_loaded, self.on_load_failed)
+        # The veil only while there's nothing to show yet: the timer's reloads leave the table in view
+        run_in_background(list_connections, self.on_loaded, self.on_load_failed,
+                          busy=None if self.connections else (self.table, "Reading the connection table..."))
 
     def on_loaded(self, connections):
         self.loading = False

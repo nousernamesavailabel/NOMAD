@@ -50,6 +50,7 @@ from ..resolve import is_host_name
 from ..terminal.sessions import SSH
 from .acl_dialogs import AddressPicker, ApplyDialog, DevicePicker, ImportDialog, NewAclDialog, RuleDialog, \
     TextDialog, severity_color
+from .busy import label_spinner
 from .common import StoppableThread, local_address_toward, read_only_table, release_thread, set_hint
 from .name_lookup import resolve_now
 from .policy_dialogs import NewPolicyDialog
@@ -2830,11 +2831,13 @@ class AclTab(QWidget):
         busy = getattr(self.window, "set_busy", None)
         if busy is not None:
             busy("acls", text)
+        label_spinner(self.status_label).start()
 
     def clear_busy(self):
         clear = getattr(self.window, "clear_busy", None)
         if clear is not None:
             clear("acls")
+        label_spinner(self.status_label).stop()
 
     def stop(self):
         for thread in (self.reader, self.sender_thread):

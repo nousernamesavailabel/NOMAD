@@ -11,6 +11,7 @@ from ..snmp import SYSTEM, VERSIONS, WALK_PRESETS, SnmpClient, SnmpError, commun
     interface_summary, oid_name, oid_text, parse_oid
 from ..snmpv3 import AUTH_NAMES, PRIV_NAMES, V3User, is_v3
 from ..exporting import write_csv
+from .busy import label_spinner
 from .common import SortableTableItem, StoppableThread, release_thread, set_hint, set_invalid
 from .export_progress import error_text, run_export
 from .theme import COLORS, accent_button
@@ -351,6 +352,7 @@ class SnmpTab(QWidget):
         self.worker.finished.connect(self.on_thread_finished)
         self.worker.start()
         self.window.set_busy("snmp", f"Reading SNMP from {host}")
+        label_spinner(self.status_label).start()
         self.update_buttons()
 
     def stop(self):
@@ -368,6 +370,7 @@ class SnmpTab(QWidget):
         self.worker.deleteLater()
         self.worker = None
         self.window.clear_busy("snmp")
+        label_spinner(self.status_label).stop()
         self.update_buttons()
 
     def show_mode(self, mode):

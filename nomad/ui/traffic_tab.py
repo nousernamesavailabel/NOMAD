@@ -82,6 +82,7 @@ class TrafficTab(QWidget):
         self.generation = 0  # Answers to an earlier question are dropped
         self.history = traffic_history.PortHistory()
         self.history_of = None  # (map record, device key, port key) the history is of
+        self.history_span = None  # The span it covers
         self.indexes = {}  # Device key -> {port key: ifIndex}, read for the live readings
         self.live = collections.deque(maxlen=LIVE_KEPT)  # (time, in b/s, out b/s) of the port chosen
         self.live_where = None  # (device key, port) the live readings are of
@@ -338,18 +339,22 @@ class TrafficTab(QWidget):
         start, end = traffic_history.span_range(self.span)
         self.generation += 1
         generation, where = self.generation, (record, key, port_key(port))
+        span = self.span
+        # The veil when what's shown is of another port or time (the timer's re-reads leave the graph in view)
+        same = (where, span) == (self.history_of, self.history_span)
+        busy = None if same else (self.graph, "Reading the port's history...")
 
         def fetch():
-            return generation, where, traffic_history.history_for(record, key, port, start, end, maps=maps,
-                                                                  map_id=map_id)
+            return generation, where, span, traffic_history.history_for(record, key, port, start, end, maps=maps,
+                                                                        map_id=map_id)
 
-        run_in_background(fetch, self.on_history, self.on_history_failed)
+        run_in_background(fetch, self.on_history, self.on_history_failed, busy=busy)
 
     def on_history(self, result):
-        generation, where, history = result
+        generation, where, span, history = result
         if generation != self.generation:
             return
-        self.history, self.history_of = history, where
+        self.history, self.history_of, self.history_span = history, where, span
         self.redraw()
         self.update_source_label()
 

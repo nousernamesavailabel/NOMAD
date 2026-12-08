@@ -29,6 +29,7 @@ from ..netmap.model import ROUTER, SWITCH, port_key, port_sort_key
 from ..netmap.vlans import ERROR, INFO, WARNING, port_info
 from ..oui import format_mac, normalize_mac
 from ..resolve import is_host_name
+from .busy import label_spinner
 from .common import StoppableThread, local_address_toward, read_only_table, release_thread, set_hint
 from .name_lookup import resolve_now
 from .session_send import SessionSender
@@ -1707,11 +1708,13 @@ class MirrorTab(QWidget):
         busy = getattr(self.window, "set_busy", None)
         if busy is not None:
             busy("mirror", text)
+        label_spinner(self.status_label).start()
 
     def clear_busy(self):
         clear = getattr(self.window, "clear_busy", None)
         if clear is not None:
             clear("mirror")
+        label_spinner(self.status_label).stop()
 
     def stop(self):
         for thread in (self.reader, self.pusher_thread):

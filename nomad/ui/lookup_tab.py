@@ -114,8 +114,10 @@ class LookupTab(QWidget):
         self.lookup_button.setEnabled(False)
         self.table.setRowCount(0)
         via = f" via {server.strip()}" if server.strip() else ""
-        set_hint(self.status_label, f"Looking up {record_type} records for {name.strip()}{via}...", "info")
-        run_in_background(lambda: resolve(name, record_type, server), self.show_results, self.show_error)
+        text = f"Looking up {record_type} records for {name.strip()}{via}..."
+        set_hint(self.status_label, text, "info")
+        run_in_background(lambda: resolve(name, record_type, server), self.show_results, self.show_error,
+                          busy=(self.table, text))
 
     def show_results(self, records):
         self.finish()

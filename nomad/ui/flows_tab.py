@@ -26,6 +26,7 @@ from ..flows.collector import FLOW_PORT, FlowCollector, port_problem
 from ..netmap import traffic_history
 from ..netmap.model import port_key, short_port
 from ..system import allow_inbound_port, log_dir
+from .busy import Spinner, busy_overlay
 from .common import ColumnFitter, SortableTableItem, StoppableThread, format_size, release_thread, \
     run_in_background, set_hint
 from .table_filter import TableFilter
@@ -232,6 +233,7 @@ class FlowsTab(QWidget):
         self.service_seen = False
         self.generation = 0  # Answers from an earlier question are dropped
         self.fetching = False
+        self.shown_question = None  # question() the graph and tables show the answer to (None: nothing yet)
         self.exporters = []  # [{exporter, ...}] as last read
         self.interface_rows = []
         self.last_status = {}
@@ -314,12 +316,15 @@ class FlowsTab(QWidget):
             self.range_combo.addItem(text, seconds)
         self.range_combo.setCurrentIndex(1)
         self.refresh_button = QPushButton("Refresh")
+        self.refresh_spinner = Spinner()
+        self.refresh_spinner.setToolTip("Reading the flows...")
         pick_row.addWidget(QLabel("Router:"))
         pick_row.addWidget(self.exporter_combo, 1)
         pick_row.addWidget(QLabel("Interface:"))
         pick_row.addWidget(self.interface_combo, 1)
         pick_row.addWidget(self.direction_combo)
         pick_row.addWidget(self.range_combo)
+        pick_row.addWidget(self.refresh_spinner)
         pick_row.addWidget(self.refresh_button)
         layout.addLayout(pick_row)
 
@@ -380,7 +385,7 @@ class FlowsTab(QWidget):
         self.interface_combo.currentIndexChanged.connect(self.on_choice_changed)
         self.direction_combo.currentIndexChanged.connect(self.on_choice_changed)
         self.range_combo.currentIndexChanged.connect(self.on_choice_changed)
-        self.refresh_button.clicked.connect(self.refresh)
+        self.refresh_button.clicked.connect(self.refresh_now)
 
     def add_filter(self, widget, page, name, column, order):
         """Excel-style filters on the table's columns, as on the map's tables. Sorted by column until the user sorts
@@ -710,15 +715,30 @@ class FlowsTab(QWidget):
 
     # ----------------------------------------------------------------- Asking the source
 
+    def question(self, exporter=None):
+        """What the graph and tables answer: (router, interface, direction, seconds back)."""
+        return (self.exporter_combo.currentData() or "" if exporter is None else exporter,
+                self.interface_combo.currentData(), self.direction_combo.currentData(), self.range_combo.currentData())
+
+    def refresh_now(self):
+        """The Refresh button: the veil goes up, as for a new question (the timer's refreshes only turn the spinner,
+        leaving what's shown in view)."""
+        self.shown_question = None
+        self.refresh()
+
     def refresh(self):
+        if self.source is not None and self.isVisible() and self.question() != self.shown_question:
+            self.show_loading()  # Asked something new: what's shown is about something else until the answer comes
         if self.source is None or self.fetching or not self.isVisible():
             if self.local is not None:
                 self.update_source_label()
             return
         self.generation += 1
         self.fetching = True
+        self.refresh_spinner.start()
         source, chosen, generation = self.source, self.chosen(), self.generation
         selected_exporter = chosen[0]
+        seconds = self.range_combo.currentData()
 
         def fetch():
             answer = {"generation": generation, "status": source.status(), "exporters": source.exporters()}
@@ -726,6 +746,7 @@ class FlowsTab(QWidget):
             if not exporter and answer["exporters"]:
                 exporter = answer["exporters"][0]["exporter"]
             answer["exporter"] = exporter
+            answer["question"] = (exporter, *chosen[1:3], seconds)
             answer["interfaces"] = source.interfaces(exporter) if exporter else []
             if exporter:
                 _, ifindex, direction, start, end = chosen
@@ -737,8 +758,21 @@ class FlowsTab(QWidget):
 
         run_in_background(fetch, self.on_fetched, self.on_fetch_failed)
 
+    def show_loading(self):
+        """The veil over the graph and tables, saying what's being added up (big ranges take a while)."""
+        text = f"Adding up the flows over the {self.range_combo.currentText().lower()}..."
+        for widget in (self.graph, *self.tables.values()):
+            busy_overlay(widget).start(text, "flows")
+        set_hint(self.total_label, text, "info")
+
+    def end_loading(self):
+        self.refresh_spinner.stop()
+        for widget in (self.graph, *self.tables.values()):
+            busy_overlay(widget).stop("flows")
+
     def on_fetch_failed(self, error):
         self.fetching = False
+        self.end_loading()
         if isinstance(error, FlowSourceError) and isinstance(self.source, ServiceSource):
             self.on_service_silent(error)
             return
@@ -748,6 +782,7 @@ class FlowsTab(QWidget):
     def on_fetched(self, answer):
         self.fetching = False
         if answer["generation"] != self.generation or self.source is None:
+            self.end_loading()
             return
         self.last_status = answer["status"]
         self.update_source_label()
@@ -757,15 +792,22 @@ class FlowsTab(QWidget):
             names_now = [(item["ifindex"], item["name"]) for item in answer["interfaces"]]
             if names_before != names_now or self.wanted is not None:
                 self.fill_interfaces(answer["interfaces"])
-        if "tops" not in answer:
-            return  # No router has sent flows yet
-        if answer["chosen"][:3] != self.chosen()[:3]:  # Asked about another router or interface than now chosen
+        if "tops" not in answer:  # No router has sent flows yet
+            self.shown_question = self.question()
+            self.end_loading()
+            self.total_label.setText("")
+            return
+        if answer["question"] != self.question():  # Asked about another router, interface or time than now chosen
             self.update_live()
-            QTimer.singleShot(0, self.refresh)
+            QTimer.singleShot(0, self.refresh)  # The veil stays up until that answer comes
             return
         self.show_results(answer)
+        self.shown_question = answer["question"]
+        self.end_loading()
 
     def clear_results(self, note=""):
+        self.shown_question = None
+        self.end_loading()
         for widget in self.tables.values():
             widget.setRowCount(0)
             self.table_filters[widget].apply()
@@ -993,7 +1035,8 @@ class FlowsTab(QWidget):
         source = self.source
         self.find_button.setEnabled(False)
         set_hint(self.find_label, "Looking...", "info")
-        run_in_background(lambda: source.flows(text, start, end + 60, "", 1000), self.on_found, self.on_find_failed)
+        run_in_background(lambda: source.flows(text, start, end + 60, "", 1000), self.on_found, self.on_find_failed,
+                          busy=(self.find_table, "Looking for flows..."))
 
     def on_find_failed(self, error):
         self.find_button.setEnabled(self.source is not None)
@@ -1022,7 +1065,7 @@ class FlowsTab(QWidget):
                 widget.setItem(row, column, cell)
         widget.setSortingEnabled(True)
         self.table_filters[widget].apply()
-        shown =f"{len(flows):,} flow{'s' if len(flows) != 1 else ''}"
+        shown = f"{len(flows):,} flow{'s' if len(flows) != 1 else ''}"
         set_hint(self.find_label, (shown + " (the newest 1,000)" if len(flows) >= 1000 else shown) +
                  f" in the {self.range_combo.currentText().lower()} (raw flows are kept "
                  f"{self.kept_text()}).", "info")

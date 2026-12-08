@@ -340,7 +340,8 @@ class ServicesDialog(QDialog):
         self.read_again = False
         self.reread_button.setEnabled(False)
         set_hint(self.firewall_label, "Reading Windows Firewall...", "info")
-        run_in_background(firewall.read_state, self.firewall_read, self.firewall_failed)
+        run_in_background(firewall.read_state, self.firewall_read, self.firewall_failed,
+                          busy=(self.rules_table, "Reading Windows Firewall..."))
 
     def firewall_read(self, state):
         self.reading = False

@@ -744,7 +744,8 @@ class HardwarePanel(QWidget):
             return generation, where, health_history.history_for(record, key, metrics, start, end, maps=maps,
                                                                  map_id=map_id)
 
-        run_in_background(fetch, self.on_history, self.on_history_failed)
+        run_in_background(fetch, self.on_history, self.on_history_failed,
+                          busy=(self.graph, "Reading the hardware history..."))
 
     def on_history(self, result):
         generation, where, history = result

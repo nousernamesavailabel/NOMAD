@@ -2,6 +2,7 @@
 Map), collecting here, and building and pushing the Flexible NetFlow configuration."""
 import os
 import socket
+import threading
 import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -17,6 +18,7 @@ from nomad.flows.api import FlowSource  # noqa: E402
 from nomad.netmap import configpush  # noqa: E402
 from nomad.netmap.model import ROUTER, SNMP, Device, Link, NetworkMap  # noqa: E402
 from nomad.ui import flows_tab  # noqa: E402
+from nomad.ui.busy import busy_overlay  # noqa: E402
 from nomad.ui.flow_config_tab import FlowConfigTab, FlowPushThread  # noqa: E402
 from nomad.ui.flows_tab import FlowsTab  # noqa: E402
 from nomad.ui.table_filter import FilterHeader  # noqa: E402
@@ -193,6 +195,59 @@ def test_find_flows_and_right_click_find(page):
     assert page.find_table.item(0, 10).text() == "HTTPS"
     page.find_address("8.8.8.8")
     settle(lambda: page.source.found_for[-1:] == ["8.8.8.8"])
+
+
+class SlowSource(FakeSource):
+    """Adds up the flows only once let go, as a big range on a busy router takes seconds."""
+
+    def __init__(self):
+        super().__init__()
+        self.go = threading.Event()
+
+    def series(self, exporter, ifindex, start, end):
+        assert self.go.wait(5)
+        return super().series(exporter, ifindex, start, end)
+
+
+def test_a_slow_answer_shows_the_loading_veil(page):
+    page.refresh()
+    settle(lambda: page.tables[store.SOURCES].rowCount() == 3 and not page.fetching)
+    page.source = SlowSource()
+    overlays = [busy_overlay(widget) for widget in (page.graph, *page.tables.values())]
+    page.refresh_now()  # The Refresh button
+    settle(lambda: all(overlay.shown for overlay in overlays))  # After a moment, not at once
+    assert "Adding up the flows over the last 15 minutes" in overlays[0].label.text()
+    assert "Adding up the flows" in page.total_label.text()
+    settle(lambda: page.refresh_spinner.isVisible())
+    page.source.go.set()
+    settle(lambda: not page.fetching)
+    assert not any(overlay.shown for overlay in overlays) and not page.refresh_spinner.isVisible()
+    assert "<b>Through the router</b>" in page.total_label.text()
+    page.source.go.clear()
+    page.refresh()  # The timer's refresh: same question, so the answer stays in view; only the spinner turns
+    settle(lambda: page.refresh_spinner.isVisible())
+    assert not any(overlay.active for overlay in overlays)
+    page.source.go.set()
+    settle(lambda: not page.fetching)
+    page.source.go.clear()
+    page.range_combo.setCurrentIndex(page.range_combo.findData(86400))  # A new question: the veil again
+    settle(lambda: overlays[0].shown)
+    assert "last 24 hours" in overlays[0].label.text()
+    page.source.go.set()
+    settle(lambda: not overlays[0].shown)
+
+
+def test_find_flows_shows_the_veil_while_looking(page):
+    release = threading.Event()
+    flows = page.source.flows
+    page.source.flows = lambda *args: release.wait(5) and flows(*args)
+    page.find_flows()
+    overlay = busy_overlay(page.find_table)
+    settle(lambda: overlay.shown)
+    assert overlay.label.text() == "Looking for flows..."
+    release.set()
+    settle(lambda: page.find_table.rowCount() == 1)
+    assert not overlay.shown
 
 
 def free_udp_port():

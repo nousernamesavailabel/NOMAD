@@ -10,6 +10,7 @@ from PyQt5.QtGui import QPainter
 from PyQt5.QtWidgets import QAbstractItemView, QAction, QApplication, QHeaderView, QLabel, QMenu, QSizePolicy, \
     QTableView, QTableWidget, QTableWidgetItem
 
+from .busy import busy_overlay
 from .theme import COLORS
 
 log = logging.getLogger(__name__)
@@ -275,6 +276,16 @@ class _TaskSignals(QObject):
     succeeded = pyqtSignal(object)
     failed = pyqtSignal(object)
 
+    def __init__(self):
+        super().__init__()
+        self.overlays = []  # busy.BusyOverlay put up for this task: taken down once it has said how it went
+
+    def end_busy(self, *_):
+        for overlay in self.overlays:
+            if not sip.isdeleted(overlay):
+                overlay.stop(id(self))
+        self.overlays = []
+
 
 class _Task(QRunnable):
     def __init__(self, function, signals):
@@ -301,8 +312,10 @@ def forget_deleted(objects):
         objects.discard(item)
 
 
-def run_in_background(function, on_success=None, on_error=None):
-    """Run function() on a worker thread and call on_success(result) / on_error(exception) on the UI thread."""
+def run_in_background(function, on_success=None, on_error=None, busy=None):
+    """Run function() on a worker thread and call on_success(result) / on_error(exception) on the UI thread.
+    busy: (widget, text), or a list of them: a veil over each widget saying text while it runs (busy.BusyOverlay,
+    shown only if it takes more than a moment), taken down after on_success or on_error."""
     forget_deleted(_running_signals)
     signals = _TaskSignals()
     _running_signals.add(signals)
@@ -310,6 +323,14 @@ def run_in_background(function, on_success=None, on_error=None):
         signals.succeeded.connect(on_success)
     if on_error:
         signals.failed.connect(on_error)
+    if busy:
+        for widget, text in [busy] if isinstance(busy, tuple) else busy:
+            if widget is not None and not sip.isdeleted(widget):
+                overlay = busy_overlay(widget)
+                overlay.start(text, id(signals))
+                signals.overlays.append(overlay)
+        signals.succeeded.connect(signals.end_busy)
+        signals.failed.connect(signals.end_busy)
     # Freed by Qt once it has said how it went (its own slot, after on_success or on_error): freeing it from a lambda
     # (dropping the last reference to it) while its signal is being delivered isn't safe
     signals.succeeded.connect(signals.deleteLater)

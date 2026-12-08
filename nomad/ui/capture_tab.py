@@ -14,6 +14,7 @@ from ..pktmon import PktmonBusy, find_pktmon
 from ..resolve import is_host_name
 from ..system import CommandError
 from .capture_viewer import CaptureViewer
+from .busy import label_spinner
 from .common import format_size, run_in_background, set_hint, set_invalid
 from .name_lookup import resolve_now
 from .theme import accent_button
@@ -523,6 +524,10 @@ class CaptureTab(QWidget):
 
     def update_buttons(self):
         capturing = self.capture is not None
+        if self.busy:  # Starting, or stopping and saving (converting takes a while)
+            label_spinner(self.status_label).start()
+        else:
+            label_spinner(self.status_label).stop()
         self.start_button.setEnabled(not capturing and not self.busy)
         self.stop_button.setEnabled(capturing and not self.busy)
         self.discard_button.setEnabled(capturing and not self.busy)
