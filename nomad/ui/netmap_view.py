@@ -44,6 +44,10 @@ LINE_HEIGHT = 14
 HOST_LINES = 6  # Hosts listed in a port's box; the rest are counted (and in its tooltip and the Hosts tab)
 PORT_COLUMNS = 4
 PORT_GAP = 12
+CARD_MAX_ROWS = 6  # A switch's hosts take more columns (up to PORT_COLUMNS) rather than a column longer than this
+CARD_GAP = 24  # Between a switch's badge and the box of its hosts' ports
+CARD_STEPS = 40  # Most places tried down from where a switch's hosts first go, to find one clear of everything
+CARD_SHADOW = 4  # The shadow under a switch's hosts, floating over the map
 PROTOCOL_NAMES = {"cdp": "CDP", "lldp": "LLDP", "l3": "address on the subnet", "icmp": "traceroute"}
 ZOOM_STEP = 1.15
 MIN_ZOOM, MAX_ZOOM = 0.05, 4.0
@@ -241,6 +245,35 @@ def port_height(hosts):
     """A port box's height: a header, a line per host (up to HOST_LINES), and a "more" line."""
     lines = min(len(hosts), HOST_LINES) + (1 if len(hosts) > HOST_LINES else 0)
     return PORT_HEADER + lines * LINE_HEIGHT + 6
+
+
+def card_columns(count, room=None):
+    """How many columns a switch's port boxes are shown in: as many as fit in room (the width inside the room or
+    building it's in; None: it's in none), up to PORT_COLUMNS, but never so few that a column is longer than
+    CARD_MAX_ROWS."""
+    if count <= 0:
+        return 1
+    fit = PORT_COLUMNS if room is None else int((room + PORT_GAP) // (PORT_WIDTH + PORT_GAP))
+    return max(1, min(count, PORT_COLUMNS, max(fit, math.ceil(count / CARD_MAX_ROWS))))
+
+
+def card_rows(host_ports, columns):
+    """A switch's port boxes in rows, [[(port, hosts)]], and each row's height."""
+    ports = list(host_ports.items())
+    rows = [ports[start:start + columns] for start in range(0, len(ports), columns)]
+    return rows, [max(port_height(hosts) for _, hosts in row) for row in rows]
+
+
+def card_size(host_ports, room=None):
+    """(width, height) a switch's port boxes take together, in card_columns(room) columns."""
+    columns = card_columns(len(host_ports), room)
+    rows, heights = card_rows(host_ports, columns)
+    return columns * (PORT_WIDTH + PORT_GAP) - PORT_GAP, sum(heights) + PORT_GAP * max(len(rows) - 1, 0)
+
+
+def card_distance(left, top, width, height):
+    """How far a box (left, top, width, height, round a device's center) is from the device's center."""
+    return math.hypot(max(left, -(left + width), 0), max(top, -(top + height), 0))
 
 
 def exit_distance(rect, direction):
@@ -729,39 +762,80 @@ class DeviceItem(NodeItem):
         for item in self.port_items:
             self.scene().removeItem(item)
         self.port_items = []
+        # Its hosts float over the map: raised over other devices for them, and never growing its group's box (so
+        # opening them can't make that box run into the next one)
+        self.setZValue(3 if expanded else 2)
         if expanded:
-            ports = list(self.host_ports.items())
-            columns = min(len(ports), PORT_COLUMNS)
-            rows = [ports[start:start + columns] for start in range(0, len(ports), columns)]
-            row_heights = [max(port_height(hosts) for _, hosts in row) for row in rows]
+            columns = card_columns(len(self.host_ports), self.card_room())
+            rows, row_heights = card_rows(self.host_ports, columns)
             width = columns * (PORT_WIDTH + PORT_GAP) - PORT_GAP
-            top = self.clear_space(width, sum(row_heights) + PORT_GAP * len(rows))
+            left, top = self.card_spot(width, sum(row_heights) + PORT_GAP * (len(rows) - 1))
             for row, row_height in zip(rows, row_heights):
                 for column, (port, hosts) in enumerate(row):
                     item = HostPortItem(self, port, hosts)
-                    item.setPos(-width / 2 + PORT_WIDTH / 2 + column * (PORT_WIDTH + PORT_GAP), top)
+                    item.setPos(left + PORT_WIDTH / 2 + column * (PORT_WIDTH + PORT_GAP), top)
                     item.set_anchor()
                     self.port_items.append(item)
                 top += row_height + PORT_GAP
         self.update()
-        if self.group_item is not None:
-            self.group_item.update_rect()
 
-    def clear_space(self, width, height):
-        """How far below the device (in its coordinates) a block of port boxes fits without covering other
-        devices (such as the access points under a switch) or other switches' port boxes."""
-        top = NODE_HEIGHT / 2 + BADGE_HEIGHT + 24
-        others = [item.sceneBoundingRect() for item in self.scene().items()
-                  if isinstance(item, DeviceItem) and item is not self]
-        others += [item.mapRectToScene(item.rect).adjusted(-PORT_GAP, -PORT_GAP, PORT_GAP, PORT_GAP)
-                   for item in self.scene().items()  # Other switches' hosts, when several are open
-                   if isinstance(item, HostPortItem) and item.parentItem() is not self]
-        for _ in range(40):
-            block = QRectF(self.pos().x() - width / 2, self.pos().y() + top, width, height)
-            if not any(block.intersects(other) for other in others):
-                break
-            top += NODE_HEIGHT / 2
-        return top
+    def card_room(self):
+        """The width inside the room or building it's in, for its hosts' boxes; None when it's in none."""
+        group = self.group_item
+        if group is None or group.group.collapsed or group.rect.isNull():
+            return None
+        return group.rect.width() - 2 * GROUP_PAD
+
+    def card_spot(self, width, height):
+        """Where its hosts' boxes go together, (left, top) in its coordinates: the nearest place under it or beside
+        it that covers no other device, no other switch's hosts and no box of a group it isn't in (looking no further
+        once one is in the way), kept inside its own group's box where they fit. Failing that, the place covering
+        least of them, floating over what's there."""
+        x, y = self.pos().x(), self.pos().y()
+        below, left = NODE_HEIGHT / 2 + BADGE_HEIGHT + CARD_GAP, -width / 2
+        own = self.group_item
+        if own is not None and not own.group.collapsed and not own.rect.isNull():
+            low, high = own.rect.left() + GROUP_PAD / 2 - x, own.rect.right() - GROUP_PAD / 2 - width - x
+            if low <= high:  # Not hanging out of one side of it
+                left = min(max(left, low), high)
+        mine, group = set(), own
+        while group is not None:
+            mine.add(group)
+            group = group.parent_group
+        taken, foreign = [], []
+        for item in self.scene().items():
+            if item is self or not item.isVisible():
+                continue
+            if isinstance(item, NodeItem):
+                taken.append(item.sceneBoundingRect())
+            elif isinstance(item, HostPortItem) and item.parentItem() is not self:  # Other switches' open hosts
+                taken.append(item.mapRectToScene(item.rect).adjusted(-PORT_GAP, -PORT_GAP, PORT_GAP, PORT_GAP))
+            elif isinstance(item, GroupItem) and item not in mine and not item.rect.isNull():
+                foreign.append(item.rect)
+        beside = (NODE_WIDTH / 2 + CARD_GAP, -NODE_WIDTH / 2 - CARD_GAP - width)
+        candidates, fallbacks = [], []
+        for first, lefts in ((below, (left,)), (NODE_HEIGHT / 2 + BADGE_HEIGHT, beside)):
+            for each in lefts:
+                open_way = True
+                for step in range(CARD_STEPS):
+                    top = first + step * NODE_HEIGHT / 2
+                    rect = QRectF(x + each, y + top, width, height)
+                    distance = card_distance(each, top, width, height)
+                    if step < 4:  # Near it, for when nowhere's clear
+                        fallbacks.append((distance, each, top, rect))
+                    open_way = open_way and not any(rect.united(QRectF(x, y, 1, 1)).intersects(box)
+                                                    for box in foreign)
+                    if open_way:  # Not into another group's box, nor past one with a line across it
+                        candidates.append((distance, each, top, rect))
+        for _, each, top, rect in sorted(candidates, key=lambda candidate: candidate[0]):
+            if not any(rect.intersects(other) for other in taken):
+                return each, top
+
+        def covered(rect):
+            return sum(area.width() * area.height() for area in (rect.intersected(other) for other in taken + foreign))
+
+        _, each, top, _ = min(fallbacks, key=lambda candidate: (covered(candidate[3]), candidate[0]))
+        return each, top
 
 
 class HostPortItem(QGraphicsItem):
@@ -788,12 +862,24 @@ class HostPortItem(QGraphicsItem):
         self.anchor = QPointF(-self.pos().x(), -self.pos().y() + NODE_HEIGHT / 2 + BADGE_HEIGHT + 4)
 
     def boundingRect(self):
-        return self.rect.adjusted(-2, -2, 2, 2).united(QRectF(self.anchor, QSizeF(1, 1)).adjusted(-2, -2, 2, 2))
+        return self.rect.adjusted(-2, -2, 2 + CARD_SHADOW, 2 + CARD_SHADOW).united(
+            QRectF(self.anchor, QSizeF(1, 1)).adjusted(-2, -2, 2, 2))
+
+    def shape(self):
+        """Only its box takes clicks: not the line up to its switch or the space round them (all of its bounding
+        rectangle), so the devices it hangs past, and the background to drag the map, can still be clicked."""
+        path = QPainterPath()
+        path.addRoundedRect(self.rect, 5, 5)
+        return path
 
     def paint(self, painter, option, widget=None):
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setPen(QPen(QColor(COLORS["border"]), 1, Qt.DotLine))
         painter.drawLine(QPointF(0, self.rect.top()), self.anchor)
+        if not self.parentItem().view.exporting:  # Floating over the map (not in pictures of it)
+            shadow = QPainterPath()
+            shadow.addRoundedRect(self.rect.translated(CARD_SHADOW / 2, CARD_SHADOW), 5, 5)
+            painter.fillPath(shadow, QColor(0, 0, 0, 70))
         shared = len(self.hosts) > SHARED_PORT_HOSTS
         shut = self.errdisabled is not None and self.parentItem().view.errdisabled_tags
         pen = QPen(QColor(COLORS["selection"] if self.isSelected() else COLORS["error"] if shut else
@@ -947,10 +1033,8 @@ class GroupItem(QGraphicsItem):
         return depth
 
     def member_rect(self, item):
-        rect = item.sceneBoundingRect()
-        if item.port_items:  # Its hosts' boxes, while they're showing
-            rect = rect.united(item.mapRectToScene(item.childrenBoundingRect()))
-        return rect
+        # Not its hosts' boxes, while they're open: they float over the map, so opening them never grows this box
+        return item.sceneBoundingRect()
 
     def expanded_rect(self):
         """The box round everything in it, as if it weren't collapsed."""
@@ -2323,6 +2407,16 @@ class MapView(QGraphicsView):
             if item.host_count:
                 item.set_expanded(shown)
         self.update_scene_rect()
+
+    def open_host_sizes(self, keys):
+        """{key: (width, height)} of the hosts' boxes of those devices whose hosts are open, for arranging to leave
+        room for: as narrow as they can be drawn in a group (they're only widened to fit the box that's left)."""
+        sizes = {}
+        for key in keys:
+            item = self.items_by_key.get(key)
+            if isinstance(item, DeviceItem) and item.expanded:
+                sizes[key] = card_size(item.host_ports, None if item.group_item is None else 0)
+        return sizes
 
     def toggle_hosts(self, item):
         if item.host_count:

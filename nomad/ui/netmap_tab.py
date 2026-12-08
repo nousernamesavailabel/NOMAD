@@ -1592,7 +1592,9 @@ class NetworkMapTab(QWidget):
             self.network_map.l3_positions = positions
         else:
             self.network_map.positions = positions
+        state = self.view.drawing_state()  # The hosts opened one by one stay open (arranged with room for them)
         self.show_map(self.network_map, self.map_path, fit=True)
+        self.view.restore_drawing(state)
         self.save_positions()
 
     def anchored(self, view, centers):
@@ -1626,6 +1628,7 @@ class NetworkMapTab(QWidget):
         if self.keep_groups and network_map.groups:
             options["path_of"] = {key: [group.key for group in network_map.group_path(key)] for key in keys}
             options["order"] = lambda group_key: network_map.group(group_key).name.lower()
+            options["extra"] = view.open_host_sizes(keys)  # Room kept below switches whose hosts are open
         options["spacing"] = SPACINGS[self.arrange_spacing]
         return options
 

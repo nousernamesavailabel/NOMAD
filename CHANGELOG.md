@@ -6,6 +6,16 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.21.1] - 2026-12-08
+
+### Fixed
+- **Network Map: clicking near a switch's open hosts.** Each port's box took clicks over the whole rectangle from the switch's badge down to the box, so a device under the hosts couldn't be clicked and dragging the background there didn't move the map. Now only the box itself takes clicks (`HostPortItem.shape`).
+
+### Changed
+- **Network Map: a switch's hosts float over the map.** Opening them no longer grows the box of the site, building or room the switch is in, so it can't run into the next one. The switch is raised over other devices while its hosts are open, and the port boxes have a shadow. They go in the nearest place under or beside the switch that covers no other device, no other switch's hosts and no group it isn't in, without passing through another group's box. They stay inside the switch's own group where they fit, in as many columns as fit there (no column longer than six ports). If nowhere is clear, they go where they cover least (`DeviceItem.card_spot`).
+- **Network Map: Re-arrange with hosts open.** Hosts opened one by one stay open after **Re-arrange**, and arranging by group (Re-arrange, Arrange Group, arranging selected devices) leaves room below each group for its open hosts, so they don't reach the groups next to it (`layout.arrange(extra=...)`).
+- **Documentation:** every screenshot is retaken from the current version with made-up data, and there are new ones of the Network Map's Hardware tab and the Editor's Compare. The README's "What it works with" table lists the Hardware tab, err-disabled ports and the Editor's backups and fix commands, the page list has Traffic Graphs, "Where things are kept" has the config archive, monitoring history and NOMAD Dashboard folders, and the bundled software list has QScintilla and python-fido2. The Network Map guide's group menu labels match the app (**New Site, Building or Room for the N Devices...**, **Keep Groups Together**).
+
 ## [2.21.0] - 2026-12-06
 
 ### Added

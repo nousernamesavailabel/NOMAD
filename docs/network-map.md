@@ -113,6 +113,8 @@ Each switch's MAC table and the ARP tables of routers and firewalls put hosts on
 
 - Hosts are hidden until you double-click a switch, or tick **Show Hosts** for every switch.
 - You then get a box per port, listing each host with its VLAN.
+- The port boxes float over the map. They go under the switch, or beside it, wherever they don't cover other devices or another building. Opening them doesn't move anything or make the building's box bigger.
+- **Re-arrange** keeps the hosts you opened open, and leaves room for them below their building.
 - MACs learned on uplinks are left out.
 - Phones get their names from CDP/LLDP.
 - A port with many hosts and no neighbor is marked as a likely unmanaged switch or hypervisor.
@@ -257,7 +259,7 @@ Or use **Add Link...**. A link drawn by hand goes once the crawl finds a link be
 
 ## Sites and buildings
 
-Select devices, then right-click > **Group** > **New Site or Building...** to draw a labeled box round them. A building can sit inside a site.
+Select devices, then right-click > **Group** > **New Site, Building or Room for the 5 Devices...** to draw a labeled box round them. A building can sit inside a site, and a room inside a building.
 
 - Drag a device into a box to add it, or out to take it out.
 - Drag a box's title to move everything in it.
@@ -278,7 +280,7 @@ Re-arrange's arrow offers:
 
 - **Layout:** Top to Bottom, Bottom to Top, Left to Right, Right to Left, Grid or Circle (rings round the core)
 - **Spacing:** Compact, Normal, Roomy or Spacious. This draws devices closer or spreads them out without laying anything out again. Re-arrange uses it from then on.
-- **Keep Sites and Buildings Together:** each group is laid out inside its own box, with the device that links out of it on top. Boxes are laid out as their links go, or tiled when nothing links them.
+- **Keep Groups Together:** each group is laid out inside its own box, with the device that links out of it on top. Boxes are laid out as their links go, or tiled when nothing links them.
 
 ### Arrange part of the map
 
@@ -432,6 +434,8 @@ The Map Watcher and Monitor keep the history of the ports at both ends of every 
 ## Hardware
 
 The **Hardware** tab shows each switch's, router's and firewall's CPU, memory, temperatures, fans, power supplies and transceivers, read over SNMP. It works with Cisco IOS, IOS XE and NX-OS, Palo Alto, pfSense and Linux, and Aruba controllers.
+
+![The Hardware tab, with a device's parts and its CPU and memory over a day](screenshots/network-map-hardware.png)
 
 1. Turn **Monitor** on. While it's on, the hardware is read every 2 minutes. To read it once without monitoring, click **Read Now** on the Hardware tab.
 2. Look at the **Health** column. Red means something is critical, such as a failed fan or power supply, a temperature past the device's critical limit, or CPU at 95% or more. Amber means a warning, such as CPU at 80% or more, memory at 90% or more, or a temperature past the device's warning limit. The cell that's out of line is colored too.

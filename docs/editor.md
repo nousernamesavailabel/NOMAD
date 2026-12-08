@@ -42,6 +42,8 @@ Use **Compare** to compare:
 - a device's running-config with its startup-config
 - a device's running-config with this tab
 
+![Comparing two backups of a switch, section-aware](screenshots/editor-compare.png)
+
 The two sides scroll together. Blank space keeps the matching lines across from each other. Added lines are green, removed lines are red, changed lines are amber, and blocks that only moved are blue. The strip on the right shows where the changes are, and a click on it goes there. **Next** (F7) and **Prev** (Shift+F7) step through the changes, and the bar says which mode each change is in.
 
 Choose how to compare:

@@ -7,17 +7,17 @@ import xml.etree.ElementTree as ElementTree  # noqa: E402
 
 import pytest  # noqa: E402
 from netmap_fakes import build_network  # noqa: E402
-from PyQt5.QtCore import QPointF  # noqa: E402
+from PyQt5.QtCore import QPointF, QRectF  # noqa: E402
 from PyQt5.QtWidgets import QMenu  # noqa: E402
 
 from nomad.netmap import export, store  # noqa: E402
 from nomad.netmap.crawl import CrawlSettings, Crawler  # noqa: E402
-from nomad.netmap.layout import BOTTOM_UP, CIRCLE, GRID, GROUP_PAD, GROUP_TITLE, HORIZONTAL, LEFT, LEFT_RIGHT, \
+from nomad.netmap.layout import BOTTOM_UP, CARD_ROOM_GAP, CIRCLE, GRID, GROUP_PAD, GROUP_TITLE, HORIZONTAL, LEFT, LEFT_RIGHT, \
     MIDDLE, NODE_HEIGHT, NODE_WIDTH, RIGHT_LEFT, SPACING_NAMES, SPACINGS, STYLE_NAMES, TOP_DOWN, align, arrange, \
     arrange_boxes_in_place, arrange_in_place, distribute  # noqa: E402
 from nomad.netmap.model import BUILDING, ROOM, SITE, Device, NetworkMap  # noqa: E402
 from nomad.ui.netmap_dialogs import GroupDialog  # noqa: E402
-from nomad.ui.netmap_view import GROUP_BOX, GroupItem, LinkItem  # noqa: E402
+from nomad.ui.netmap_view import GROUP_BOX, GroupItem, LinkItem, card_columns  # noqa: E402
 from test_netmap_tab import Window, app, tab  # noqa: E402,F401
 
 
@@ -434,6 +434,75 @@ def test_rearranging_in_each_style_keeps_groups_apart(tab, crawled):
     assert not a.intersects(b)
     tab.undo()  # Undo puts them back
     assert tab.view.positions() == before
+
+
+def test_arranging_leaves_room_below_open_hosts():
+    nodes, edges = campus()
+    path_of = {"a0": ["north"], "a1": ["north"], "a4": ["south"], "a5": ["south"]}
+    positions = arrange(nodes, edges, TOP_DOWN, path_of=path_of, extra={"a0": (900, 300)})
+    no_overlaps(positions)
+    north, south = box(positions, ["a0", "a1"]), box(positions, ["a4", "a5"])
+    assert apart(north, south)
+    x = positions["a0"][0]
+    hosts = (x - 450, north[3] - GROUP_PAD, x + 450, north[3] - GROUP_PAD + 300 + CARD_ROOM_GAP)  # Under its box
+    assert apart(hosts, south)
+    for key, (other_x, other_y) in positions.items():
+        if key not in ("a0", "a1"):
+            assert apart(hosts, (other_x - NODE_WIDTH / 2, other_y - NODE_HEIGHT / 2, other_x + NODE_WIDTH / 2,
+                                 other_y + NODE_HEIGHT / 2)), key
+
+
+def test_host_boxes_columns():
+    assert card_columns(2) == 2 and card_columns(30) == 4  # In no group: up to four
+    assert card_columns(3, room=230) == 1  # One fits in a narrow room...
+    assert card_columns(30, room=230) == 4  # ...but not so many it makes a column longer than six
+    assert card_columns(8, room=0) == 2
+    assert card_columns(8, room=700) == 3
+
+
+def test_open_hosts_float_over_the_map(tab, crawled):
+    tab.on_crawled(crawled)
+    first, second = make_site(tab, ["acc2", "rtr1"], "A"), make_site(tab, ["acc1", "core"], "B")
+    tab.rearrange(TOP_DOWN)
+    view = tab.view
+    acc2, a, b = view.items_by_key["acc2"], view.group_items[first.key], view.group_items[second.key]
+    before = QRectF(a.rect)
+    view.toggle_hosts(acc2)
+    assert acc2.port_items and a.rect == before  # Its group's box doesn't grow round them
+    assert acc2.zValue() > view.items_by_key["rtr1"].zValue()  # Over the other devices
+    for port in acc2.port_items:  # Only the box takes clicks: not the line to the switch, or round it
+        assert port.shape().boundingRect() == port.rect and not port.shape().contains(port.anchor)
+    tab.rearrange(TOP_DOWN)  # Opened one by one, they stay open, with room left for them
+    acc2 = view.items_by_key["acc2"]
+    assert acc2.port_items and acc2.expanded
+    b = view.group_items[second.key]
+    for port in acc2.port_items:
+        rect = port.mapRectToScene(port.rect)
+        assert not rect.intersects(b.rect)
+        assert not any(rect.intersects(item.sceneBoundingRect()) for item in view.items_by_key.values())
+    view.toggle_hosts(acc2)
+    assert acc2.zValue() == view.items_by_key["rtr1"].zValue()
+
+
+def test_open_hosts_keep_out_of_other_groups(tab, crawled):
+    tab.on_crawled(crawled)
+    first, second = make_site(tab, ["acc2"], "A"), make_site(tab, ["core"], "B")
+    view = tab.view
+    acc2, core = view.items_by_key["acc2"], view.items_by_key["core"]
+    core.setPos(acc2.pos().x() - 20, acc2.pos().y() + 260)  # B's box just under A's, where the hosts would go
+    view.update_groups()
+    view.toggle_hosts(acc2)
+    b = view.group_items[second.key]
+    for port in acc2.port_items:  # Beside the switch instead, with room there
+        assert not port.mapRectToScene(port.rect).intersects(b.rect)
+        assert port.scenePos().x() > acc2.pos().x() + NODE_WIDTH / 2
+    view.toggle_hosts(acc2)
+    core.setPos(acc2.pos().x(), acc2.pos().y() + 260)  # Nowhere clear: they cover as little as they can
+    view.update_groups()
+    view.toggle_hosts(acc2)
+    covered = sum((lambda area: area.width() * area.height())(port.mapRectToScene(port.rect).intersected(b.rect))
+                  for port in acc2.port_items)
+    assert 0 < covered < 30 * 30
 
 
 def test_aligning_the_selection(tab, crawled):

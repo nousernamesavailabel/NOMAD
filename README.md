@@ -188,6 +188,7 @@ For more on each page, see [All pages](docs/pages.md).
 | **Port Mirroring** | SPAN, RSPAN or ERSPAN in a click, removed on a timer |
 | **Syslog** | Receive syslog, colored and filterable, or keep it all with the Syslog Collector service |
 | **NetFlow** | Top talkers, applications and live rate on each router interface |
+| **Traffic Graphs** | Any switch, router or firewall port's traffic over time, from SNMP |
 
 ### Utilities
 
@@ -227,7 +228,11 @@ The diagnostics, Terminal, SCP and IPAM work with anything. Features that read o
 | --- | --- |
 | Network Map | Devices answering SNMP with CDP or LLDP: Cisco, Palo Alto (LLDP), Aruba ArubaOS 8 controllers, pfSense |
 | MAC Finder over SSH | Cisco IOS, IOS XE and NX-OS |
-| Hardware over SSH | Cisco IOS, IOS XE, NX-OS and ASA |
+| Hardware tab (CPU, memory, sensors, transceivers) | Cisco IOS, IOS XE and NX-OS, Palo Alto, pfSense, Linux, Aruba controllers |
+| Asset hardware over SSH | Cisco IOS, IOS XE, NX-OS and ASA |
+| Err-disabled ports | Cisco Catalyst IOS and IOS XE switches (SNMP, or SSH where SNMP can't say) |
+| Editor backups and Compare | Cisco IOS, IOS XE, NX-OS, ASA and FTD, Palo Alto PAN-OS, pfSense |
+| Editor fix commands and Send to Device | Cisco IOS, IOS XE, NX-OS and ASA, Palo Alto PAN-OS |
 | SNMP Config, NetFlow Config, Carry VLAN, ACLs & Route Maps, VPNs, Port Mirroring, router probes | Cisco IOS and IOS XE |
 | NetFlow | NetFlow v5, v9 and IPFIX (Cisco Flexible NetFlow) |
 | Ansible Inventory | Cisco IOS / IOS XE, NX-OS, IOS XR and ASA, Palo Alto PAN-OS, Juniper Junos, Arista EOS, Fortinet FortiOS, Linux / Unix servers |
@@ -257,10 +262,13 @@ New IP settings, and disabling an adapter, revert on their own unless you confir
 | Interface profiles | `%APPDATA%\NOMAD\profiles.json` |
 | Local IPAM networks | `%APPDATA%\NOMAD\ipam.db` |
 | Network maps | `%APPDATA%\NOMAD\maps` |
+| Config archive, without a tribe | `%APPDATA%\NOMAD\configs.db` |
+| Monitoring history (uptime, traffic, hardware) | `%LOCALAPPDATA%\NOMAD\monitoring` |
 | Log (**Tools** > **View Log...**) | `%LOCALAPPDATA%\NOMAD\nomad.log` |
 | Freeze stacks, when the log's own report couldn't be written | `%LOCALAPPDATA%\NOMAD\nomad-freezes.txt` |
 | IPAM server | `%ProgramData%\NOMAD\server` |
-| Map Watcher service | `%ProgramData%\NOMAD\watcher` |
+| Map Watcher service | `%ProgramData%\NOMAD\watcher`, and its monitoring history in `%ProgramData%\NOMAD\monitoring` |
+| NOMAD Dashboard service | `%ProgramData%\NOMAD\dashboard` |
 | Flows collected in NOMAD | `%LOCALAPPDATA%\NOMAD\flows.db` |
 | Flow Collector service | `%ProgramData%\NOMAD\flows` |
 | Syslog Collector service | `%ProgramData%\NOMAD\syslog` |
@@ -286,6 +294,6 @@ To run the tests and build `dist\NOMAD-<version>.exe`, see [Development](docs/de
 
 Screenshots in these docs use made-up demo data.
 
-NOMAD bundles PyQt5 (GPL), paramiko (LGPL 2.1) for SSH, pyte (LGPL 3) for terminal emulation, pyserial (BSD) for serial ports, openpyxl (MIT) for workbooks, PyYAML (MIT) for reading Ansible inventories, and pywin32 (PSF) for the IPAM server service.
+NOMAD bundles PyQt5 (GPL), QScintilla (GPL) for the Editor, paramiko (LGPL 2.1) for SSH, pyte (LGPL 3) for terminal emulation, pyserial (BSD) for serial ports, openpyxl (MIT) for workbooks, PyYAML (MIT) for reading Ansible inventories, python-fido2 (BSD) for security key unlock, and pywin32 (PSF) for NOMAD's Windows services.
 
 Happy troubleshooting!

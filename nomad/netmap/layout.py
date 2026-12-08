@@ -32,6 +32,7 @@ GRID_ROW = NODE_HEIGHT + 50  # Leaves room for a switch's hosts badge
 GROUP_PAD = 24  # Space inside a group's box round what's in it
 GROUP_TITLE = 26  # A group's title bar
 GROUP_GAP = 90  # Between groups' boxes when arranged by group
+CARD_ROOM_GAP = 48  # Kept above each switch's open hosts in the room arranging leaves for them (see arrange's extra)
 DISTRIBUTE_MIN_GAP = 20
 RESPACE_ROUNDS = 4  # Most times respace() measures again and corrects
 RESPACE_MIN_GAP = 12  # Closest respace() brings two that were apart (Compact leaves 15.6 between rows)
@@ -532,16 +533,30 @@ def pack(sizes, gap=GROUP_GAP):
 
 
 def arrange(nodes, edges, style=TOP_DOWN, root=None, weight=lambda node: 0, path_of=None, order=lambda key: key,
-            spacing=1.0):
+            spacing=1.0, extra=None):
     """{node: (x, y)} in an arrangement. With path_of (node -> [site, building, room], or fewer, of group keys) each
     group is arranged on its own inside a box (GROUP_PAD round it, GROUP_TITLE above). The boxes (and the devices in
     no group, together) are then arranged as the links between them go, as devices are; or with no links between
     them, tiled, the devices in no group first and then the groups in order(key) order. spacing: how much the gaps
-    between devices, and between the boxes, are stretched."""
-    path_of = path_of or {}
+    between devices, and between the boxes, are stretched. extra: {node: (width, height)} of the boxes of switches'
+    hosts that are open, which hang below them: each group keeps room for its own below its devices, so they don't
+    reach the groups next to it."""
+    path_of, extra = path_of or {}, extra or {}
     if not any(path_of.get(node) for node in nodes):
         return arrange_flat(nodes, edges, style, root, weight, spacing=spacing)
     adjacent = neighbors_of(nodes, edges)
+
+    def with_hosts(block, members):
+        """A block (positions, width, height) with room below for the open hosts of those of members with them: a
+        band as tall as they are together and as wide as the widest, centered under each switch."""
+        positions, width, height = block
+        cards = [(positions[node][0], extra[node]) for node in members if node in extra]
+        if not cards:
+            return block
+        left = min(0, min(x - card_width / 2 for x, (card_width, _) in cards))
+        right = max(width, max(x + card_width / 2 for x, (card_width, _) in cards))
+        band = sum(card_height + CARD_ROOM_GAP for _, (_, card_height) in cards)
+        return {node: (x - left, y) for node, (x, y) in positions.items()}, right - left, height + band
 
     def uplink(members):
         """The top device for some devices laid out together: the map's top device, if it's one of them, or else
@@ -560,7 +575,8 @@ def arrange(nodes, edges, style=TOP_DOWN, root=None, weight=lambda node: 0, path
                 inner.setdefault(path_of[node][level], []).append(node)
         blocks, block_of = [], {}  # (positions, width, height); node -> its block's index
         if direct:
-            blocks.append(normalized(arrange_flat(direct, edges, style, uplink(direct), weight, spacing=spacing)))
+            blocks.append(with_hosts(normalized(arrange_flat(direct, edges, style, uplink(direct), weight,
+                                                             spacing=spacing)), direct))
             block_of.update(dict.fromkeys(direct, 0))
         for key in sorted(inner, key=order):
             positions, width, height = place(inner[key], level + 1)
@@ -589,14 +605,14 @@ def arrange(nodes, edges, style=TOP_DOWN, root=None, weight=lambda node: 0, path
 
 
 def arrange_in_place(positions, edges, style=TOP_DOWN, root=None, weight=lambda node: 0, path_of=None,
-                     order=lambda key: key, spacing=1.0):
+                     order=lambda key: key, spacing=1.0, extra=None):
     """Arrange just these devices ({node: (x, y)} where they are now), keeping the top-left corner of the lot
     where it was."""
     if not positions:
         return {}
     left = min(x for x, _ in positions.values()) - NODE_WIDTH / 2
     top = min(y for _, y in positions.values()) - NODE_HEIGHT / 2
-    placed, _, _ = normalized(arrange(list(positions), edges, style, root, weight, path_of, order, spacing))
+    placed, _, _ = normalized(arrange(list(positions), edges, style, root, weight, path_of, order, spacing, extra))
     return {node: (x + left, y + top) for node, (x, y) in placed.items()}
 
 
