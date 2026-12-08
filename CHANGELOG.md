@@ -9,6 +9,7 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 ## [2.21.1] - 2026-12-08
 
 ### Fixed
+- **Terminal: Claude Code (and other programs) over SSH no longer underline everything.** The terminal library NOMAD uses (pyte) doesn't know CSI commands marked with `<`, `=` or `>`, so it ran them as the plain command. Claude Code's "turn on modifyOtherKeys" (`ESC[>4;2m`) became "underline", and its keyboard-mode commands such as `ESC[<u` printed a stray letter. These commands are now left out before pyte sees them, even when one is split between two pieces from the device, and the secondary device attributes question (`ESC[>c`) gets a proper answer (`TerminalStream.feed`).
 - **Network Map: clicking near a switch's open hosts.** Each port's box took clicks over the whole rectangle from the switch's badge down to the box, so a device under the hosts couldn't be clicked and dragging the background there didn't move the map. Now only the box itself takes clicks (`HostPortItem.shape`).
 
 ### Changed

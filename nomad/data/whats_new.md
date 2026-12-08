@@ -6,6 +6,7 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [2.21.1] - 2026-12-08
 
+- **Fixed:** in the terminal, Claude Code and other programs that set the keyboard mode no longer make all the text underlined.
 - **Fixed:** on the Network Map, devices next to a switch's open hosts can be clicked again, and so can the background to drag the map.
 - **Changed:** a switch's hosts float over the map, beside or under the switch where they don't cover anything, and opening them never makes building boxes overlap. **Re-arrange** keeps them open and leaves room for them.
 - **Changed:** the README and guides are brought up to date, with every screenshot retaken and new ones of the Hardware tab and the Editor's Compare.

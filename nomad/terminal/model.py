@@ -160,8 +160,34 @@ class TerminalScreen(pyte.HistoryScreen):
 
 
 class TerminalStream(pyte.Stream):
-    """pyte's parser, plus the scroll up/down commands (CSI S and T) it doesn't know."""
+    """pyte's parser, plus the scroll up/down commands (CSI S and T) it doesn't know, and with the CSI <, = and >
+    commands taken out first. pyte drops the < = > mark and runs the rest as the plain command, so Claude Code's
+    "ESC[>4;2m" (xterm's modifyOtherKeys) underlined everything after it, and "ESC[<u" printed a "u"."""
     csi = dict(pyte.Stream.csi, S="scroll_up", T="scroll_down")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.held = ""  # The start of a command cut off at the end of the last piece, kept until the rest arrives
+
+    def feed(self, data):
+        if self.held:
+            data, self.held = self.held + data, ""
+        if "\x1b" in data:
+            tail = MARKED_CSI_START.search(data)
+            if tail:
+                self.held, data = tail.group(), data[:tail.start()]
+            data = MARKED_CSI.sub(self.marked_csi, data)
+        if data:
+            super().feed(data)
+
+    def marked_csi(self, match):
+        if match.group(0).startswith("\x1b[>") and match.group(0).endswith("c") and self.listener:
+            self.listener.write_process_input("\x1b[>1;10;0c")  # Secondary device attributes: a VT220
+        return ""
+
+
+MARKED_CSI = re.compile(r"\x1b\[[<=>][0-?]*[ -/]*[@-~]")
+MARKED_CSI_START = re.compile(r"\x1b(?:\[(?:[<=>][0-?]*[ -/]*)?)?$")
 
 
 @dataclass(frozen=True)

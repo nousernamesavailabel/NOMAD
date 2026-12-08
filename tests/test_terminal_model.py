@@ -199,3 +199,18 @@ def test_mouse_wheel_goes_to_full_screen_programs():
     assert model.wheel(-1, 4, 2) == "\x1b[<65;5;3M" and model.wheel(0) == ""
     model.feed(b"\x1b[?1000l\x1b[?1049l")
     assert model.wheel(1) == ""
+
+
+def test_csi_commands_marked_with_less_equal_or_greater_are_left_out():
+    replies = []
+    model = TerminalModel(20, 4, respond=replies.append)
+    model.feed(b"\x1b[>4;2m\x1b[>1u\x1b[=1;1uhi\x1b[<u")  # Claude Code's keyboard modes: no underline, no stray "u"
+    char = model.screen.buffer[0][0]
+    assert lines(model)[0] == "hi" and not char.underscore and not char.italics
+    model.feed(b"\x1b[>4")  # Cut off between two pieces from the device
+    model.feed(b";2m\x1b[")
+    model.feed(b">c!")
+    assert lines(model)[0] == "hi!" and not model.screen.buffer[0][2].underscore
+    assert replies == ["\x1b[>1;10;0c"]  # Secondary device attributes get their own answer
+    model.feed(b"\x1b[4mu\x1b[0m")  # Plain underline still works
+    assert model.screen.buffer[0][3].underscore and lines(model)[0] == "hi!u"
