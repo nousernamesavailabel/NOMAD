@@ -10,6 +10,11 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 - **New:** the Hardware tab lists each device's transceivers too: receive and transmit light, temperature, voltage and bias, judged by the device's own limits. Click a port to graph its light over time.
 - **New:** the **Hardware Health** overlay colors the map by each device's hardware, and hardware changes (a fan failing, CPU too high) go in the Monitor log.
 - **New:** the Map Watcher reads the hardware too, and the NOMAD Dashboard has a **Hardware** page with the same table, graphs and changes. The history needs the tribe server updated to this version.
+- **New:** the Network Map shows err-disabled ports: a red tag on the switch, the link on the port red and dashed, and its port box red. **Overlay** > **Show Err-disabled Ports** turns these off, and the **Err-disabled Ports** overlay colors the map by them.
+- **New:** an **Err-disabled** tab lists every err-disabled port on the map with its cause, since when, and what was plugged in there.
+- **New:** right-click an err-disabled port (or its link or switch) > **Recover Port...** to bring it back over SSH. NOMAD looks again 15 seconds later and says whether it stayed up.
+- **New:** switches whose SNMP can't say which ports are err-disabled can be checked over SSH, and the Map Watcher marks them from syslog.
+- **New:** the NOMAD Dashboard has an **Err-disabled** page and count, and shows the same marks on its map.
 - **New:** the **Editor** writes fix commands for Palo Alto firewalls (set, delete and move) and can send them, with **Commit afterwards** as a choice. A refused line or failed commit is reverted.
 - **New:** Palo Alto set commands are colored, and each rule, object and section folds away.
 - **New:** Cisco FTD is recognized. Its configuration can be pulled, archived, backed up and compared. Fixes are made in FMC or FDM, so NOMAD doesn't send to it.

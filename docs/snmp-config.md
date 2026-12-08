@@ -23,7 +23,7 @@ A v3 user goes in a group that can also read the per-VLAN contexts (`context vla
 
 - This computer (**Add This Computer**) and the Map Watcher service's, with the interface they're sent from.
 - Traps can be sent with v2c or as the v3 user.
-- The traps the Map Watcher acts on (ports coming up, restarts, MAC address notifications) are ticked. Others can be added for the log.
+- The traps the Map Watcher acts on (ports coming up, restarts, MAC address notifications, ports err-disabled) are ticked. Others can be added for the log. IOL in a lab refuses the MAC address notification and errdisable traps, and real Catalyst switches take them.
 
 ### Access ports
 

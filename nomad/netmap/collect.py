@@ -170,6 +170,7 @@ class DeviceTables:
     stp_root: object = None  # With that read: whether it's the root bridge of the VLAN's tree (None: unknown)
     port_status: dict = field(default_factory=dict)  # ifIndex -> {"oper", "speed" (Mb/s), "duplex"}: not shut down
     status_read: bool = False  # Its interfaces' status was read
+    errdisable: dict = field(default_factory=dict)  # Device.errdisable, when it answers CISCO-ERR-DISABLE-MIB
     port_descriptions: dict = field(default_factory=dict)  # ifIndex -> description, for the ports given one
     descriptions_read: bool = False  # Its switch ports' descriptions were read
     parts: list = field(default_factory=list)  # Its chassis and parts (hardware.parts), from ENTITY-MIB

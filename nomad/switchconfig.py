@@ -22,10 +22,10 @@ TRAP_CATEGORIES = {
     "config": ("config", "Configuration changes", False),
     "entity": ("entity", "Modules, power supplies and fans added or removed", False),
     "envmon": ("envmon", "Temperature, fan and power problems", False),
-    "errdisable": ("errdisable", "Ports shut down by errdisable", False),
+    "errdisable": ("errdisable", "Ports shut down by errdisable (err-disabled)", True),
     "port-security": ("port-security", "Port security violations", False),
 }
-DEFAULT_TRAPS = ["snmp", "mac-notification"]
+DEFAULT_TRAPS = ["snmp", "mac-notification", "errdisable"]
 SYSLOG_LEVELS = {"notifications": "Notifications (level 5): ports up and down, PoE, CDP",
                  "informational": "Informational (level 6): more detail, more messages",
                  "warnings": "Warnings (level 4): problems only (misses ports coming up)"}

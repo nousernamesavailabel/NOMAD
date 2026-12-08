@@ -191,6 +191,7 @@ class MapWatcher(QObject):
         self.baseline = watch.NeighborBaseline()
         self.queue = triggers.TriggerQueue()
         self.to_refresh = {}  # Address -> reasons, waiting for the reading going on to finish
+        self.errdisabled = []  # Err-disabled ports syslog named, for the next reading applied (TriggerQueue's)
         self.signature_thread = self.refresh_thread = self.lease_thread = self.recheck_thread = None
         self.releasing = []  # Threads giving up the watching of a tribe map (stopping, or another map opened)
         self.recheck_again = False  # The credentials changed while devices were being asked: ask again after
@@ -383,7 +384,7 @@ class MapWatcher(QObject):
             thread.finished.connect(self.on_release_finished)
             thread.start()
         self.standing_by = ""
-        self.to_refresh = {}
+        self.to_refresh, self.errdisabled = {}, []
         if not quiet:
             self.log("Stopped watching")
         self.update_summary()
@@ -545,6 +546,7 @@ class MapWatcher(QObject):
         """From the syslog receiver's thread."""
         reason = triggers.syslog_reason(message.raw or message.message)
         if reason:
+            self.queue.note_errdisabled(message.source, message.raw or message.message)
             self.queue.add(message.source, reason)
 
     def on_trap(self, trap, sender):
@@ -563,7 +565,9 @@ class MapWatcher(QObject):
         if self.page.tribe_map_id is not None and time.time() - self.lease_checked >= LEASE_RENEW_SECONDS:
             self.claim()
         network_map = self.page.network_map
-        for address, reasons in self.queue.due():
+        due = self.queue.due()
+        self.errdisabled += self.queue.take_errdisabled()  # Syslog's err-disabled ports, put on with the reading
+        for address, reasons in due:
             if not self.active or network_map is None:
                 continue
             key = triggers.device_for_address(network_map, address)
@@ -708,7 +712,8 @@ class MapWatcher(QObject):
             for seed in crawled.seeds:  # The map changed under it (mapped again, another opened): read again
                 self.queue_refresh(seed, [])
             return
-        result = watch.apply_refresh(network_map, crawled, by=socket.gethostname())
+        events, self.errdisabled = self.errdisabled, []
+        result = watch.apply_refresh(network_map, crawled, by=socket.gethostname(), errdisabled=events)
         self.last_hosts = time.time()
         for line in result.lines:
             self.log(line)

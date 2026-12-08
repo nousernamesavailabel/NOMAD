@@ -12,12 +12,12 @@ import logging
 import re
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ..oui import format_mac, vendor
 from ..snmp import V2C, SnmpClient, SnmpError, oid_text, parse_oid
 from ..snmpv3 import credential_from_json, credential_to_json, is_v3, users_from_json
-from . import aruba, collect, hardware, l3, pfsense, vlans
+from . import aruba, collect, errdisable, hardware, l3, pfsense, vlans
 from .model import AP, AP_DOWN, AP_UP, CONTROLLER, HOST, KIND_NAMES, NEIGHBOR, NETWORK_KINDS, NO_SNMP, PHONE, \
     ROUTER, SERVER, SNMP, SSH_READ, UNKNOWN, UNREACHABLE, WEB, Device, Host, Link, NetworkMap, Trace, device_mac, \
     display_name, name_mac, normalize_name, port_key, port_sort_key, short_port
@@ -555,6 +555,26 @@ class Crawler:
         duplex = self.walk(client, collect.DOT3_DUPLEX, tables, "Duplex", timing="Port status")
         tables.port_status = collect.port_status(admin, oper, high, low, duplex)
         tables.status_read = True
+        if errdisable.is_cisco(tables.info.object_id):
+            self.read_errdisable(client, tables)
+
+    def read_errdisable(self, client, tables):
+        """Which ports a Cisco switch has err-disabled, why, and its auto-recovery (CISCO-ERR-DISABLE-MIB). A switch
+        without the MIB (IOL, routers) answers nothing: one short request."""
+        features = self.walk(client, errdisable.FEATURE_RECOVERY, tables, "Err-disabled ports", timing="Port status")
+        if not features:
+            return
+        interval = None
+        try:
+            values = client.get([parse_oid(errdisable.RECOVERY_INTERVAL)])
+            interval = values[0][1].value if values else None
+        except (SnmpError, OSError):
+            pass
+        causes = self.walk(client, errdisable.STATUS_CAUSE, tables, "Err-disabled ports", timing="Port status")
+        recover = self.walk(client, errdisable.STATUS_RECOVER, tables, "Err-disabled ports",
+                            timing="Port status") if causes else []
+        errdisable.mark_ports(tables.port_status, errdisable.parse_status(causes, recover), errdisable.now_text())
+        tables.errdisable = errdisable.parse_recovery(features, interval)
 
     def read_port_descriptions(self, client, tables):
         """The descriptions its switch ports were given (ifAlias): only asked of a device with switch ports, after
@@ -1005,6 +1025,7 @@ class Crawler:
         device.port_channels = vlans.device_port_channels(tables, short_port)
         device.stp_mode = tables.stp_mode
         device.port_status = port_status_of(tables)
+        device.errdisable = dict(tables.errdisable)
         device.port_descriptions = port_descriptions_of(tables)
         apply_vrfs(device, tables)
         apply_tunnels(device, tables)
@@ -1308,6 +1329,24 @@ def read_vlans_of(settings, address, client_factory=SnmpClient, routes=False, st
     return tables, community
 
 
+def read_port_status_of(settings, address, client_factory=SnmpClient):
+    """Read just a device's ports' status (up, down, err-disabled and why): Recover Port's look before and after.
+    Returns (Device.port_status as port_status_of gives it, Device.errdisable), or (None, None) when it answers
+    none."""
+    crawler = Crawler(settings, client_factory=client_factory)
+    client, info, _ = crawler.connect(address)
+    if client is None:
+        return None, None
+    tables = collect.DeviceTables(info=info)
+    tables.interfaces = collect.interface_names(
+        crawler.walk(client, collect.IF_NAME, tables, "Interface names", timing="Interfaces"),
+        crawler.walk(client, collect.IF_DESCR, tables, "Interfaces"))
+    crawler.read_port_status(client, tables)
+    if not tables.status_read:
+        return None, None
+    return port_status_of(tables), dict(tables.errdisable)
+
+
 def read_inventory_of(settings, address, client_factory=SnmpClient):
     """Read just a device's hardware and software (its chassis, parts, serial numbers and software version, and a
     pfSense firewall's disks), not its neighbors or tables: Read Inventory Again. Returns (DeviceTables, the community
@@ -1347,7 +1386,10 @@ def apply_vlans(device, tables):
     device.port_channels = vlans.device_port_channels(tables, short_port)
     device.stp_mode = tables.stp_mode
     if tables.status_read:
+        before = replace(device, port_status=dict(device.port_status), errdisable=dict(device.errdisable))
         device.port_status = port_status_of(tables)
+        device.errdisable = dict(tables.errdisable)
+        errdisable.carry(device, before)
     if tables.descriptions_read:
         device.port_descriptions = port_descriptions_of(tables)
     if device.kind in (ROUTER, UNKNOWN) and tables.port_vlans and "kind" not in device.corrected:

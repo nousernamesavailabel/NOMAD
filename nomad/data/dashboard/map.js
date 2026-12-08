@@ -198,14 +198,27 @@ window.NomadMap = (function () {
       const a = nodes.get(link.a), b = nodes.get(link.b);
       if (!a || !b) return;
       const mark = linkMarks[String(index)];
-      const line = el("line", {class: `link ${link.unseen ? "unseen" : ""} ${overlay ? "" : utilClass(link.percent)}`,
+      // A port at an end err-disabled: red and dashed, with ⊘ by that end (as NOMAD draws it)
+      const shut = (link.errdisabled || []).length > 0;
+      const line = el("line", {class: `link ${link.unseen && !shut ? "unseen" : ""} ` +
+        `${overlay || shut ? "" : utilClass(link.percent)} ${shut && !mark ? "errdisabled" : ""}`,
         x1: a.x, y1: a.y, x2: b.x, y2: b.y});
       if (mark) styleLine(line, mark, 3);
       else if (fades) line.setAttribute("opacity", FADED);
       const tip = `${a.label} ${link.a_port || ""} – ${b.label} ${link.b_port || ""}` +
         (link.percent !== null && link.percent !== undefined ? `\n${link.percent}% used` : "") +
-        (link.unseen ? "\nNot seen on the last read" : "") + (mark && mark.note ? `\n${mark.note}` : "");
+        (link.unseen && !shut ? "\nNot seen on the last read" : "") +
+        (shut ? `\n${link.errdisabled_text}` : "") + (mark && mark.note ? `\n${mark.note}` : "");
       linkLayer.appendChild(line);
+      for (const side of link.errdisabled || []) {
+        const [near, far] = side === "a" ? [a, b] : [b, a];
+        const length = Math.hypot(far.x - near.x, far.y - near.y) || 1;
+        const along = Math.min(W / 2 + 22, length / 2);
+        const marker = el("text", {class: "errdis-mark", x: near.x + (far.x - near.x) / length * along,
+          y: near.y + (far.y - near.y) / length * along, opacity: fades && !mark ? FADED : null}, "⊘");
+        marker.appendChild(el("title", {}, link.errdisabled_text));
+        linkLayer.appendChild(marker);
+      }
       // Wider than the line and unseen, so a link is easy to click
       const hit = el("line", {class: "link-hit", x1: a.x, y1: a.y, x2: b.x, y2: b.y});
       hit.appendChild(el("title", {}, tip));
@@ -271,13 +284,19 @@ window.NomadMap = (function () {
         lines.forEach(([text, tone], row) => {
           g.appendChild(el("text", {class: `sub ${tone}`, x: STRIP + 6, y: 34 + row * 15}, trim(text, 22)));
         });
+        if (node.errdisabled) {  // A red tag on the top edge: how many of its ports are err-disabled
+          const text = `⚠ ${node.errdisabled} err-disabled`;
+          g.appendChild(el("rect", {class: "errdis-tag", x: 10, y: -12, width: text.length * 6 + 10, height: 15, rx: 7.5}));
+          g.appendChild(el("text", {class: "errdis-text", x: 15, y: -1.5}, text));
+        }
         if (monitored) {
           g.appendChild(el("circle", {class: `dot${node.status === "up" && node.problem ? " warn" : ""}`,
             cx: W - 10, cy: 10, r: 5.5, style: marked ? `color: ${STATUS_COLORS[node.status] || "var(--muted)"}` : null}));
         }
       }
       const uptimeTip = node.uptime !== null && node.uptime !== undefined ? `\nUp ${node.uptime}% of the last 24 hours` : "";
-      g.appendChild(el("title", {}, node.label + (node.status_text ? ` – ${node.status_text}` : "") + uptimeTip +
+      const shutTip = node.errdisabled ? `\n${node.errdisabled} err-disabled port${node.errdisabled === 1 ? "" : "s"}` : "";
+      g.appendChild(el("title", {}, node.label + (node.status_text ? ` – ${node.status_text}` : "") + uptimeTip + shutTip +
         (mark && mark.note ? `\n${mark.note}` : "")));
       if (selectedKey && node.key === selectedKey) {
         g.classList.add("selected");

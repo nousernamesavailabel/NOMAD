@@ -5,6 +5,7 @@ Nothing here gives a syslog message's text, a device's config, or any credential
 changes' sizes, who reviewed them and the reviewers' notes, never the configuration lines.
 """
 import csv
+import datetime
 import io
 import ipaddress
 import time
@@ -12,8 +13,8 @@ import time
 from . import map_overlays
 from .. import __version__, whats_new as whats_new_notes
 from ..configs import review as config_review
-from ..netmap import checks, details, health, health_history, layout, monitor, monitor_record, traffic_history, \
-    tunnels as tunnel_module
+from ..netmap import checks, details, errdisable, health, health_history, layout, monitor, monitor_record, \
+    traffic_history, tunnels as tunnel_module
 from ..netmap.monitor import duration_text
 from ..netmap.monitor_record import UPTIME_NAMES, uptime_text
 from ..netmap.model import AP_DOWN, FIREWALL, NETWORK_KINDS, ROUTER, SWITCH, WLC, port_key, port_sort_key
@@ -27,7 +28,8 @@ SPANS = traffic_history.SPANS  # NOMAD's Traffic Graphs page offers the same
 STALE_WATCHER = monitor_record.STALE_SECONDS  # Seconds without a poll before the watcher counts as stopped
 KIND_WEIGHTS = {FIREWALL: 3, ROUTER: 2, SWITCH: 1, WLC: 1}
 PAGES = ("overview", "devices", "events", "syslog", "traffic", "vpns", "ipam", "hosts", "sites", "map", "trends",
-         "reviews", "whatsnew", "hardware")
+         "reviews", "whatsnew", "hardware", "errdisabled")
+FOUND_BY = {"snmp": "SNMP", "ssh": "Command line", "syslog": "Syslog"}  # How an err-disabled port was found
 HARDWARE_GRAPHS = {code: f"{name} ({unit})" for code, name, unit in health.GRAPHS}  # As NOMAD's Hardware tab
 # The Syslog page's choice: the least severe level a sender's messages must reach to be listed ("" lists every sender).
 # "error" lists the senders the Overview's Syslog errors count comes from
@@ -123,7 +125,7 @@ def device_rows(snapshot):
                 "via": row["via"] if row else "", "check": check_text(device),
                 "problem": row["problem"] if row else "",
                 "stale_text": stale_text(row),
-                "ap_down": device.ap_status == AP_DOWN,
+                "ap_down": device.ap_status == AP_DOWN, "errdisabled": errdisable.count(device),
                 **{f"uptime_{name}": None if value is None else round(100 * value, 2)
                    for name, value in uptimes.items()}})
     order = {DOWN: 0, CANT: 1, UNKNOWN: 2, UP: 3, UNMONITORED: 4}
@@ -189,7 +191,55 @@ def overview(snapshot, history=None, now=None, engine=None):
                       "bytes": (snapshot.flows.get("total") or [0])[0], "span": snapshot.flows.get("span", 3600)},
             "fullest": fullest, "busiest": busiest, "freshness": freshness(snapshot, now),
             "hosts": {"window": OVERVIEW_WINDOW, "total": seen["total"], "mac_only": seen["mac_only_total"]},
-            "map_subnets": on_maps, "reviews": review_counts(snapshot), "hardware": hardware_counts(snapshot)}
+            "map_subnets": on_maps, "reviews": review_counts(snapshot), "hardware": hardware_counts(snapshot),
+            "errdisabled": errdisabled_counts(snapshot)}
+
+
+# --------------------------------------------------------------------- Err-disabled ports
+
+def errdisabled_counts(snapshot):
+    """{"ports", "switches"}: how many ports are err-disabled on the maps, on how many switches (the Overview's)."""
+    ports = switches = 0
+    for entry in snapshot.tribe.maps:
+        for device in entry.network_map.devices.values():
+            found = errdisable.count(device)
+            ports += found
+            switches += 1 if found else 0
+    return {"ports": ports, "switches": switches}
+
+
+def errdisabled_rows(snapshot, now=None):
+    """Every err-disabled port on the maps, as NOMAD's Err-disabled tab lists them (the same words)."""
+    when = datetime.datetime.fromtimestamp(time.time() if now is None else now)
+    rows = []
+    for entry in snapshot.tribe.maps:
+        network_map = entry.network_map
+        for item in errdisable.map_ports(network_map):
+            device = network_map.devices[item.device]
+            state = device.port_status.get(item.port, {})
+            rows.append({"map_id": entry.id, "map": entry.name, "key": item.device, "name": device.label,
+                         "address": device.mgmt_ip, **place_of(network_map, item.device),
+                         "group": network_map.device_group_label(item.device), "port": item.port,
+                         "cause": item.cause, "note": errdisable.cause_note(item.cause),
+                         "since": _iso_time(item.since), "since_text": errdisable.since_text(item.since, when)
+                         if item.since else "", "recovery": errdisable.recovery_text(device, state, when),
+                         "linked_to": item.linked_to, "hosts": item.hosts[:6],
+                         "by": FOUND_BY.get(item.by, item.by)})
+    rows.sort(key=lambda row: (row["map"].lower(), row["name"].lower(), port_sort_key(row["port"])))
+    return rows
+
+
+def errdisabled(snapshot, now=None):
+    """The Err-disabled page: every err-disabled port, and the switches whose SNMP can't say."""
+    now = time.time() if now is None else now
+    unknown = []
+    for entry in snapshot.tribe.maps:
+        for key, device in entry.network_map.devices.items():
+            if device.kind == SWITCH and device.source == "snmp" and not device.errdisable:
+                unknown.append({"map_id": entry.id, "map": entry.name, "key": key, "name": device.label,
+                                "address": device.mgmt_ip})
+    unknown.sort(key=lambda row: (row["map"].lower(), row["name"].lower()))
+    return {"ports": errdisabled_rows(snapshot, now), "unknown": unknown, "freshness": freshness(snapshot, now)}
 
 
 def hardware_counts(snapshot):
@@ -383,6 +433,13 @@ def event_rows(snapshot, history=None, now=None, since=86400):
             where = item.get("where")
             events.append({"at": when, "kind": "new", "map": entry.name,
                            "text": text + (f" on {where}" if where else "")})
+        for item in errdisable.map_ports(network_map):
+            when = _iso_time(item.since)
+            if when is None or when < now - since * 7 or item.device not in network_map.devices:
+                continue
+            events.append({"at": when, "kind": "errdisabled", "map": entry.name,
+                           "text": f"Port err-disabled: {network_map.devices[item.device].label} {item.port}"
+                                   + (f" ({item.cause})" if item.cause else "")})
         for link in network_map.unseen_links():
             when = _iso_time(link.unseen_since)
             a, b = network_map.devices.get(link.a), network_map.devices.get(link.b)
@@ -773,7 +830,7 @@ def topology(snapshot, map_id, view="l2", now=None, overlay="", argument="", lin
         drawn.append({"key": key, "label": device.label, "kind": device.kind, "node": "device", "x": x, "y": y,
                       "address": device.mgmt_ip, "platform": device.platform,
                       "group": network_map.device_group_label(key), "hosts": 0,
-                      **node_status(snapshot, entry.id, key)})
+                      "errdisabled": errdisable.count(device), **node_status(snapshot, entry.id, key)})
     host_counts = {}
     for host in network_map.hosts:
         host_counts[host.device] = host_counts.get(host.device, 0) + 1
@@ -784,8 +841,13 @@ def topology(snapshot, map_id, view="l2", now=None, overlay="", argument="", lin
         rate_a = snapshot.rates.get((entry.id, link.a, link.a_port))
         rate_b = snapshot.rates.get((entry.id, link.b, link.b_port))
         rate = rate_a or rate_b
+        shut = errdisable.link_ends(network_map, link)
         lines.append({"a": link.a, "b": link.b, "a_port": link.a_port, "b_port": link.b_port,
                       "unseen": bool(link.unseen_by), "manual": link.manual,
+                      "errdisabled": [("a" if key == link.a and port == link.a_port else "b") for key, port, _ in shut],
+                      "errdisabled_text": "; ".join(
+                          f"{network_map.devices[key].label} {errdisable.port_text(network_map.devices[key], port, state)}"
+                          for key, port, state in shut),
                       "percent": utilization(rate), "in_bps": rate["in_bps"] if rate else None,
                       "out_bps": rate["out_bps"] if rate else None})
     tunnels = [{"a": tunnel.a, "b": tunnel.b, "state": tunnel.state, "text": tunnel.text(network_map)}
@@ -995,6 +1057,12 @@ def csv_table(name, snapshot, history=None, engine=None, query=None):
     elif name == "hardware-events":
         header = ["When", "Map", "State", "What happened"]
         body = [[_when(row["at"]), row["map"], row["state_text"], row["text"]] for row in hardware(snapshot)["events"]]
+    elif name == "errdisabled":
+        header = ["Map", "Site", "Building", "Room", "Switch", "Address", "Port", "Cause", "Since", "Auto-recovery",
+                  "Linked to", "Last seen on it", "Found by"]
+        body = [[row["map"], row["site"], row["building"], row["room"], row["name"], row["address"], row["port"],
+                 row["cause"], _when(row["since"]), row["recovery"], row["linked_to"], ", ".join(row["hosts"]),
+                 row["by"]] for row in errdisabled_rows(snapshot)]
     elif name == "uptime":
         header = ["Map", "Name", "Status", "Uptime 24 h %", "Uptime 7 d %", "Uptime 30 d %"]
         body = [[row["map"], row["name"], STATUS_TEXT[row["status"]], row["uptime_24h"], row["uptime_7d"],
@@ -1017,4 +1085,4 @@ def _safe_cell(value):
 
 
 __all__ = ["PAGES", "overview", "devices", "events", "syslog", "traffic", "vpns", "ipam", "hosts", "sites", "topology",
-           "trends", "series", "csv_table", "reviews", "whats_new", "hardware", "NETWORK_KINDS"]
+           "trends", "series", "csv_table", "reviews", "whats_new", "hardware", "errdisabled", "NETWORK_KINDS"]

@@ -453,6 +453,9 @@
     {key: "uptime_24h", label: "Up 24 h", number: true, render: (r) => fmtPercent(r.uptime_24h)},
     {key: "uptime_7d", label: "Up 7 d", number: true, render: (r) => fmtPercent(r.uptime_7d)},
     {key: "uptime_30d", label: "Up 30 d", number: true, render: (r) => fmtPercent(r.uptime_30d)},
+    {key: "errdisabled", label: "Err-disabled", number: true,
+     render: (r) => r.errdisabled ? h("a", {class: "cause", href: "#errdisabled", title: "Its err-disabled ports"},
+       String(r.errdisabled)) : ""},
   ];
   // A port the Map Watcher reads, as the Trends page names it in its address (#trends?port=map|device|port)
   function portParam(row) { return `${row.map_id}|${row.device}|${row.port}`; }
@@ -524,6 +527,8 @@
           stat("Syslog errors (24 h)", data.syslog_severe, data.syslog_severe ? "warn" : "", "#syslog?level=error"),
           data.hardware ? stat("Hardware problems", data.hardware.critical + data.hardware.warning,
             data.hardware.critical ? "down" : data.hardware.warning ? "warn" : "up", "#hardware") : null,
+          data.errdisabled ? stat("Err-disabled ports", data.errdisabled.ports, data.errdisabled.ports ? "down" : "up",
+            "#errdisabled") : null,
           stat("NetFlow (last hour)", data.flows.available ? fmtBytes(data.flows.bytes) : "–", "accent",
             "#traffic?at=netflow"),
           data.reviews && data.reviews.available ? stat("Config changes to review",
@@ -658,8 +663,8 @@
 
     events(data) {
       return [...notices(data.freshness),
-        head("Events", "The last day: devices up and down, new devices and hosts, links gone quiet, failed backups, "
-             + "and when the Map Watcher wasn't monitoring",
+        head("Events", "The last day: devices up and down, new devices and hosts, links gone quiet, ports err-disabled, "
+             + "failed backups, and when the Map Watcher wasn't monitoring",
           csvLink("events")),
         table("events", [
           {key: "at", label: "When", render: (r) => fmtTime(r.at), value: (r) => -(r.at || 0)},
@@ -992,6 +997,39 @@
         ], data.events, {empty: "No hardware changes in the last week."})];
     },
 
+    // Every err-disabled port on the maps, as NOMAD's Err-disabled tab lists them, and the switches whose SNMP can't
+    // say (NOMAD's Check over SSH reads those)
+    errdisabled(data) {
+      const switches = new Set(data.ports.map((r) => `${r.map_id}|${r.key}`)).size;
+      return [...notices(data.freshness),
+        head("Err-disabled Ports", data.ports.length ? `${data.ports.length} port${data.ports.length === 1 ? "" : "s"} ` +
+          `on ${switches} switch${switches === 1 ? "" : "es"}, as the maps last read them` :
+          "Ports the switches shut down themselves (BPDU guard, port security, link flap...)", csvLink("errdisabled")),
+        table("errdisabled", [
+          {key: "name", label: "Switch", render: (r) => h("a", {href: `#map?id=${r.map_id}&view=l2`,
+            title: "Show its map"}, r.name)},
+          {key: "port", label: "Port", render: (r) => h("span", {class: "mono"}, r.port)},
+          {key: "cause", label: "Cause", render: (r) => h("span", {class: "cause", title: r.note || ""}, r.cause || "not known")},
+          {key: "since", label: "Since", render: (r) => r.since ? `${fmtTime(r.since)} (${r.since_text})` : "",
+           value: (r) => -(r.since || 0)},
+          {key: "recovery", label: "Auto-recovery"},
+          {key: "linked_to", label: "Linked to"},
+          {key: "hosts", label: "Last seen on it", value: (r) => r.hosts.join(", "), render: (r) => r.hosts.join(", ")},
+          {key: "map", label: "Map"},
+          {key: "site", label: "Site"}, {key: "building", label: "Building"}, {key: "room", label: "Room"},
+          {key: "by", label: "Found by"},
+        ], data.ports, {empty: "No err-disabled ports on the maps."}),
+        h("p", {class: "muted small"}, "Recover a port from NOMAD: right-click it on the Network Map (or its " +
+          "Err-disabled tab) > Recover Port. Hover over a cause for what it usually means."),
+        data.unknown.length ? panel(`Switches whose SNMP can't say (${data.unknown.length})`,
+          h("p", {class: "muted small"}, "They don't answer CISCO-ERR-DISABLE-MIB, so their err-disabled ports show " +
+            "only from their syslog or from NOMAD's Check over SSH."),
+          table("errdisabled-unknown", [
+            {key: "name", label: "Switch"}, {key: "address", label: "Address", render: (r) => h("span", {class: "mono"}, r.address)},
+            {key: "map", label: "Map"},
+          ], data.unknown)) : null];
+    },
+
     trends(data) {
       const span = state.params.span || "24h";
       const spanButtons = data.spans.map((code) => h("button", {class: `plain ${span === code ? "active" : ""}`,
@@ -1109,7 +1147,8 @@
     const rows = [[a.label, link.a_port || ""], [b.label, link.b_port || ""]];
     if (link.percent !== null && link.percent !== undefined) rows.push(["Used", `${link.percent}%`]);
     if (link.in_bps !== null && link.in_bps !== undefined) rows.push(["In / out", `${fmtBits(link.in_bps)} / ${fmtBits(link.out_bps)}`]);
-    if (link.unseen) rows.push(["Seen", "Not on the last read"]);
+    if ((link.errdisabled || []).length) rows.push(["Err-disabled", link.errdisabled_text]);
+    else if (link.unseen) rows.push(["Seen", "Not on the last read"]);
     if (link.manual) rows.push(["Added", "By hand"]);
     const mark = data.overlay && (data.overlay.links || {})[String(index)];
     const parallel = data.links.filter((other) => (other.a === link.a && other.b === link.b) || (other.a === link.b && other.b === link.a)).length;

@@ -32,6 +32,7 @@ def test_v2c_block():
         "! Traps to the computers watching",
         "snmp-server enable traps snmp linkdown linkup coldstart warmstart",
         "snmp-server enable traps mac-notification change move",
+        "snmp-server enable traps errdisable",
         "!",
         "mac address-table notification change",
         "!",

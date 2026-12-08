@@ -9,7 +9,7 @@ device_details gives {"title", "sections": [{"title", "blocks"}]}, where each bl
                                         there): each row's port to offer a traffic graph of, or None
 The first section has no title. Nothing here is a credential or a config.
 """
-from . import hardware, l3, tunnels as tunnel_module
+from . import errdisable, hardware, l3, tunnels as tunnel_module
 from . import vlans as vlan_info
 from .model import AP_DOWN, AP_UP, CORRECTED_NAMES, KIND_NAMES, NETWORK_KINDS, port_key, short_port
 
@@ -107,6 +107,9 @@ def device_details(network_map, key, status="", status_rows=(), live=None):
     def section(title, *blocks):
         sections.append({"title": title, "blocks": [block for block in blocks if block]})
 
+    shut = errdisable.details_rows(network_map, key)
+    if shut:
+        section(f"Err-disabled Ports ({len(shut)})", _rows(shut))
     graphable = device.kind in NETWORK_KINDS and bool(device.mgmt_ip)  # Its ports' traffic can be graphed
     links = network_map.links_of(key)
     linked = set()
@@ -116,7 +119,8 @@ def device_details(network_map, key, status="", status_rows=(), live=None):
             other = network_map.devices[link.other(key)]
             port = vlan_port_text(vlan_info.port_info(device, link.port_on(key)))
             lines.append((link.port_on(key), f"→ {other.label} {link.port_on(other.key)}"
-                          + (f" · {port}" if port else "")))
+                          + (f" · {port}" if port else "")
+                          + (" · err-disabled" if errdisable.is_errdisabled(device, link.port_on(key)) else "")))
             graphs.append(link.port_on(key) if graphable and link.port_on(key) else None)
             linked.add(port_key(link.port_on(key)))
         section("Links", dict(_rows(lines), graph=graphs) if graphable else _rows(lines))

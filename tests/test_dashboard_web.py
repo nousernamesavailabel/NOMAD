@@ -88,7 +88,7 @@ def test_pages_exports_and_the_stream_once_signed_in(dashboard):
     _, headers, _ = sign_in(dashboard)
     cookie = {"Cookie": cookie_of(headers)}
     for page in ("overview", "devices", "events", "syslog", "traffic", "vpns", "ipam", "hosts", "sites", "map", "trends",
-                 "reviews", "whatsnew", "hardware", "hardware?device=1|s1"):
+                 "reviews", "whatsnew", "hardware", "hardware?device=1|s1", "errdisabled"):
         status, headers, body = ask(dashboard, "GET", f"/api/page/{page}", headers=cookie)
         assert status == 200, page
         assert headers["Cache-Control"] == "no-store"
@@ -105,6 +105,8 @@ def test_pages_exports_and_the_stream_once_signed_in(dashboard):
     status, _, body = ask(dashboard, "GET", "/api/series/hardware?map=1&device=s1&graph=load&span=24h", headers=cookie)
     assert status == 200 and [item["name"] for item in json.loads(body)["series"]] == ["CPU", "Memory"]
     assert ask(dashboard, "GET", "/api/series/hardware?map=1&device=s1&graph=nonsense", headers=cookie)[0] == 404
+    status, _, body = ask(dashboard, "GET", "/export/errdisabled.csv", headers=cookie)
+    assert status == 200 and b"Cause" in body
     status, _, body = ask(dashboard, "GET", "/export/hardware.csv", headers=cookie)
     assert status == 200 and b"Health" in body
     status, headers, body = ask(dashboard, "GET", "/export/devices.csv", headers=cookie)

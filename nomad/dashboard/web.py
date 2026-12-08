@@ -128,6 +128,8 @@ class DashboardServer:
             return views.whats_new(snapshot)
         if name == "hardware":
             return views.hardware(snapshot, query.get("device", ""))
+        if name == "errdisabled":
+            return views.errdisabled(snapshot)
         raise KeyError(name)
 
 

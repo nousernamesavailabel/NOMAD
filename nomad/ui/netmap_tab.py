@@ -27,13 +27,13 @@ from ..ipam.reconcile import MAC_DIFFERS, NOT_RECORDED
 from ..ipam.store import IpamError
 from ..netmap import checks, credlib, diff, export, hardware, l3, monitor, monitor_record, overlays, shared, store, \
     tunnels
-from ..netmap import watch
+from ..netmap import errdisable, watch
 from ..netmap import vlan_path
 from ..netmap import vlans as vlan_info
 from ..netmap.details import device_details, hardware_blocks, subnet_details, vlan_blocks, vlan_port_text
 from ..netmap.crawl import MAX_WORKERS, WORKERS, CrawlSettings, Crawler, apply_inventory, apply_vlans, \
     check_device, communities_for, credentials_from_json, credentials_to_json, ordered_credentials, parse_overrides, \
-    read_inventory_of, read_vlans_of
+    read_inventory_of, read_port_status_of, read_vlans_of
 from ..netmap.layout import BOTTOM, CENTER, GROUP_PAD, GROUP_TITLE, HORIZONTAL, LEFT, MIDDLE, \
     NORMAL, RESPACE_MIN_GAP, RIGHT, SPACING_NAMES, SPACINGS, STYLE_NAMES, TOP, TOP_DOWN, VERTICAL, align, arrange, \
     arrange_boxes_in_place, arrange_in_place, clear_of, distribute, merge_positions, nearest_spacing, respace, \
@@ -56,6 +56,7 @@ from .integration import IPAM, PLACEMENT, VLAN, MapNetworkDialog, TribeNetworkDi
 from .integration import link as page_link
 from .netmap_key import MapKeyDialog
 from .netmap_counters import LinkCounters
+from .netmap_errdisabled import CHECK, RECOVER, ErrdisableDialog, ErrdisabledPanel, menu_for as errdisabled_menu
 from .netmap_hardware import HardwarePanel, HardwareReader
 from .netmap_credentials import edit_credentials
 from .menu_list import add_choices
@@ -261,6 +262,10 @@ class NetworkMapTab(QWidget):
         self.hardware_reading = None  # While Read Hardware Again runs: {"map", "read", "failed"}
         self.vlan_reading = None  # While Read VLANs Again runs: {"map", "read", "failed", "lines"}
         self.carry_dialog = None  # Carry VLAN (made the first time it's used, then kept)
+        self.errdisable_dialog = None  # Recover Port / Check Err-disabled Ports over SSH, while open
+        self.errdisabled_tags = True  # Err-disabled ports shown on the map (Overlay > Show Err-disabled Ports)
+        self.errdisabled_seen = (None, {})  # (Which map, errdisable.snapshot) for the Monitor log's changes
+        self.read_port_status = read_port_status_of  # What Recover Port reads ports with (tests swap in a fake)
         self.save_timer = QTimer(self)
         self.save_timer.setSingleShot(True)
         self.save_timer.setInterval(SAVE_DELAY_MS)
@@ -499,6 +504,7 @@ class NetworkMapTab(QWidget):
         self.hosts_table = read_only_table(export.HOST_COLUMNS + ["IPAM"])  # IPAM: what the map's network has
         self.vlan_panel = VlanPanel()
         self.hardware_panel = HardwarePanel(self, self.hardware)
+        self.errdisabled_panel = ErrdisabledPanel()
         self.tabs.addTab(self.view, "Physical (L2)")
         self.tabs.addTab(self.l3_view, "Logical (L3)")
         self.tabs.addTab(self.devices_table, "Devices")
@@ -506,6 +512,7 @@ class NetworkMapTab(QWidget):
         self.tabs.addTab(self.hosts_table, "Hosts")
         self.tabs.addTab(self.vlan_panel, "VLANs")
         self.tabs.addTab(self.hardware_panel, "Hardware")
+        self.tabs.addTab(self.errdisabled_panel, "Err-disabled")
         self.tabs.addTab(self.crawl_progress.tab, "Crawl")
         self.tabs.addTab(self.monitor.tab, "Monitor")
         self.tabs.addTab(self.watcher.tab, "Watch")
@@ -519,6 +526,13 @@ class NetworkMapTab(QWidget):
         self.table_filters[self.hardware_panel] = TableFilter(self.hardware_panel.table,
                                                               self.show_hardware_filter_count)
         self.hardware_panel.table_filter = self.table_filters[self.hardware_panel]
+        self.table_names[self.errdisabled_panel] = "Err-disabled"  # Its find box filters its ports
+        self.table_filters[self.errdisabled_panel] = TableFilter(self.errdisabled_panel.table,
+                                                                 self.show_errdisabled_filter_count)
+        self.errdisabled_panel.recover_requested.connect(self.recover_errdisabled)
+        self.errdisabled_panel.check_requested.connect(self.check_errdisabled)
+        self.errdisabled_panel.show_requested.connect(self.show_errdisabled_port)
+        self.errdisabled_panel.menu_requested.connect(self.show_errdisabled_menu)
         self.details = QTextBrowser()
         self.details_shown = (None, None)  # The selection and HTML showing, so a refresh can keep the scroll
         self.details.setOpenLinks(False)
@@ -851,6 +865,7 @@ class NetworkMapTab(QWidget):
         settings.setValue("netmap/watch_listen", self.watcher.listen_check.isChecked())
         settings.setValue("netmap/splitter", self.splitter.saveState())
         settings.setValue("netmap/details_shown", self.details_check.isChecked())
+        settings.setValue("netmap/errdisabled_tags", self.errdisabled_tags)
         settings.setValue("netmap/arrange_style", self.arrange_style)
         settings.setValue("netmap/arrange_spacing", self.arrange_spacing)
         settings.setValue("netmap/keep_groups", self.keep_groups)
@@ -895,6 +910,7 @@ class NetworkMapTab(QWidget):
         if splitter is not None:
             self.splitter.restoreState(splitter)
         self.details_check.setChecked(settings.value("netmap/details_shown", True, bool))
+        self.set_errdisabled_tags(settings.value("netmap/errdisabled_tags", True, bool))
         self.show_details_pane(self.details_check.isChecked())  # The splitter's state may have it otherwise
         self.reopen(settings.value("netmap/last_map", "", str))
         if self.network_map is None:  # A new map: this computer's credentials for every map
@@ -1299,6 +1315,7 @@ class NetworkMapTab(QWidget):
         self.l3_nodes, self.l3_links = {}, []
         for table in (self.devices_table, self.links_table, self.hosts_table):
             table.setRowCount(0)
+        self.fill_errdisabled()
         self.vlan_shown, self.overlay_shown = None, None
         self.vlan_panel.set_map(None)
         self.hardware_panel.refresh()
@@ -1442,6 +1459,7 @@ class NetworkMapTab(QWidget):
         if self.network_map is not None:  # Devices and links added by hand, first: their places are kept below
             network_map.carry_deleted(self.network_map)
             network_map.carry_ssh_hardware(self.network_map)  # What their SNMP doesn't say, read over SSH before
+            network_map.carry_errdisabled(self.network_map)  # And the links and hosts on err-disabled ports
             # First, so a device added by hand that's folded into a found one keeps its lock
             network_map.locked, network_map.l3_locked = list(self.network_map.locked), list(self.network_map.l3_locked)
             folded, links_left_out = network_map.carry_manual(self.network_map)
@@ -2014,6 +2032,7 @@ class NetworkMapTab(QWidget):
                    keys=[LinkRow(link) for link in export.sorted_links(network_map)])
         fill_table(self.hosts_table, [row + [""] for row in export.host_rows(network_map)], ip_columns={1},
                    keys=list(range(len(network_map.hosts))))
+        self.fill_errdisabled()
         self.fill_ipam_column()
         for table_filter in self.table_filters.values():
             table_filter.apply()  # Filters carry over to the new rows
@@ -2029,6 +2048,114 @@ class NetworkMapTab(QWidget):
 
     def show_hardware_filter_count(self, shown, total):
         self.show_filtered_count(self.hardware_panel, shown, total)
+
+    def show_errdisabled_filter_count(self, shown, total):
+        self.show_filtered_count(self.errdisabled_panel, shown, total)
+
+    # ----------------------------------------------------------------- Err-disabled ports
+
+    def fill_errdisabled(self):
+        """The Err-disabled tab (named with how many there are), and the Monitor log's lines for ports that became
+        err-disabled, or aren't any more, since this map was last shown."""
+        network_map = self.network_map
+        self.errdisabled_panel.fill(network_map)
+        count = sum(errdisable.count(device) for device in network_map.devices.values()) if network_map else 0
+        self.table_names[self.errdisabled_panel] = f"Err-disabled ({count})" if count else "Err-disabled"
+        self.table_filters[self.errdisabled_panel].apply()
+        identity = (self.tribe_map_id, str(self.map_path) if self.map_path else None,
+                    network_map.record_id if network_map is not None else None)
+        now = errdisable.snapshot(network_map) if network_map is not None else {}
+        seen_identity, before = self.errdisabled_seen
+        if network_map is not None and seen_identity == identity:
+            for line in errdisable.changes(network_map, before, now):
+                self.monitor.log(line)
+        self.errdisabled_seen = (identity, now)
+
+    def errdisabled_pairs(self, key, port=None):
+        """[(device key, port)] of a device's err-disabled ports (just port, when given and err-disabled)."""
+        device = self.network_map.devices.get(key) if self.network_map is not None else None
+        if device is None:
+            return []
+        if port is not None:
+            return [(key, port)] if errdisable.is_errdisabled(device, port) else []
+        return [(key, name) for name, _ in errdisable.ports_of(device)]
+
+    def recover_errdisabled(self, pairs):
+        """Recover Port: bring err-disabled ports back over SSH ([(device key, port)])."""
+        self.open_errdisable_dialog(RECOVER, [pair for pair in pairs if self.network_map is not None
+                                              and pair[0] in self.network_map.devices])
+
+    def check_errdisabled(self, keys=()):
+        """Read switches' err-disabled ports at their command lines (keys, else every switch read on the map)."""
+        network_map = self.network_map
+        if network_map is None:
+            return
+        keys = [key for key in keys if key in network_map.devices] or \
+            [key for key, device in network_map.devices.items() if device.kind == SWITCH and device.source == SNMP]
+        keys = [key for key in keys if network_map.devices[key].mgmt_ip]
+        if not keys:
+            set_hint(self.status_label, "No switch on the map has an address to log in to.", "warning")
+            return
+        self.open_errdisable_dialog(CHECK, [(key, None) for key in keys])
+
+    def open_errdisable_dialog(self, mode, pairs):
+        if not pairs:
+            return
+        if self.errdisable_dialog is not None:
+            if self.errdisable_dialog.thread is not None:
+                self.errdisable_dialog.raise_()
+                self.errdisable_dialog.activateWindow()
+                return
+            self.errdisable_dialog.close()
+        self.errdisable_dialog = ErrdisableDialog(self, mode, pairs)
+        self.errdisable_dialog.setAttribute(Qt.WA_DeleteOnClose)
+        self.errdisable_dialog.show()
+
+    def apply_errdisable_outcome(self, key, outcome, recovering, user=""):
+        """What Recover Port or the SSH check found on a switch, put on the map open (saved), with each recovery in
+        the Monitor log. Returns the map's changes ([(port, "now" or "cleared")]) for a check, else None."""
+        network_map = self.network_map
+        device = network_map.devices.get(key) if network_map is not None else None
+        if device is None:
+            return None
+        changes = None
+        if recovering:
+            for port, code, text in outcome.results:
+                if code != errdisable.GONE:
+                    self.monitor.log(f"Recover Port by {user or 'someone'}: {device.label} {port}: {text}")
+            errdisable.apply_outcome(device, outcome)
+        elif outcome.status_text:
+            changes = errdisable.apply_ssh(device, outcome.status_text, outcome.recovery_text)
+        else:
+            return None
+        self.map_changed()
+        return changes
+
+    def show_errdisabled_port(self, key, port):
+        """Show a switch on the physical view, with its hosts open when the port has some."""
+        if self.network_map is None or key not in self.network_map.devices:
+            return
+        self.tabs.setCurrentWidget(self.view)
+        self.view.show_devices([key])
+        item = self.view.items_by_key.get(key)
+        if item is not None and any(errdisable.port_key(name) == errdisable.port_key(port)
+                                    for name in getattr(item, "host_ports", {})):
+            item.set_expanded(True)
+
+    def show_errdisabled_menu(self, position):
+        errdisabled_menu(self.errdisabled_panel, self, position)
+
+    def set_errdisabled_tags(self, shown):
+        """Overlay > Show Err-disabled Ports: the red tags, links and port boxes on the map."""
+        self.errdisabled_tags = bool(shown)
+        for view in (self.view, self.l3_view):
+            view.set_errdisabled_tags(self.errdisabled_tags)
+
+    def toggle_errdisabled_tags(self):
+        self.set_errdisabled_tags(not self.errdisabled_tags)
+
+    def show_errdisabled_overlay(self):
+        self.show_overlay(overlays.ERRDISABLED)
 
     # ----------------------------------------------------------------- VLANs
 
@@ -2423,6 +2550,12 @@ class NetworkMapTab(QWidget):
         action.setCheckable(True)
         action.setChecked(shown is not None and shown[0] == overlays.MAKE)
         action.setEnabled(usable)
+        action = menu.addAction("Err-disabled Ports", self.show_errdisabled_overlay)
+        action.setToolTip("The switches with err-disabled ports in red (how many on their box), the links on those "
+                          "ports dashed red, switches with none green, and switches whose SNMP can't say gray.")
+        action.setCheckable(True)
+        action.setChecked(shown is not None and shown[0] == overlays.ERRDISABLED)
+        action.setEnabled(usable)
         action = menu.addAction("Not in IPAM", self.show_ipam_overlay)
         action.setToolTip("Each device by whether the map's IPAM network has its addresses: red when one is in a "
                           "subnet IPAM doesn't have, amber when IPAM lacks some, green when it has them all; how "
@@ -2439,6 +2572,12 @@ class NetworkMapTab(QWidget):
             if not numbers:
                 stp_menu.addAction("No VLANs read (VLANs tab > Read VLANs Again)").setEnabled(False)
         stp_menu.menuAction().setEnabled(usable and self.stp_reading is None)
+        menu.addSeparator()
+        action = menu.addAction("Show Err-disabled Ports", self.toggle_errdisabled_tags)
+        action.setToolTip("Always, whatever the overlay: a red tag on each switch with err-disabled ports, the links on "
+                          "them dashed red with ⊘ at that end, and their port boxes red.")
+        action.setCheckable(True)
+        action.setChecked(self.errdisabled_tags)
         menu.setToolTipsVisible(True)
         if shown is not None and shown[0] == overlays.IMPACT and self.view.overlay is not None:
             action = menu.addAction(self.view.overlay.title)
@@ -3341,8 +3480,25 @@ class NetworkMapTab(QWidget):
         if hasattr(self.window, "assets_tab") and self.network_map is not None and key in self.network_map.devices:
             actions[show_in.addAction("Assets")] = lambda: self.window.assets_tab.show_map_device(key)
         menu.addSeparator()
+        shut = self.errdisabled_pairs(key) if self.worker is None else []
+        if shut and device.mgmt_ip:
+            label = ("Recover Err-disabled Port..." if len(shut) == 1
+                     else f"Recover {len(shut)} Err-disabled Ports...")
+            actions[menu.addAction(label)] = lambda: self.recover_errdisabled(shut)
         if device.mgmt_ip:
             actions[menu.addAction("Crawl from Here")] = lambda: self.crawl_from(device.mgmt_ip)
+        if (device.kind == SWITCH and device.mgmt_ip and self.network_map is not None
+                and key in self.network_map.devices and self.worker is None):
+            tools = next((action.menu() for action in menu.actions() if action.menu() is not None
+                          and action.text() == "Tools"), menu)
+            current = self.tabs.currentWidget()
+            picked = current.selected_keys() if current in (self.view, self.l3_view) else []
+            switches = [item for item in (picked if key in picked else [key])
+                        if self.network_map.devices.get(item) is not None
+                        and self.network_map.devices[item].kind == SWITCH]
+            label = ("Check Err-disabled Ports over SSH..." if len(switches) == 1
+                     else f"Check Err-disabled Ports of {len(switches)} over SSH...")
+            actions[tools.addAction(label)] = lambda: self.check_errdisabled(switches)
         if device.kind in (SWITCH, ROUTER) and hasattr(self.window, "show_mirror"):  # In Tools, beside Ping...
             tools = next((action.menu() for action in menu.actions() if action.menu() is not None
                           and action.text() == "Tools"), menu)
@@ -3638,10 +3794,16 @@ class NetworkMapTab(QWidget):
         hosts = self.network_map.hosts_by_port(key).get(port, []) if self.network_map else []
         menu = QMenu(self)
         stop = self.add_stop_highlight(menu)
+        shut = self.errdisabled_pairs(key, port)  # An err-disabled port: Recover Port first
+        recover = menu.addAction("Recover Port...") if shut else None
+        if recover is not None:
+            menu.addSeparator()
         actions = {}
         if len(hosts) == 1 and hosts[0].ip:
             actions = self.host_actions.add_to(menu, hosts[0].ip, **self.host_session_hints(hosts[0]),
                                                mac=hosts[0].mac)
+        if recover is not None:
+            actions[recover] = lambda: self.recover_errdisabled(shut)
         if stop is not None:
             actions[stop] = self.clear_vlan
             menu.addSeparator()
@@ -3842,6 +4004,12 @@ class NetworkMapTab(QWidget):
         stop = self.add_stop_highlight(menu)
         if stop is not None:
             actions[stop] = self.clear_vlan
+        shut = [pair for link in links for pair in ((key, port) for key, port, _ in
+                                                    errdisable.link_ends(self.network_map, link))]
+        if shut:
+            label = "Recover Port..." if len(shut) == 1 else f"Recover {len(shut)} Err-disabled Ports..."
+            actions[menu.addAction(label)] = lambda: self.recover_errdisabled(shut)
+            menu.addSeparator()
         actions[menu.addAction("Show in Links")] = lambda: self.show_links_in_table(links)
         known = [link.key for link in links if link in self.network_map.links]
         if known:

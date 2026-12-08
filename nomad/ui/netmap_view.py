@@ -17,7 +17,7 @@ from ..netmap.l3 import HOP, STAR, SUBNET
 from ..netmap.overlays import CHECKS, CROSS, DASH, DOT, DOTS, BARS, LINES, STRIPES, TUNNEL_COLORS, Mark
 from ..netmap.layout import GROUP_PAD, GROUP_TITLE, NODE_HEIGHT, NODE_WIDTH
 from ..netmap.snap import GRID_SIZES, GUIDE_STRENGTHS, MEDIUM, NORMAL, Box, snap, snap_to_grid
-from ..netmap import checks
+from ..netmap import checks, errdisable
 from ..netmap.monitor import DOWN, UNKNOWN, UP
 from ..netmap.monitor_record import not_checked_text, percent_text, short_duration, uptime_text
 from ..netmap.vlans import ACCESS, NATIVE, ONE_END, TAGGED
@@ -417,6 +417,7 @@ class DeviceItem(NodeItem):
         self.config_note = ""  # Its configuration changed (not reviewed) or fails a standard: the Editor page says
         self.rect = QRectF(-NODE_WIDTH / 2, -NODE_HEIGHT / 2, NODE_WIDTH, NODE_HEIGHT)
         self.host_count = sum(len(hosts) for hosts in host_ports.values())
+        self.errdisabled_total = errdisable.count(device)  # (The map is drawn again when it changes)
         self.badge = QRectF(-45, NODE_HEIGHT / 2 + 4, 90, BADGE_HEIGHT) if self.host_count else QRectF()
         self.update_tip()
 
@@ -447,6 +448,12 @@ class DeviceItem(NodeItem):
                        "SNMP Again to note it")
         if self.host_count:
             tip.append(f"{self.host_count} hosts: double-click to show them by port")
+        shut = errdisable.ports_of(device)
+        if shut:
+            tip.append(f"Err-disabled ({len(shut)}):")
+            tip += [f"  {errdisable.port_text(device, port, entry)}" for port, entry in shut[:12]]
+            if len(shut) > 12:
+                tip.append(f"  ...and {len(shut) - 12} more (Err-disabled tab)")
         tip.append(self.lock_note())
         tip.append(self.config_note)
         self.setToolTip("\n".join(part for part in tip if part))
@@ -493,6 +500,34 @@ class DeviceItem(NodeItem):
         painter.setFont(font)
         painter.setPen(QColor(COLORS["panel"]))
         painter.drawText(tag, Qt.AlignCenter, "CFG")
+
+    @property
+    def errdisabled_count(self):
+        """How many of its ports are err-disabled, while the map shows their tags (else 0)."""
+        return self.errdisabled_total if self.view.errdisabled_tags else 0
+
+    def draw_errdisabled_tag(self, painter, count):
+        """A red tag on the top edge, after the CFG tag: how many of its ports are err-disabled. Shortened when
+        there's no room for the words (beside a NEW tag)."""
+        font = small_font(0.7, bold=True)
+        metrics = QFontMetrics(font)
+        left = self.rect.left() + (30 if self.route_text else 10)
+        if self.config_note:
+            left += metrics.horizontalAdvance("CFG") + 16
+        right = self.rect.right() - 4
+        if self.news_text:
+            right = self.rect.right() + 4 - (metrics.horizontalAdvance(self.news_text) + 12) - 4
+        for text in (f"⚠ {count} err-disabled", f"⚠ {count} err", f"⚠ {count}"):
+            width = metrics.horizontalAdvance(text) + 12
+            if left + width <= right:
+                break
+        tag = QRectF(left, self.rect.top() - NEWS_HEIGHT + 3, width, NEWS_HEIGHT)
+        path = QPainterPath()
+        path.addRoundedRect(tag, NEWS_HEIGHT / 2, NEWS_HEIGHT / 2)
+        painter.fillPath(path, QColor(COLORS["error"]))
+        painter.setFont(font)
+        painter.setPen(QColor(COLORS["panel"]))
+        painter.drawText(tag, Qt.AlignCenter, text)
 
     def draw_route_text(self, painter):
         """Its place on Carry VLAN's route, in a tag over the top left corner."""
@@ -655,6 +690,9 @@ class DeviceItem(NodeItem):
             self.draw_news(painter)
         if self.config_note:
             self.draw_config_tag(painter)
+        shut = self.errdisabled_count
+        if shut:
+            self.draw_errdisabled_tag(painter, shut)
         if self.route_text:
             self.draw_route_text(painter)
 
@@ -735,7 +773,14 @@ class HostPortItem(QGraphicsItem):
         self.rect = QRectF(-PORT_WIDTH / 2, 0, PORT_WIDTH, port_height(hosts))  # Hangs from its top middle
         self.anchor = QPointF()
         self.setFlag(QGraphicsItem.ItemIsSelectable)
-        self.setToolTip(host_tooltip(port, hosts))
+        device = parent.device
+        self.errdisabled = errdisable.errdisabled_entry_of(device, port)  # Its port_status entry, if err-disabled
+        tip = host_tooltip(port, hosts)
+        if self.errdisabled is not None:
+            tip = (errdisable.port_text(device, port, self.errdisabled) + "\n" + (errdisable.cause_note(
+                self.errdisabled.get("cause")) + "\n" if errdisable.cause_note(self.errdisabled.get("cause")) else "")
+                   + "Last seen on it:\n" + tip.partition("\n")[2] + "\nRight-click > Recover Port...")
+        self.setToolTip(tip)
 
     def set_anchor(self):
         """Where the connector meets the switch's badge, in this item's coordinates."""
@@ -750,10 +795,11 @@ class HostPortItem(QGraphicsItem):
         painter.setPen(QPen(QColor(COLORS["border"]), 1, Qt.DotLine))
         painter.drawLine(QPointF(0, self.rect.top()), self.anchor)
         shared = len(self.hosts) > SHARED_PORT_HOSTS
-        pen = QPen(QColor(COLORS["selection"] if self.isSelected() else
-                          COLORS["warning"] if shared else COLORS["border"]), 2 if self.isSelected() else 1)
-        if all(host.manual for host in self.hosts):
-            pen.setStyle(Qt.DashLine)  # Only hosts added by hand: not seen by the crawl
+        shut = self.errdisabled is not None and self.parentItem().view.errdisabled_tags
+        pen = QPen(QColor(COLORS["selection"] if self.isSelected() else COLORS["error"] if shut else
+                          COLORS["warning"] if shared else COLORS["border"]), 2 if self.isSelected() or shut else 1)
+        if all(host.manual for host in self.hosts) or shut:
+            pen.setStyle(Qt.DashLine)  # Only hosts added by hand (not seen by the crawl), or the port's shut
         path = QPainterPath()
         path.addRoundedRect(self.rect, 5, 5)
         painter.fillPath(path, QColor(COLORS["panel_alt"]))
@@ -765,7 +811,13 @@ class HostPortItem(QGraphicsItem):
         painter.setPen(QColor(COLORS["text"]))
         header = QRectF(left, self.rect.top() + 2, width, PORT_HEADER - 2)
         painter.drawText(header, Qt.AlignLeft | Qt.AlignVCenter, self.port)
-        if len(self.hosts) > 1:
+        if shut:
+            painter.setFont(small_font(0.72, bold=True))
+            painter.setPen(QColor(COLORS["error"]))
+            cause = self.errdisabled.get("cause", "")
+            painter.drawText(header, Qt.AlignRight | Qt.AlignVCenter, f"⊘ err-disabled ({cause})" if cause
+                             else "⊘ err-disabled")
+        elif len(self.hosts) > 1:
             painter.setFont(small_font(0.72))
             painter.setPen(QColor(COLORS["warning"] if shared else COLORS["muted"]))
             painter.drawText(header, Qt.AlignRight | Qt.AlignVCenter,
@@ -1091,10 +1143,12 @@ class LinkItem(QGraphicsItem):
     """The links between two devices: one line, with the ports at each end (and "×2" for a port-channel's
     members). Either end can be a collapsed group, standing in for the devices in it."""
 
-    def __init__(self, a_item, b_item, links, ends, label_of):
-        """ends: for each link, its (device on a_item's side, device on b_item's side)."""
+    def __init__(self, a_item, b_item, links, ends, label_of, errdisabled=None):
+        """ends: for each link, its (device on a_item's side, device on b_item's side). errdisabled: {0 (a_item's
+        side) or 1: [what to say of each err-disabled port on that side]}."""
         super().__init__()
         self.a_item, self.b_item, self.links, self.ends = a_item, b_item, links, ends
+        self.errdisabled = errdisabled or {}  # Drawn red and dashed, with a ⊘ at that end, while tags are shown
         self.line = QLineF()
         self.setZValue(0)
         self.traced = all(link.protocols == ["icmp"] for link in links)
@@ -1108,6 +1162,9 @@ class LinkItem(QGraphicsItem):
             + (f"\n    Not seen by {label_of(link.unseen_by)} since {link.unseen_since[:16].replace('T', ' ')}"
                if link.unseen_by else "")
             for link, (a, b) in zip(links, ends))
+        if self.errdisabled:
+            self.base_tip += "\n" + "\n".join(text for texts in self.errdisabled.values() for text in texts)
+            self.base_tip += "\nRight-click > Recover Port..."
         self.setToolTip(self.base_tip)
         a_item.links.append(self)
         b_item.links.append(self)
@@ -1159,6 +1216,9 @@ class LinkItem(QGraphicsItem):
             pen.setStyle(Qt.DashLine)
         elif self.manual:
             pen.setStyle(Qt.DotLine)
+        elif self.shut and self.vlan_kind is None:  # A port at an end is err-disabled: red, dashed
+            pen = QPen(QColor(COLORS["error"]), 3.2 if count > 1 else 2.2)
+            pen.setStyle(Qt.DashLine)
         elif self.unseen and self.vlan_kind is None:  # Faint: it may be gone
             color = pen.color()
             color.setAlpha(UNSEEN_ALPHA)
@@ -1178,20 +1238,29 @@ class LinkItem(QGraphicsItem):
         font = small_font(0.72)
         painter.setFont(font)
         metrics = QFontMetrics(font)
-        labels = [(self.label_point(True), self.ports_text(self.a_item)),
-                  (self.label_point(False), self.ports_text(self.b_item))]
+        shut = self.errdisabled if self.shut else {}
+        labels = [(self.label_point(True), self.ports_text(self.a_item), 0 in shut),
+                  (self.label_point(False), self.ports_text(self.b_item), 1 in shut)]
         if count > 1:
-            labels.append((self.line.center(), f"×{count}"))
-        for point, text in labels:
+            labels.append((self.line.center(), f"×{count}", False))
+        for point, text, closed in labels:
             if not text:
                 continue
+            text = f"⊘ {text}" if closed else text  # That end's port is err-disabled
             box = QRectF(0, 0, metrics.horizontalAdvance(text) + 8, metrics.height() + 2)
             box.moveCenter(point)
-            painter.setPen(Qt.NoPen)
+            painter.setPen(QPen(QColor(COLORS["error"]), 1.2) if closed else Qt.NoPen)
             painter.setBrush(QColor(COLORS["background"]))
             painter.drawRoundedRect(box, 3, 3)
-            painter.setPen(QColor(COLORS["text"] if text.startswith("×") else COLORS["muted"]))
+            painter.setPen(QColor(COLORS["error"] if closed else COLORS["text"] if text.startswith("×")
+                                  else COLORS["muted"]))
             painter.drawText(box, Qt.AlignCenter, text)
+
+    @property
+    def shut(self):
+        """A port at an end is err-disabled, and the map shows err-disabled ports."""
+        view = next((item.view for item in (self.a_item, self.b_item) if isinstance(item, NodeItem)), None)
+        return bool(self.errdisabled) and (view is None or view.errdisabled_tags)
 
 
 class GapItem(QGraphicsItem):
@@ -1311,6 +1380,7 @@ class MapView(QGraphicsView):
         self.drag = None  # Devices being dragged: {"moving": set of items, "start": {item: position}}
         self.drag_refused_now = False  # This drag of a locked icon has been refused (said once a drag)
         self.exporting = False  # Drawing a picture of the map
+        self.errdisabled_tags = True  # Err-disabled ports shown: tags on switches, red links and port boxes
         self.snap_on = True  # Snap what's dragged (Alt held: not this time), as snap_grid and snap_guides say
         self.snap_grid = False  # To the grid, its dots shown
         self.snap_guides = True  # To line up with (or be spaced like) what's round it, with guides shown
@@ -1415,11 +1485,34 @@ class MapView(QGraphicsView):
             entry[2].append(link)
             entry[3].append(ends)
         for a_item, b_item, links, ends in pairs.values():
-            item = LinkItem(a_item, b_item, links, ends, lambda key: self.items_by_key[key].label)
+            item = LinkItem(a_item, b_item, links, ends, lambda key: self.items_by_key[key].label,
+                            self.errdisabled_ends(links, ends))
             self.scene().addItem(item)
             self.link_items.append(item)
         if self.vlan_focus is not None or self.overlay is not None or self.path_overlay is not None:
             self.refresh_overlays()  # The new lines show it too
+
+    def errdisabled_ends(self, links, ends):
+        """For a LinkItem: {side: [what to say of each err-disabled port]} of its links' ends (0: the first item's)."""
+        found = {}
+        for link, pair in zip(links, ends):
+            for side, key in enumerate(pair):
+                item = self.items_by_key.get(key)
+                device = getattr(item, "device", None)
+                port = link.port_on(key)
+                entry = errdisable.errdisabled_entry_of(device, port)
+                if entry is not None:
+                    found.setdefault(side, []).append(f"{device.label} {errdisable.port_text(device, port, entry)}")
+        return found
+
+    def set_errdisabled_tags(self, shown):
+        """Show (or hide) err-disabled ports: the red tags on switches, red dashed links and red port boxes."""
+        if shown == self.errdisabled_tags:
+            return
+        self.errdisabled_tags = shown
+        for item in self.scene().items():
+            if isinstance(item, (DeviceItem, LinkItem, HostPortItem)):
+                item.update()
 
     # ----------------------------------------------------------------- Groups
 

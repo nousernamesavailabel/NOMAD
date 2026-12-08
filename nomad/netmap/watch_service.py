@@ -178,6 +178,7 @@ class WatchEngine:
         self.recheck_interval = timers["recheck_interval"]
         self.crawl, self.client_factory, self.clock = crawl, client_factory or SnmpClient, clock
         self.queue = triggers.TriggerQueue(delay=timers["trigger_delay"], clock=clock)
+        self.errdisabled = []  # Err-disabled ports syslog named, of the switches due this step
         self.listen, self.ports = listen, ports
         self.receivers = []
         self.syslog = None  # A syslogs.feed.SyslogListener while listening
@@ -259,6 +260,7 @@ class WatchEngine:
     def on_syslog(self, message):
         reason = triggers.syslog_reason(message.raw or message.message)
         if reason:
+            self.queue.note_errdisabled(message.source, message.raw or message.message)
             self.queue.add(message.source, reason)
 
     def on_trap(self, trap, sender):
@@ -292,6 +294,7 @@ class WatchEngine:
             if self.hardware is not None:
                 self.share_hardware()
         due = self.queue.due()
+        self.errdisabled = self.queue.take_errdisabled()  # Syslog's err-disabled ports, of the switches due
         for watched in self.watched.values():
             if self.stop_event.is_set():
                 return
@@ -574,7 +577,7 @@ class WatchEngine:
             return
         # The map may have changed while the switches were read: add to the latest copy
         network_map, settings = self.maps.load(watched.map_id)
-        result = watch.apply_refresh(network_map, crawled, by=self.by)
+        result = watch.apply_refresh(network_map, crawled, by=self.by, errdisabled=self.errdisabled)
         for line in result.lines:
             log.info("%s: %s", self.map_name(watched.map_id), line)
         self.maps.save(watched.map_id, network_map, settings)

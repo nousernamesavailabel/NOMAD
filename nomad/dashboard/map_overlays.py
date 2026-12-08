@@ -32,6 +32,9 @@ CHECKS = [
     (overlays.WIRELESS, "Wireless", "The wireless controllers and their access points: each AP green when its "
                                     "controller has it up, red when it's down, with a dashed line to its controller."),
     (overlays.MAKE, "Make and Model", "Each device colored by who makes it, with its make and model on its box."),
+    (overlays.ERRDISABLED, "Err-disabled Ports", "The switches with err-disabled ports in red (how many on their box), "
+                                                 "the links on those ports dashed red, switches with none green, and "
+                                                 "switches whose SNMP can't say gray."),
 ]
 VLAN_LINKS = {vlan_info.TAGGED: ("link", overlays.SOLID), vlan_info.NATIVE: ("link", overlays.DASH),
               vlan_info.ACCESS: ("accent", overlays.SOLID), vlan_info.ONE_END: ("warning", overlays.DASH)}

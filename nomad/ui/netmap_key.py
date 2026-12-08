@@ -29,7 +29,7 @@ def rounded(rect, radius):
 
 
 def device(kind=SWITCH, dashed=False, unreachable=False, italic=False, status=None, ring=None, selected=False,
-           news=False, mark=None, locked=False, warning=False):
+           news=False, mark=None, locked=False, warning=False, errdisabled=0):
     """A device's box, as the map draws it: its kind's color (or up/down while monitored, or an overlay's color)
     round it and on its tag."""
     def paint(painter, rect):
@@ -91,10 +91,16 @@ def device(kind=SWITCH, dashed=False, unreachable=False, italic=False, status=No
             painter.setFont(font(0.55, bold=True))
             painter.setPen(QColor(COLORS["panel"]))
             painter.drawText(tag, Qt.AlignCenter, "NEW")
+        if errdisabled:
+            tag = QRectF(box.left() + 6, box.top() - 8, 32, 12)
+            painter.fillPath(rounded(tag, 6), QColor(COLORS["error"]))
+            painter.setFont(font(0.55, bold=True))
+            painter.setPen(QColor(COLORS["panel"]))
+            painter.drawText(tag, Qt.AlignCenter, f"⚠ {errdisabled}")
     return paint
 
 
-def line(color=COLORS["muted"], width=1.5, style=Qt.SolidLine, label="", faded=False):
+def line(color=COLORS["muted"], width=1.5, style=Qt.SolidLine, label="", faded=False, label_color=None):
     """A link between two devices (two small boxes), as the map draws it."""
     def paint(painter, rect):
         middle = rect.center().y()
@@ -118,7 +124,7 @@ def line(color=COLORS["muted"], width=1.5, style=Qt.SolidLine, label="", faded=F
             painter.setBrush(QColor(COLORS["background"]))
             painter.drawRoundedRect(box, 3, 3)
             painter.setBrush(Qt.NoBrush)
-            painter.setPen(QColor(COLORS["text"]))
+            painter.setPen(QColor(label_color or COLORS["text"]))
             painter.drawText(box, Qt.AlignCenter, label)
     return paint
 
@@ -243,6 +249,9 @@ SECTIONS = [
     ]),
     ("Marks on devices", [
         (device(news=True), "NEW: found by Watch and not looked at yet (or \"2 new hosts\": new hosts on it)"),
+        (device(errdisabled=2), "Red ⚠ 2 err-disabled: ports the switch shut down itself (BPDU guard, port "
+                                "security, link flap...). Right-click > Recover, or see the Err-disabled tab. Overlay "
+                                "> Show Err-disabled Ports turns these marks off"),
         (device(selected=True), "White ring: selected"),
         (device(locked=True), "Padlock under the tag: locked in place, so nothing moves it (right-click > Lock "
                               "Position or Unlock Position). Each view has its own locks, and pictures of the map "
@@ -258,6 +267,9 @@ SECTIONS = [
                                      "such as a port-channel's members"),
         (line(style=Qt.DashLine), "Dashed line: found only by traceroute"),
         (line(style=Qt.DotLine), "Dotted line: drawn by hand"),
+        (line(COLORS["error"], 2.2, Qt.DashLine, label="⊘", label_color=COLORS["error"]),
+         "Red dashed with ⊘ by a port: that port is err-disabled (the link is kept from before it shut). "
+         "Right-click > Recover Port"),
         (line(style=Qt.DashDotDotLine, faded=True), "Faint dash-dot line: no longer seen by the device at one end "
                                                     "when it was read again (Crawl from Here, Watch). It goes when "
                                                     "the other end is read without it too, or right-click to "

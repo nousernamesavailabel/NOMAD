@@ -135,9 +135,12 @@ class Device:
     port_vrfs: dict = field(default_factory=dict)  # Port (short name) -> VRF, for the ports in one (else global)
     port_channels: dict = field(default_factory=dict)  # Port-channel member (short name) -> its port-channel's
     stp_mode: str = ""  # The spanning tree it runs: pvst, rapid-pvst, mst... ("" if unknown)
-    # Port (short name) -> {"oper": "up", "down"..., "speed": Mb/s, "duplex": "full" or "half"}, for the ports not
-    # shut down, as last read
+    # Port (short name) -> {"oper": "up", "down", "err-disabled"..., "speed": Mb/s, "duplex": "full" or "half"}, for
+    # the ports not shut down, as last read (an err-disabled port's has its cause and more: netmap.errdisable)
     port_status: dict = field(default_factory=dict)
+    # What it can say of err-disabled ports (netmap.errdisable): {"mib": True, "interval", "recovery"} when it answers
+    # CISCO-ERR-DISABLE-MIB, {"ssh": when} once read at its command line; {} when neither
+    errdisable: dict = field(default_factory=dict)
     port_descriptions: dict = field(default_factory=dict)  # Switch port (short name) -> its description, as last read
     # VRF -> [[destination, next hop, port, protocol]], like routes (which are the global table's). Only VRFs whose
     # routes could be read are here
@@ -358,6 +361,9 @@ class NetworkMap:
                 if old is not None and old.corrected and not device.corrected:  # Corrected by hand: still is
                     device.apply_corrections(old.corrections())
                 keep_ssh_hardware(device, old)
+                if old is not None and device.source == SNMP:
+                    from .errdisable import carry
+                    carry(device, old)  # When its err-disabled ports were first seen so
                 self.devices[key] = device
         self.prune_links(newer)
         for link in newer.links:
@@ -367,7 +373,8 @@ class NetworkMap:
             found_macs = {host.mac for host in newer.hosts if host.mac}
             kept = [host for host in self.hosts  # (A controller read again has the Wi-Fi clients it has now)
                     if host.manual or (host.device not in read and host.controller not in read
-                                       and host.mac not in found_macs)]
+                                       and host.mac not in found_macs)
+                    or (host.mac not in found_macs and self.on_errdisabled_port(host))]
             new_hosts = list(newer.hosts)
             for manual in [host for host in kept if host.manual]:
                 found = next((host for host in new_hosts if host.same_as(manual)), None)
@@ -406,6 +413,9 @@ class NetworkMap:
             if link.manual or link.key in found or not denied or not set(link.protocols) <= NEIGHBOR_PROTOCOLS:
                 kept.append(link)
                 continue
+            if self.errdisabled_link(link):  # Its neighbor went because the port was shut: what was there is kept
+                kept.append(link)
+                continue
             if link.unseen_by in ends:
                 denied.add(link.unseen_by)
             vouching = [end for end in ends - denied if end in self.devices and self.devices[end].source == SNMP
@@ -416,6 +426,37 @@ class NetworkMap:
                 link.unseen_by, link.unseen_since = sorted(denied)[0], when
             kept.append(link)
         self.links = kept
+
+    def errdisabled_link(self, link):
+        """Whether either end of a link is an err-disabled port (netmap.errdisable)."""
+        from .errdisable import is_errdisabled
+        return any(is_errdisabled(self.devices.get(key), port) for key, port in ((link.a, link.a_port),
+                                                                                 (link.b, link.b_port)))
+
+    def on_errdisabled_port(self, host):
+        """Whether a host was last seen on a port that's err-disabled now (it's what was plugged in there)."""
+        from .errdisable import is_errdisabled
+        return is_errdisabled(self.devices.get(host.device), host.port)
+
+    def carry_errdisabled(self, older):
+        """Mapping again: keep when this map's err-disabled ports were first seen so (and, on switches whose SNMP
+        can't say, those marked before that are still down), and an earlier map's links and hosts on them: their
+        neighbor went when the port was shut, so the crawl couldn't find them."""
+        from .errdisable import carry
+        for key, device in self.devices.items():
+            old = older.devices.get(key)
+            if old is not None and device.source == SNMP:
+                carry(device, old)
+        for link in older.links:
+            if link.manual or link.a not in self.devices or link.b not in self.devices:
+                continue
+            if self.errdisabled_link(link):
+                self.add_link(replace(link, protocols=list(link.protocols)))
+        macs = {host.mac for host in self.hosts if host.mac}
+        for host in older.hosts:
+            if not host.manual and host.mac not in macs and host.device in self.devices \
+                    and self.on_errdisabled_port(host):
+                self.hosts.append(replace(host))
 
     def links_before(self):
         """What link_changes compares with: {link key: (Link, whether it was unseen)}."""

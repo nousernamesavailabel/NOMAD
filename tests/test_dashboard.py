@@ -754,3 +754,36 @@ def test_rates_keep_errors_and_discards_and_older_histories_gain_them(tmp_path):
     latest = history.latest_rates(0)[(1, "r1", "Gi0/0")]
     assert (latest["in_bps"], latest["errors"], latest["discards"]) == (3.0, 7, 2)
     history.close()
+
+
+def test_err_disabled_ports_on_every_page_that_shows_them():
+    network_map = small_map()
+    since = datetime.datetime.now().replace(microsecond=0) - datetime.timedelta(minutes=12)
+    network_map.devices["s1"].port_status = {
+        "Gi1/0/2": {"oper": "err-disabled", "cause": "bpduguard", "since": since.isoformat(), "at": since.isoformat(),
+                    "by": "snmp"},
+        "Gi1/0/5": {"oper": "err-disabled", "cause": "psecure-violation", "since": since.isoformat(), "by": "syslog"}}
+    network_map.devices["s1"].errdisable = {"mib": True, "recovery": []}
+    snapshot = snapshot_of(network_map)
+    page = views.errdisabled(snapshot)
+    assert [(row["name"], row["port"], row["cause"], row["linked_to"], row["hosts"], row["by"])
+            for row in page["ports"]] == [("S1", "Gi1/0/2", "bpduguard", "S2 Gi1/0/1", [], "SNMP"),
+                                          ("S1", "Gi1/0/5", "psecure-violation", "", ["10.0.0.50"], "Syslog")]
+    assert page["ports"][0]["since_text"] == "12 min ago" and page["ports"][0]["recovery"] == "off"
+    assert page["ports"][0]["site"] == "HQ" and "BPDU guard" in page["ports"][0]["note"]
+    assert [row["name"] for row in page["unknown"]] == ["S2"]  # Its SNMP can't say
+    assert views.overview(snapshot)["errdisabled"] == {"ports": 2, "switches": 1}
+    assert {row["name"]: row["errdisabled"] for row in views.device_rows(snapshot)} == {"R1": 0, "S1": 2, "S2": 0}
+    drawn = views.topology(snapshot, 1, "l2")
+    assert next(node for node in drawn["nodes"] if node["key"] == "s1")["errdisabled"] == 2
+    link = next(item for item in drawn["links"] if item["a"] == "s1")
+    assert link["errdisabled"] == ["a"] and link["errdisabled_text"].startswith("S1 Gi1/0/2 err-disabled (bpduguard)")
+    assert next(item for item in drawn["links"] if item["a"] == "r1")["errdisabled"] == []
+    overlay = views.topology(snapshot, 1, "l2", overlay="errdisabled")["overlay"]
+    assert overlay["devices"]["s1"]["label"] == "2 ports err-disabled" and overlay["links"]["1"]["style"] == "dash"
+    events = [event for event in views.event_rows(snapshot) if event["kind"] == "errdisabled"]
+    assert sorted(event["text"] for event in events) == ["Port err-disabled: S1 Gi1/0/2 (bpduguard)",
+                                                         "Port err-disabled: S1 Gi1/0/5 (psecure-violation)"]
+    name, text = views.csv_table("errdisabled", snapshot)
+    assert name.startswith("nomad-errdisabled-") and "S1,10.0.0.2,Gi1/0/2,bpduguard" in text
+    assert "errdisabled" in views.PAGES

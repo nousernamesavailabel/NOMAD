@@ -12,7 +12,7 @@ import ipaddress
 import re
 from dataclasses import dataclass, field
 
-from . import vlans as vlan_info
+from . import errdisable, vlans as vlan_info
 from .collect import BLOCKING, DISABLED, FORWARDING
 from .model import AP, AP_DOWN, AP_UP, FIREWALL, KIND_NAMES, NETWORK_KINDS, ROUTER, SOURCE_NAMES, SWITCH, WLC, \
     port_key
@@ -26,6 +26,7 @@ WIRELESS = "wireless"  # Wireless controllers, their access points (up or down) 
 MAKE = "make"  # Each device colored by who makes it, with its make and model on its box
 NOT_IN_IPAM = "ipam"  # Each device by whether its map's IPAM network has its addresses (ipam.map_subnets)
 HEALTH = "health"  # Each device by its hardware's health (netmap.health), as monitoring last read it
+ERRDISABLED = "errdisabled"  # The switches with err-disabled ports, and the links on them (netmap.errdisable)
 # How a link's drawn
 SOLID, DASH, DOT = "solid", "dash", "dot"
 # Color By: what devices can be colored by, and what each is called
@@ -1148,6 +1149,57 @@ def make_and_model(network_map):
     return overlay
 
 
+# ----------------------------------------------------------------- Err-disabled ports
+
+def errdisabled_ports(network_map, now=None):
+    """The switches with err-disabled ports in red (how many on their box) and the links on those ports dashed red;
+    switches read that have none green, and switches whose SNMP can't say gray; the rest fades."""
+    overlay = Overlay(ERRDISABLED, "Err-disabled ports")
+    devices = network_map.devices
+    items = errdisable.map_ports(network_map)
+    by_device = {}
+    for item in items:
+        by_device.setdefault(item.device, []).append(item)
+    for key, mine in by_device.items():
+        device = devices[key]
+        notes = [errdisable.port_text(device, item.port, device.port_status.get(item.port, {}), now)
+                 + (f", linked to {item.linked_to}" if item.linked_to else "") for item in mine]
+        overlay.devices[key] = Mark("error", "\n".join(notes), label=f"{count_text(len(mine), 'port')} err-disabled")
+    unknown = 0
+    for key, device in devices.items():
+        if key in by_device or device.kind != SWITCH or device.source != "snmp":
+            continue
+        if device.errdisable:
+            overlay.devices[key] = Mark("success", "No err-disabled ports when last read")
+        else:
+            unknown += 1
+            overlay.devices[key] = Mark("muted", "Its SNMP can't say which ports are err-disabled (no "
+                                                 "CISCO-ERR-DISABLE-MIB): right-click > Check Err-disabled Ports "
+                                                 "over SSH")
+    for link in network_map.links:
+        ends = errdisable.link_ends(network_map, link)
+        if ends:
+            overlay.links[id(link)] = Mark("error", "\n".join(
+                f"{devices[key].label} {errdisable.port_text(devices[key], port, entry, now)}"
+                for key, port, entry in ends), DASH, 3)
+    causes = {}
+    for item in items:
+        causes[item.cause or "cause not known"] = causes.get(item.cause or "cause not known", 0) + 1
+    if items:
+        overlay.summary = [f"{count_text(len(items), 'port')} err-disabled on {count_text(len(by_device), 'switch')}"
+                           .replace("switchs", "switches"),
+                           ", ".join(f"{number} {cause}" for cause, number in sorted(causes.items(),
+                                                                                     key=lambda item: -item[1]))]
+    else:
+        overlay.summary = ["no err-disabled ports"]
+    if unknown:
+        overlay.summary.append(f"{unknown} switch{'' if unknown == 1 else 'es'} can't say over SNMP (gray)")
+    overlay.tone = "error" if items else ""
+    overlay.legend = [("error", "err-disabled ports (dashed: links on them)"), ("success", "none err-disabled"),
+                      ("muted", "can't say over SNMP: check over SSH")]
+    return overlay
+
+
 # ----------------------------------------------------------------- What a menu offers
 
 def build(network_map, kind, argument=None, rates=None, monitoring=False):
@@ -1168,6 +1220,8 @@ def build(network_map, kind, argument=None, rates=None, monitoring=False):
             return wireless(network_map)
         if kind == MAKE:
             return make_and_model(network_map)
+        if kind == ERRDISABLED:
+            return errdisabled_ports(network_map)
         if kind == NOT_IN_IPAM:
             return not_in_ipam(network_map, argument)
         if kind == HEALTH:

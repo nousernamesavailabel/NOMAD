@@ -162,7 +162,8 @@ tr.row-down td { background: var(--down-soft); }
 tr.row-warn td { background: var(--warn-soft); }
 .hw-critical { color: var(--down); font-weight: 600; }
 .hw-warning { color: var(--warn); font-weight: 600; }
-.pill.hardware { background: var(--down-soft); color: var(--down); }
+.pill.hardware, .pill.errdisabled { background: var(--down-soft); color: var(--down); }
+.cause { color: var(--down); font-weight: 600; }
 .filter { min-width: 220px; }
 .table-tools { margin-bottom: 8px; justify-content: flex-start; gap: 12px; }
 button.small { padding: 2px 8px; font-size: 12px; }
@@ -325,6 +326,11 @@ svg .link.unseen { stroke-dasharray: 6 4 2 4 2 4; opacity: .45; }
 svg .link.util-low { stroke: var(--up); stroke-width: 2; }
 svg .link.util-mid { stroke: var(--warn); stroke-width: 3; }
 svg .link.util-high { stroke: var(--down); stroke-width: 4; }
+svg .link.errdisabled { stroke: var(--down); stroke-width: 2.2; stroke-dasharray: 8 5; opacity: 1; }
+svg .errdis-mark { fill: var(--down); font-size: 14px; font-weight: 700; text-anchor: middle; dominant-baseline: central;
+  paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
+svg .node .errdis-tag { fill: var(--down); }
+svg .node .errdis-text { fill: var(--panel); font-size: 9.5px; font-weight: 700; }
 svg .link-hit { stroke: transparent; stroke-width: 12; cursor: pointer; }
 svg .link-hit:hover { stroke: var(--selection); stroke-opacity: .12; }
 

@@ -19,7 +19,7 @@ import logging
 from dataclasses import dataclass, field, replace
 
 from ..snmp import SnmpError, parse_oid
-from . import aruba, collect, hardware
+from . import aruba, collect, errdisable, hardware
 from .placement import places, vrf_text
 from .vlans import vlan_names
 from .crawl import CrawlSettings, Crawler, in_scope, parse_networks
@@ -323,10 +323,11 @@ class WatchResult:
     hardware: list = field(default_factory=list)  # Device keys whose software or hardware changed
     access_points: list = field(default_factory=list)  # Keys of access points that went down or came back up
     links: list = field(default_factory=list)  # Links gone, or no longer seen by one end (Link.unseen_by)
+    ports: list = field(default_factory=list)  # Lines for ports that became err-disabled, or aren't any more
 
     def __bool__(self):
         return bool(self.devices or self.hosts or self.moved or self.vlans or self.subnets or self.hardware
-                    or self.access_points or self.links)
+                    or self.access_points or self.links or self.ports)
 
 
 def link_text(network_map, link):
@@ -374,10 +375,12 @@ def mark_hosts_seen(network_map, now=None):
     network_map.host_seen = {mac: seen for mac, seen in network_map.host_seen.items() if seen >= oldest}
 
 
-def apply_refresh(network_map, crawled, now=None, by=""):
-    """Add a watch crawl to the map (as Crawl from Here does) and note what's new in its news. Returns a
-    WatchResult."""
+def apply_refresh(network_map, crawled, now=None, by="", errdisabled=()):
+    """Add a watch crawl to the map (as Crawl from Here does) and note what's new in its news. errdisabled: the
+    err-disabled ports syslog named ([(sender address, port, cause, ISO time)], TriggerQueue.take_errdisabled), put on
+    switches whose SNMP can't say. Returns a WatchResult."""
     now = now or datetime.datetime.now()
+    before_errdisabled = errdisable.snapshot(network_map)
     before_devices = set(network_map.devices)
     before_addresses = {device.mgmt_ip for device in network_map.devices.values() if device.mgmt_ip}
     before_hosts = {host.mac: host for host in network_map.hosts if host.mac}
@@ -444,6 +447,11 @@ def apply_refresh(network_map, crawled, now=None, by=""):
         result.subnets.append(subnet)
         result.lines.append(line)
     result.lines += link_lines(network_map, gone, unseen)
+    if errdisabled:
+        from .triggers import device_for_address
+        errdisable.apply_events(network_map, errdisabled, device_for_address)
+    result.ports = errdisable.changes(network_map, before_errdisabled)
+    result.lines += result.ports
     mark_hosts_seen(network_map, now)
     prune_news(network_map)
     return result

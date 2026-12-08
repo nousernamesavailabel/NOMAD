@@ -350,6 +350,7 @@ The NOMAD Dashboard's map has the same overlays, except Spanning Tree (see [Over
 | **Link Speed and Status** | Speed as color and thickness; links down at an end, speeds that differ, duplex mismatches |
 | **Utilization and Errors** | While Monitor is on: green, amber over 30% busy, red over 70% or with errors; rates in each link's tooltip |
 | **Hardware Health** | Each device green, amber or red by its hardware (see [Hardware](#hardware)), with its CPU, memory and hottest temperature on its box. Devices not read yet fade. |
+| **Err-disabled Ports** | Switches with err-disabled ports red, with how many on their box, and the links on those ports dashed red. Switches with none are green, and switches whose SNMP can't say are gray (see [Err-disabled ports](#err-disabled-ports)). |
 | **Spanning Tree** > a VLAN | Reads its switches, then shows the root bridge and blocking links |
 
 The Highlight VLAN, VRF and Subnet submenus and Spanning Tree list everything on the map. When there are more than 30, the submenu shows a search box over a list that scrolls. Type part of a number or name to narrow the list, then click one or press Enter.
@@ -448,6 +449,41 @@ When the hardware changes, for example a fan fails, CPU goes over its limit, a t
 
 When the Map Watcher monitors the map, it reads the hardware too, and the **From** column says whose reading is showing. The newer one wins. The graph's solid lines are the Map Watcher's readings, and the dashed lines are this computer's, shown where the Watcher has none. On other computers, a tribe map's history comes through the tribe server, which must be updated to this version. The latest readings show on any server.
 
+## Err-disabled ports
+
+A Cisco switch shuts a port down by itself when something goes wrong on it. For example, BPDU guard sees a switch plugged into an edge port, port security sees a MAC address it doesn't allow, or the link goes down and up too often. The port is then err-disabled. NOMAD shows these ports on the map, lists them on the **Err-disabled** tab, and can bring them back.
+
+### How NOMAD finds them
+
+- Every crawl, **Crawl from Here** and **Watch** read them from switches that answer CISCO-ERR-DISABLE-MIB (Catalyst IOS and IOS XE), along with the cause and how long until auto-recovery brings the port back.
+- For switches whose SNMP can't say, such as IOL in a lab and some older images, right-click the switch > **Tools** > **Check Err-disabled Ports over SSH...**, or click **Check over SSH...** on the Err-disabled tab. NOMAD runs **show interfaces status err-disabled** and **show errdisable recovery** and marks what they say.
+- When the switches send syslog to the computer watching, a **%PM-4-ERR_DISABLE** message has that switch read again 45 seconds later. On a switch whose SNMP can't say, the message itself marks the port.
+
+### On the map
+
+- A switch with err-disabled ports has a red tag on its top edge, such as **⚠ 2 err-disabled**. Hover over the switch to see each port, its cause, and how long ago it was first seen.
+- A link on an err-disabled port is drawn red and dashed, with **⊘** beside that port. The link is kept from before the port shut, so you can see what was plugged in there.
+- When a switch's hosts are shown, an err-disabled port's box is red and dashed, with the cause in its title. The hosts in it are the ones last seen on that port.
+- The **Err-disabled Ports** overlay colors switches with err-disabled ports red (with how many on their box), switches with none green, and switches whose SNMP can't say gray.
+- To hide the tags, red links and red port boxes, untick **Overlay** > **Show Err-disabled Ports**. Tick it to show them again.
+
+The device's details list its err-disabled ports with the cause, when each was first seen, auto-recovery, and what's linked to or last seen on it. Each port that becomes err-disabled, or is no longer err-disabled, goes in the Monitor log.
+
+### The Err-disabled tab
+
+The **Err-disabled** tab lists every err-disabled port on the map. It shows the switch, port and cause, when the port was first seen err-disabled, auto-recovery, what it's linked to, the hosts last seen on it, how it was found, and the switch's site, building or room. Hover over a cause to see what it usually means. Double-click a row to show the switch on the map. Right-click for **Recover Port...**, **Check This Switch over SSH...** and **Export to CSV...**.
+
+### Recover a port
+
+1. Right-click the port's box, the red link, or the switch (> **Recover Err-disabled Ports...**). You can also select ports on the Err-disabled tab and click **Recover Selected...**.
+2. Check the window. It lists each port with its cause and what the cause usually means. Ports err-disabled by BPDU guard or a loop shut again straight away unless what caused it has been unplugged, and the window warns about this.
+3. For a port shut by port security, tick **Also clear port security's sticky MAC addresses** if another device should be able to use the port.
+4. Choose how to log in to switches without a saved SSH session, as on Port Mirroring.
+5. Click **Recover Port**. NOMAD logs in, checks the port is still err-disabled, and sends **shutdown** then **no shutdown** on it. Nothing is saved to the startup-config, because it doesn't change.
+6. Read the **Result** column. About 15 seconds later NOMAD looks again and says **Up: recovered**, **Recovered, but no link** (nothing is plugged in), or **Err-disabled again** with the cause.
+
+Each try goes in the Monitor log with who made it and how it went, and the map is updated.
+
 ## Links that are gone
 
 A full crawl draws only the links it finds. **Crawl from Here** and **Watch** add to the map, so when they read a device again they remove the CDP/LLDP links it no longer has, if nothing else could still report them:
@@ -484,7 +520,7 @@ A host on the map in the last 30 days isn't new, and devices you deleted stay of
 
 Set the switches to send syslog and SNMP traps to the computer watching. The Watch tab's **Generate SNMP Config** builds the configuration (see [SNMP Config](snmp-config.md)).
 
-A port coming up, a CDP or LLDP change, or a MAC address learned then has that switch read 45 seconds later.
+A port coming up, a CDP or LLDP change, a MAC address learned, or a port err-disabled then has that switch read 45 seconds later.
 
 Watching shares UDP 514 with the Syslog page, carries on while you use other pages, and starts again with NOMAD if it was on. When the [Syslog Collector service](syslog.md#the-map-watcher-and-the-service) runs on the same computer, watching reads syslog from it instead of listening on UDP 514.
 

@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass, field
 
 from ..snmp import SNMP_TRAPS, TRAP_PORT, inform_response, oid_text, parse_trap
+from . import errdisable
 from .watch import TRIGGER_DELAY
 
 log = logging.getLogger(__name__)
@@ -24,7 +25,8 @@ CISCO_MAC_MOVE = (1, 3, 6, 1, 4, 1, 9, 9, 215, 2, 0, 3)  # cmnMacMoveNotificatio
 LLDP_REM_TABLES_CHANGE = (1, 0, 8802, 1, 1, 2, 0, 0, 1)
 TRAP_REASONS = {LINK_UP: "port up (trap)", COLD_START: "restarted (trap)", WARM_START: "restarted (trap)",
                 CISCO_MAC_CHANGED: "MAC address learned (trap)", CISCO_MAC_MOVE: "MAC address moved (trap)",
-                LLDP_REM_TABLES_CHANGE: "LLDP neighbors changed (trap)"}
+                LLDP_REM_TABLES_CHANGE: "LLDP neighbors changed (trap)",
+                errdisable.TRAP_EVENT: "port err-disabled (trap)", errdisable.TRAP_EVENT_REV1: "port err-disabled (trap)"}
 
 # Cisco syslog mnemonics worth reading the switch for
 SYSLOG_PATTERNS = [
@@ -36,6 +38,8 @@ SYSLOG_PATTERNS = [
     (re.compile(r"%SW_MATM-\d-MACFLAP_NOTIF:.*?Host (\S+)", re.I), "MAC {0} moving"),
     (re.compile(r"%ILPOWER-\d-POWER_GRANTED: Interface (\S+)", re.I), "PoE granted on {0}"),
     (re.compile(r"%SYS-5-RESTART", re.I), "restarted"),
+    (errdisable.SYSLOG_DISABLED, "port {1} err-disabled ({0})"),
+    (errdisable.SYSLOG_RECOVER, "port {0} recovering from err-disabled"),
 ]
 
 
@@ -65,12 +69,33 @@ class Pending:
 
 class TriggerQueue:
     """Switch addresses to read soon, each once however many messages it sends meanwhile. Thread-safe: receivers
-    add from their threads, the watcher takes due ones from its own."""
+    add from their threads, the watcher takes due ones from its own. It also keeps the err-disabled ports syslog
+    named (note_errdisabled), for switches whose SNMP can't say (errdisable.apply_events)."""
 
     def __init__(self, delay=TRIGGER_DELAY, clock=time.monotonic):
         self.delay, self.clock = delay, clock
         self.pending = {}  # Address -> Pending
+        self.errdisabled = {}  # Address -> [(sender address, port, cause, ISO time)], until its reading is due
+        self.ready = []  # Those of addresses due (taken by take_errdisabled)
         self.lock = threading.Lock()
+
+    def note_errdisabled(self, address, text):
+        """Keep the port a %PM-4-ERR_DISABLE message names, for when its switch is read. Returns whether it was
+        one."""
+        found = errdisable.syslog_event(text)
+        if found is None:
+            return False
+        with self.lock:
+            events = self.errdisabled.setdefault(address, [])
+            if len(events) < 100:
+                events.append((address, found[0], found[1], errdisable.now_text()))
+        return True
+
+    def take_errdisabled(self):
+        """The err-disabled ports syslog named, of the switches due() has handed out since last taken."""
+        with self.lock:
+            taken, self.ready = self.ready, []
+        return taken
 
     def add(self, address, reason):
         with self.lock:
@@ -83,6 +108,8 @@ class TriggerQueue:
         now = self.clock()
         with self.lock:
             ready = [address for address, item in self.pending.items() if now - item.first >= self.delay]
+            for address in ready:
+                self.ready += self.errdisabled.pop(address, [])
             return [(address, self.pending.pop(address).reasons) for address in ready]
 
     def __len__(self):
