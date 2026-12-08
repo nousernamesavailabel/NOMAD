@@ -36,8 +36,9 @@ from ..netmap.crawl import MAX_WORKERS, WORKERS, CrawlSettings, Crawler, apply_i
     read_inventory_of, read_port_status_of, read_vlans_of
 from ..netmap.layout import BOTTOM, CENTER, GROUP_PAD, GROUP_TITLE, HORIZONTAL, LEFT, MIDDLE, \
     NORMAL, RESPACE_MIN_GAP, RIGHT, SPACING_NAMES, SPACINGS, STYLE_NAMES, TOP, TOP_DOWN, VERTICAL, align, arrange, \
-    arrange_boxes_in_place, arrange_in_place, clear_of, distribute, merge_positions, nearest_spacing, respace, \
-    spacing_of
+    GRID, arrange_boxes_in_place, arrange_in_place, clear_of, distribute, merge_positions, nearest_spacing, respace, \
+    ring, spacing_of
+from ..netmap import mesh as mesh_module
 from ..netmap.placement import places as subnet_places
 from ..netmap.snap import GENTLE, GRID_NAMES, GRID_SIZES, GUIDE_STRENGTHS, MEDIUM, NORMAL, STRENGTH_NAMES, STRONG
 from ..netmap.tribe import SECRETS
@@ -266,6 +267,7 @@ class NetworkMapTab(QWidget):
         self.carry_dialog = None  # Carry VLAN (made the first time it's used, then kept)
         self.errdisable_dialog = None  # Recover Port / Check Err-disabled Ports over SSH, while open
         self.errdisabled_tags = True  # Err-disabled ports shown on the map (Overlay > Show Err-disabled Ports)
+        self.mesh_hubs = True  # Full meshes drawn as hubs on both views (Re-arrange > Show Full Meshes as Hubs)
         self.errdisabled_seen = (None, {})  # (Which map, errdisable.snapshot) for the Monitor log's changes
         self.read_port_status = read_port_status_of  # What Recover Port reads ports with (tests swap in a fake)
         self.save_timer = QTimer(self)
@@ -623,6 +625,7 @@ class NetworkMapTab(QWidget):
             view.positions_changed.connect(self.record_layout)
             view.context_requested.connect(self.show_device_menu)
             view.drag_refused.connect(self.on_drag_refused)
+            view.mesh_context_requested.connect(self.show_mesh_menu)
         self.view.group_context_requested.connect(self.show_group_menu)
         self.view.groups_changed.connect(self.groups_toggled)
         self.view.devices_dropped.connect(self.on_devices_dropped)
@@ -868,6 +871,7 @@ class NetworkMapTab(QWidget):
         settings.setValue("netmap/splitter", self.splitter.saveState())
         settings.setValue("netmap/details_shown", self.details_check.isChecked())
         settings.setValue("netmap/errdisabled_tags", self.errdisabled_tags)
+        settings.setValue("netmap/mesh_hubs", self.mesh_hubs)
         settings.setValue("netmap/arrange_style", self.arrange_style)
         settings.setValue("netmap/arrange_spacing", self.arrange_spacing)
         settings.setValue("netmap/keep_groups", self.keep_groups)
@@ -913,6 +917,7 @@ class NetworkMapTab(QWidget):
             self.splitter.restoreState(splitter)
         self.details_check.setChecked(settings.value("netmap/details_shown", True, bool))
         self.set_errdisabled_tags(settings.value("netmap/errdisabled_tags", True, bool))
+        self.set_mesh_hubs(settings.value("netmap/mesh_hubs", True, bool), quiet=True)
         self.show_details_pane(self.details_check.isChecked())  # The splitter's state may have it otherwise
         self.reopen(settings.value("netmap/last_map", "", str))
         if self.network_map is None:  # A new map: this computer's credentials for every map
@@ -1589,8 +1594,9 @@ class NetworkMapTab(QWidget):
         self.arrange_style = style or self.arrange_style
         view = self.current_view()
         nodes = list(self.l3_nodes) if view is self.l3_view else list(self.network_map.devices)
-        positions = self.clear_of_locked(view, arrange(nodes, style=self.arrange_style,
-                                                       **self.arrange_options(view, nodes)))
+        nodes, options, hubs = self.with_mesh_hubs(view, nodes, self.arrange_options(view, nodes), self.arrange_style)
+        positions = self.clear_of_locked(view, {key: point for key, point in arrange(
+            nodes, style=self.arrange_style, **options).items() if key not in hubs})
         if view is self.l3_view:
             self.network_map.l3_positions = positions
         else:
@@ -1659,6 +1665,8 @@ class NetworkMapTab(QWidget):
         keep.setCheckable(True)
         keep.setChecked(self.keep_groups)
         keep.toggled.connect(self.set_keep_groups)
+        menu.setToolTipsVisible(True)
+        self.add_mesh_hubs_action(menu)
         menu.addSeparator()
         self.add_selection_actions(menu, view, keys, always=True, spacing=False)
         menu.addSeparator()
@@ -1891,10 +1899,112 @@ class NetworkMapTab(QWidget):
             return
         where = view.positions()
         positions = {key: where[key] for key in keys if key in where}
-        options = self.arrange_options(view, keys)
+        nodes, options, hubs = self.with_mesh_hubs(view, list(positions), self.arrange_options(view, keys), style)
         options["spacing"] = SPACINGS[spacing]
-        view.move_boxes(self.clear_of_locked(view, self.anchored(view, arrange_in_place(positions, style=style,
-                                                                                        **options))))
+        for mesh in hubs.values():  # A hub starts in the middle of its devices
+            points = [positions[key] for key in mesh.members]
+            positions[mesh.key] = (sum(x for x, _ in points) / len(points), sum(y for _, y in points) / len(points))
+        placed = arrange_in_place(positions, style=style, **options)
+        view.move_boxes(self.clear_of_locked(view, self.anchored(view, {key: point for key, point in placed.items()
+                                                                        if key not in hubs})))
+
+    def with_mesh_hubs(self, view, nodes, options, style):
+        """Arranging with full meshes drawn as hubs: each hub is placed as a node linked to the mesh's devices (in
+        place of the links between them), so they're placed round it rather than strung out across the layers. Returns
+        (nodes, options, {hub key: Mesh}); the hubs' places are for leaving out. Not for a grid, or a mesh opened to
+        show every link."""
+        if not view.mesh_hubs or style == GRID:
+            return nodes, options, {}
+        if view is self.l3_view:
+            def relay(key):
+                node = self.l3_nodes.get(key)
+                return node is not None and node.kind == l3.SUBNET
+        else:
+            def relay(key):
+                return False
+        meshes = [mesh for mesh in mesh_module.find(nodes, options["edges"], relay)
+                  if mesh.key not in view.expanded_meshes]
+        if not meshes:
+            return nodes, options, {}
+        hubs = {mesh.key: mesh for mesh in meshes}
+        nodes, edges = mesh_module.layout_graph(nodes, options["edges"], meshes)
+        weight = options["weight"]
+        options = dict(options, edges=edges, weight=lambda key: 0 if key in hubs else weight(key))
+        root = options.get("root")
+        for mesh in meshes:
+            if root in mesh.members:  # The top device's mesh goes on top, all of it together under its hub
+                options["root"] = mesh.key
+        if options.get("path_of"):  # In the groups all its devices are in
+            path_of = dict(options["path_of"])
+            for mesh in meshes:
+                path_of[mesh.key] = mesh_module.common_path(path_of.get(key) for key in mesh.members)
+            options["path_of"] = path_of
+        return nodes, options, hubs
+
+    # ----------------------------------------------------------------- Full meshes
+
+    def set_mesh_hubs(self, on, quiet=False):
+        """Draw full meshes as hubs on both views (or every link of them, as they are)."""
+        self.mesh_hubs = bool(on)
+        for view in (self.view, self.l3_view):
+            view.set_mesh_hubs(self.mesh_hubs)
+        if not quiet:
+            set_hint(self.status_label, "Full meshes drawn as hubs: select a device, or hover its spoke, to see its "
+                     "links; double-click a hub to see them all." if self.mesh_hubs else
+                     "Full meshes drawn with every link.", "info")
+
+    def toggle_mesh_hubs(self):
+        self.set_mesh_hubs(not self.mesh_hubs)
+
+    def add_mesh_hubs_action(self, menu):
+        action = menu.addAction("Show Full Meshes as Hubs", self.toggle_mesh_hubs)
+        action.setCheckable(True)
+        action.setChecked(self.mesh_hubs)
+        action.setToolTip("Draw each full mesh (four or more devices each linked to every other) as a hub with a "
+                          "spoke to each device, instead of a line between every two. Select a device, or hover its "
+                          "spoke, to see its links; double-click a hub to see them all.")
+        return action
+
+    def show_mesh_menu(self, key, members, position):
+        """Right-click on a mesh's hub."""
+        view = self.sender() if isinstance(self.sender(), MapView) else self.current_view()
+        mesh = view.mesh_of(key)
+        if mesh is None:
+            return
+        menu = QMenu(self)
+        menu.setToolTipsVisible(True)
+        actions = {}
+        hub_item = next((item for item in view.hub_items if item.mesh.key == key), None)
+        label = hub_item.member_label if hub_item is not None else str
+        menu.addAction(mesh.summary()).setEnabled(False)
+        if mesh.missing:
+            menu.addAction(mesh.missing_text(label)).setEnabled(False)
+        menu.addSeparator()
+        opened = key in view.expanded_meshes
+        actions[menu.addAction("Fold Links Into Hub" if opened else "Show Every Link")] = \
+            lambda: view.toggle_mesh(key)
+        if members:
+            actions[menu.addAction(f"Select Its {len(members)} Devices")] = lambda: view.show_devices(members)
+        if members and self.worker is None and self.network_map is not None:
+            ring_action = menu.addAction("Arrange in a Ring")
+            ring_action.setToolTip("Place its devices evenly round an oval, so the links between every two stay "
+                                   "inside it rather than running over the devices between them. Undo puts them "
+                                   "back.")
+            actions[ring_action] = lambda: self.arrange_ring(view, members)
+        menu.addSeparator()
+        self.add_mesh_hubs_action(menu)
+        chosen = menu.exec_(position)
+        if chosen in actions:
+            actions[chosen]()
+
+    def arrange_ring(self, view, keys):
+        """Place a mesh's devices round an oval where they are (those locked in place stay)."""
+        where = view.positions()
+        positions = {key: where[key] for key in keys if key in where}
+        if len(positions) < 2:
+            return
+        view.move_boxes(self.clear_of_locked(view, self.anchored(view, ring(positions,
+                                                                            SPACINGS[self.arrange_spacing]))))
 
     def align_selected(self, view, keys, how, groups=()):
         """Line up devices (and with groups, those groups' boxes and the devices not in them) by their edges or
@@ -3996,6 +4106,8 @@ class NetworkMapTab(QWidget):
             actions[menu.addAction("Generate SNMP Config...")] = self.watcher.open_config_builder
         if self.network_map is not None and self.network_map.devices:
             menu.addSeparator()
+            menu.setToolTipsVisible(True)
+            self.add_mesh_hubs_action(menu)
             actions[menu.addAction("Fit")] = self.view.fit
         chosen = menu.exec_(position)
         if chosen in actions:

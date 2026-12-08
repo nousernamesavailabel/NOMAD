@@ -14,6 +14,8 @@ import bisect
 import functools
 import math
 
+from .mesh import MESH_PREFIX
+
 NODE_WIDTH, NODE_HEIGHT = 170, 58
 H_GAP, V_GAP = 40, 120
 LEAF_COLUMNS = 4
@@ -113,6 +115,8 @@ def layout_component(group, adjacent, root=None, weight=lambda node: 0, thorough
         for node in group:
             if depth[node] and len(adjacent[node]) == 1:
                 parent = next(iter(adjacent[node]))
+                if str(parent).startswith(MESH_PREFIX):
+                    continue  # A full mesh's device, linked only to the others: in a row round its hub, not a grid
                 if len(adjacent[parent]) > 1 or parent == root:
                     leaves.setdefault(parent, []).append(node)
     leaf_set = {leaf for items in leaves.values() for leaf in items}
@@ -614,6 +618,25 @@ def arrange_in_place(positions, edges, style=TOP_DOWN, root=None, weight=lambda 
     top = min(y for _, y in positions.values()) - NODE_HEIGHT / 2
     placed, _, _ = normalized(arrange(list(positions), edges, style, root, weight, path_of, order, spacing, extra))
     return {node: (x + left, y + top) for node, (x, y) in placed.items()}
+
+
+def ring(positions, spacing=1.0):
+    """{node: (x, y)} placed evenly round an oval about where they are now, in the order they go round it now (so
+    nothing swaps sides): a full mesh's devices, whose links between every two then stay inside the oval rather than
+    running over the devices between them. Wider than tall, as the boxes are."""
+    if len(positions) < 2:
+        return dict(positions)
+    count = len(positions)
+    middle_x = sum(x for x, _ in positions.values()) / count
+    middle_y = sum(y for _, y in positions.values()) / count
+    order = sorted(positions, key=lambda node: (math.atan2(positions[node][1] - middle_y,
+                                                           positions[node][0] - middle_x), node))
+    across = max(NODE_WIDTH, count * (NODE_WIDTH + H_GAP * spacing) / (2 * math.pi) * 1.2)
+    down = max(NODE_HEIGHT * 2.2, across * 0.6)
+    start = -math.pi / 2  # The first at the top
+    return {node: (middle_x + across * math.cos(start + 2 * math.pi * number / count),
+                   middle_y + down * math.sin(start + 2 * math.pi * number / count))
+            for number, node in enumerate(order)}
 
 
 def align(positions, how, sizes=None):

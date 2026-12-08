@@ -1,6 +1,6 @@
 // The NOMAD Dashboard's map: the tribe map drawn in SVG as NOMAD lays it out and paints it (app.css has the colors),
-// with each device's status, links colored by how busy they are, tunnels, and the site / building / room boxes, and
-// the overlay chosen (NOMAD's Overlay menu's, worked out by the server: dashboard/map_overlays.py) over it.
+// with each device's status, links colored by how busy they are, tunnels, full meshes as hubs, and the site / building
+// / room boxes, and the overlay chosen (NOMAD's Overlay menu's, worked out by the server: dashboard/map_overlays.py) over it.
 // Drag to pan, wheel to zoom.
 "use strict";
 window.NomadMap = (function () {
@@ -17,6 +17,9 @@ window.NomadMap = (function () {
   const DASHES = {dash: "8 5", dot: "2 4"};
   // The strip down a device's left side: its rounded corners on the left only
   const STRIP_PATH = `M${R},0 H${STRIP} V${H} H${R} A${R},${R} 0 0 1 0,${H - R} V${R} A${R},${R} 0 0 1 ${R},0 Z`;
+  const HUB = 15;  // Half a mesh hub's diamond
+  // Full meshes opened to draw every link (data.meshes' keys), kept while the map is drawn again
+  const openMeshes = new Set();
 
   function el(tag, attrs, text) {
     const node = document.createElementNS(SVG, tag);
@@ -194,15 +197,65 @@ window.NomadMap = (function () {
       line.style.cssText = (`stroke: ${colorOf(mark.color)}; stroke-width: ${mark.width || width}px;` +
         (DASHES[mark.style] ? ` stroke-dasharray: ${DASHES[mark.style]};` : "") + " opacity: 1");
     };
+    // Full meshes (dashboard/views.mesh_rows): drawn as a hub with a spoke to each device, as NOMAD draws them, and
+    // the real lines only for an opened mesh, a device selected or whose spoke is hovered, or what the overlay marks
+    const meshes = data.meshes || [];
+    const meshLinks = new Map();  // Link index -> [mesh, member, member]
+    const relayMesh = new Map();  // An L3 subnet folded into a mesh -> the mesh
+    for (const mesh of meshes) {
+      for (const [index, a, b] of mesh.links) meshLinks.set(index, [mesh, a, b]);
+      for (const key of mesh.relays) relayMesh.set(key, mesh);
+    }
+    const linkParts = new Map();  // Link index -> its SVG elements
+    const relayParts = new Map();  // Folded subnet key -> its <g>
+    const hubParts = [];  // [mesh, hub's <g>, [spokes' elements]]
+    let focusKey = selectedKey || null, hoverKey = null;
+    const applyFolds = () => {
+      const litRelays = new Set();
+      for (const [index, [mesh, a, b]] of meshLinks) {
+        const link = data.links[index];
+        const relay = relayMesh.get(link.a) === mesh ? link.a : relayMesh.get(link.b) === mesh ? link.b : null;
+        const lit = openMeshes.has(mesh.key) || Boolean(linkMarks[String(index)]) ||
+          [a, b, relay].some((key) => key && (key === focusKey || key === hoverKey));
+        for (const part of linkParts.get(index) || []) part.classList.toggle("folded", !lit);
+        if (lit && relay) litRelays.add(relay);
+      }
+      for (const [key, g] of relayParts) g.classList.toggle("folded", !litRelays.has(key));
+      for (const [mesh, g, spokes, gaps] of hubParts) {
+        g.classList.toggle("open", openMeshes.has(mesh.key));
+        for (const part of spokes) part.classList.toggle("folded", openMeshes.has(mesh.key));
+        for (const part of gaps) part.classList.toggle("folded", !openMeshes.has(mesh.key));
+      }
+    };
+    // A line between two of a mesh's devices in a row: bowed out toward its hub, further the longer it is, so the
+    // lines nest as arcs instead of lying on top of each other behind the devices (as NOMAD draws them)
+    const bowOf = (index, a, b) => {
+      const entry = meshLinks.get(index);
+      const mesh = entry && entry[0];
+      if (!mesh || !mesh.bow || !mesh.members.includes(a.key) || !mesh.members.includes(b.key)) return null;
+      return bowFor(mesh, a, b);
+    };
+    const bowFor = (mesh, a, b) => {
+      const length = Math.hypot(b.x - a.x, b.y - a.y);
+      if (length < 1) return null;
+      let nx = -(b.y - a.y) / length, ny = (b.x - a.x) / length;
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      if (nx * (mesh.x - mx) + ny * (mesh.y - my) < 0) { nx = -nx; ny = -ny; }
+      const rise = length * 0.35 + H;
+      return `M${a.x},${a.y} Q${mx + nx * rise},${my + ny * rise} ${b.x},${b.y}`;
+    };
+    const drawn = (bow, attrs, a, b) => bow ? el("path", {...attrs, d: bow}) : el("line", {...attrs, x1: a.x, y1: a.y, x2: b.x, y2: b.y});
     data.links.forEach((link, index) => {
       const a = nodes.get(link.a), b = nodes.get(link.b);
       if (!a || !b) return;
+      const parts = [];
+      linkParts.set(index, parts);
+      const bow = bowOf(index, a, b);
       const mark = linkMarks[String(index)];
       // A port at an end err-disabled: red and dashed, with ⊘ by that end (as NOMAD draws it)
       const shut = (link.errdisabled || []).length > 0;
-      const line = el("line", {class: `link ${link.unseen && !shut ? "unseen" : ""} ` +
-        `${overlay || shut ? "" : utilClass(link.percent)} ${shut && !mark ? "errdisabled" : ""}`,
-        x1: a.x, y1: a.y, x2: b.x, y2: b.y});
+      const line = drawn(bow, {class: `link ${link.unseen && !shut ? "unseen" : ""} ` +
+        `${overlay || shut ? "" : utilClass(link.percent)} ${shut && !mark ? "errdisabled" : ""}`}, a, b);
       if (mark) styleLine(line, mark, 3);
       else if (fades) line.setAttribute("opacity", FADED);
       const tip = `${a.label} ${link.a_port || ""} – ${b.label} ${link.b_port || ""}` +
@@ -210,6 +263,7 @@ window.NomadMap = (function () {
         (link.unseen && !shut ? "\nNot seen on the last read" : "") +
         (shut ? `\n${link.errdisabled_text}` : "") + (mark && mark.note ? `\n${mark.note}` : "");
       linkLayer.appendChild(line);
+      parts.push(line);
       for (const side of link.errdisabled || []) {
         const [near, far] = side === "a" ? [a, b] : [b, a];
         const length = Math.hypot(far.x - near.x, far.y - near.y) || 1;
@@ -218,18 +272,82 @@ window.NomadMap = (function () {
           y: near.y + (far.y - near.y) / length * along, opacity: fades && !mark ? FADED : null}, "⊘");
         marker.appendChild(el("title", {}, link.errdisabled_text));
         linkLayer.appendChild(marker);
+        parts.push(marker);
       }
       // Wider than the line and unseen, so a link is easy to click
-      const hit = el("line", {class: "link-hit", x1: a.x, y1: a.y, x2: b.x, y2: b.y});
+      const hit = drawn(bow, {class: "link-hit"}, a, b);
       hit.appendChild(el("title", {}, tip));
       hit.addEventListener("click", (event) => {
         event.stopPropagation();
         if (selected) selected.classList.remove("selected");
         selected = null;
+        focusKey = null;
         if (onLink) onLink(index);
       });
       linkLayer.appendChild(hit);
+      parts.push(hit);
     });
+    // Each mesh's spokes and hub: the hub in the middle of its devices
+    const hubLayer = el("g");
+    for (const mesh of meshes) {
+      const members = mesh.members.map((key) => nodes.get(key)).filter(Boolean);
+      if (members.length < 2) continue;
+      // Where the server put it (netmap.mesh.hub_point): in the middle of them, or beside them when in a row
+      const hx = mesh.x ?? members.reduce((sum, node) => sum + node.x, 0) / members.length;
+      const hy = mesh.y ?? members.reduce((sum, node) => sum + node.y, 0) / members.length;
+      const spokes = [];
+      for (const member of members) {
+        // Its own links in the mesh (on the L3 view, to the subnets it shares with the others)
+        const mine = mesh.links.map(([index]) => data.links[index]).filter((link) => link.a === member.key || link.b === member.key);
+        const shut = mine.some((link) => (link.errdisabled || []).includes(link.a === member.key ? "a" : "b"));
+        const unseen = mine.some((link) => link.unseen);
+        const spoke = el("line", {class: `link spoke ${shut ? "errdisabled" : unseen ? "unseen" : ""}`,
+          x1: hx, y1: hy, x2: member.x, y2: member.y, opacity: fades ? FADED : null});
+        linkLayer.appendChild(spoke);
+        const tip = `${member.label}: ${mine.length} link${mine.length === 1 ? "" : "s"} in the mesh\n` +
+          mine.map((link) => `${nodes.get(link.a).label} ${link.a_port || ""} – ${nodes.get(link.b).label} ${link.b_port || ""}`).join("\n") +
+          (shut ? `\n${mine.map((link) => link.errdisabled_text).filter(Boolean).join("; ")}` : "") +
+          "\nHover to draw them; click the hub to draw every link of the mesh.";
+        const hit = el("line", {class: "link-hit", x1: hx, y1: hy, x2: member.x, y2: member.y});
+        hit.appendChild(el("title", {}, tip));
+        hit.addEventListener("pointerenter", () => { hoverKey = member.key; applyFolds(); });
+        hit.addEventListener("pointerleave", () => { hoverKey = null; applyFolds(); });
+        hit.addEventListener("click", (event) => event.stopPropagation());
+        linkLayer.appendChild(hit);
+        spokes.push(spoke, hit);
+      }
+      // A near-full mesh's missing links, while it's open: red dashed, "no link"
+      const gaps = [];
+      for (const [one, other] of mesh.missing) {
+        const a = nodes.get(one), b = nodes.get(other);
+        if (!a || !b) continue;
+        const gap = drawn(mesh.bow ? bowFor(mesh, a, b) : null, {class: "mesh-gap"}, a, b);
+        gap.appendChild(el("title", {}, `No link between ${a.label} and ${b.label}: the rest of the mesh has every link`));
+        linkLayer.appendChild(gap);
+        gaps.push(gap);
+      }
+      const warn = mesh.missing.length > 0;
+      const g = el("g", {class: `mesh-hub${warn ? " warn" : ""}`, transform: `translate(${hx},${hy})`, tabindex: 0,
+        opacity: fades ? FADED : null});
+      g.appendChild(el("polygon", {class: "diamond", points: `0,${-HUB} ${HUB},0 0,${HUB} ${-HUB},0`}));
+      g.appendChild(el("text", {class: "count", x: 0, y: 0}, String(mesh.members.length)));
+      const label = (warn ? "Near-full mesh" : "Mesh") + (warn ? ` · ${mesh.missing.length} missing` : "");
+      g.appendChild(el("text", {class: "hub-label", x: 0, y: HUB + 13}, label));
+      const names = members.map((node) => node.label).join(", ");
+      g.appendChild(el("title", {}, [mesh.summary, names, mesh.missing_text,
+        "Click to draw every link (and again to fold them back). Select a device, or hover its spoke, to draw just its links."]
+        .filter(Boolean).join("\n")));
+      const toggle = (event) => {
+        event.stopPropagation();
+        if (openMeshes.has(mesh.key)) openMeshes.delete(mesh.key); else openMeshes.add(mesh.key);
+        applyFolds();
+      };
+      g.addEventListener("click", toggle);
+      g.addEventListener("keydown", (event) => { if (event.key === "Enter") toggle(event); });
+      hubLayer.appendChild(g);
+      hubParts.push([mesh, g, spokes, gaps]);
+    }
+    world.appendChild(hubLayer);
     // The map's tunnels; while VPN Tunnels shows, its own lines stand for them
     const vpnOverlay = Boolean(overlay && overlay.kind === "vpns");
     for (const tunnel of vpnOverlay ? [] : data.tunnels || []) {
@@ -302,11 +420,14 @@ window.NomadMap = (function () {
         g.classList.add("selected");
         selected = g;
       }
+      if (relayMesh.has(node.key)) relayParts.set(node.key, g);
       g.addEventListener("click", (event) => {
         event.stopPropagation();
         if (selected) selected.classList.remove("selected");
         g.classList.add("selected");
         selected = g;
+        focusKey = node.key;
+        applyFolds();
         onSelect(node);
       });
       g.addEventListener("keydown", (event) => {
@@ -315,6 +436,7 @@ window.NomadMap = (function () {
       nodeLayer.appendChild(g);
     }
     box.appendChild(svg);
+    applyFolds();
 
     // Fit, pan and zoom (by changing the viewBox)
     const xs = data.nodes.map((n) => n.x), ys = data.nodes.map((n) => n.y);
@@ -326,7 +448,7 @@ window.NomadMap = (function () {
     apply();
     let drag = null;
     svg.addEventListener("pointerdown", (event) => {
-      if (event.target.closest && event.target.closest(".node, .link-hit")) return;
+      if (event.target.closest && event.target.closest(".node, .link-hit, .mesh-hub")) return;
       drag = {x: event.clientX, y: event.clientY, view: {...view}};
       svg.classList.add("dragging");
       svg.setPointerCapture(event.pointerId);
@@ -353,6 +475,8 @@ window.NomadMap = (function () {
     svg.addEventListener("click", () => {
       if (selected) selected.classList.remove("selected");
       selected = null;
+      focusKey = null;
+      applyFolds();
       onSelect(null);
     });
     return {

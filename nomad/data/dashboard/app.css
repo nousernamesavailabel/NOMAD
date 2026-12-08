@@ -331,7 +331,18 @@ svg .errdis-mark { fill: var(--down); font-size: 14px; font-weight: 700; text-an
   paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
 svg .node .errdis-tag { fill: var(--down); }
 svg .node .errdis-text { fill: var(--panel); font-size: 9.5px; font-weight: 700; }
-svg .link-hit { stroke: transparent; stroke-width: 12; cursor: pointer; }
+svg .folded { display: none; }
+svg .mesh-hub { cursor: pointer; }
+svg .mesh-gap { stroke: var(--down); stroke-width: 2; stroke-dasharray: 8 5; fill: none; }
+svg .mesh-hub .diamond { fill: var(--panel); stroke: var(--link); stroke-width: 2; }
+svg .mesh-hub.warn .diamond { stroke: var(--warn); }
+svg .mesh-hub.open .diamond { stroke-dasharray: 5 3; }
+svg .mesh-hub .count { fill: var(--text); font-size: 12px; font-weight: 700; text-anchor: middle; dominant-baseline: central; }
+svg .mesh-hub .hub-label { fill: var(--muted); font-size: 10px; font-weight: 700; text-anchor: middle; paint-order: stroke;
+  stroke: var(--bg); stroke-width: 3px; }
+svg .mesh-hub.warn .hub-label { fill: var(--warn); }
+svg .mesh-hub:focus-visible .diamond { stroke: var(--selection); }
+svg .link-hit { stroke: transparent; stroke-width: 12; cursor: pointer; fill: none; }
 svg .link-hit:hover { stroke: var(--selection); stroke-opacity: .12; }
 
 /* Overlays (NOMAD's Overlay menu): a marked device takes the overlay's color, its pattern over the strip; marked

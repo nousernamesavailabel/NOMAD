@@ -1,6 +1,6 @@
 """The Network Map's key: what its colors, outlines and line styles mean, each drawn as the map draws it."""
 from PyQt5.QtCore import QPointF, QRectF, Qt
-from PyQt5.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PyQt5.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
 from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QGridLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from ..netmap.model import AP, FIREWALL, ROUTER, SERVER, SHARED_PORT_HOSTS, SWITCH, UNKNOWN, WEB, WLC
@@ -191,6 +191,25 @@ def port(border=COLORS["border"], dashed=False, new_host=False, italic=False):
     return paint
 
 
+def mesh_hub(warn=False):
+    """A full mesh drawn as a hub: a diamond with how many devices are in it, and spokes off to them."""
+    def paint(painter, rect):
+        center = rect.center()
+        painter.setPen(QPen(QColor(COLORS["muted"]), 1.5))
+        for dx, dy in ((-34, -12), (34, -12), (-34, 12), (34, 12)):
+            painter.drawLine(center, center + QPointF(dx, dy))
+        half = 11
+        painter.setPen(QPen(QColor(COLORS["warning"] if warn else COLORS["link"]), 2))
+        painter.setBrush(QColor(COLORS["panel"]))
+        painter.drawPolygon(QPolygonF([center + QPointF(0, -half), center + QPointF(half, 0),
+                                       center + QPointF(0, half), center + QPointF(-half, 0)]))
+        painter.setFont(font(0.65, bold=True))
+        painter.setPen(QColor(COLORS["text"]))
+        painter.drawText(QRectF(center.x() - half, center.y() - half, 2 * half, 2 * half), Qt.AlignCenter,
+                         "5" if warn else "4")
+    return paint
+
+
 def node(shape, color, dashed=False, text=""):
     """Something on the logical view: a subnet (rounded ends), a router traceroute found, or an unanswered hop."""
     def paint(painter, rect):
@@ -274,6 +293,14 @@ SECTIONS = [
                                                     "when it was read again (Crawl from Here, Watch). It goes when "
                                                     "the other end is read without it too, or right-click to "
                                                     "remove it"),
+    
+        (mesh_hub(), "Blue diamond with spokes: a full mesh (four or more devices, each linked to every other), "
+                     "with how many devices are in it. Each spoke stands for one device's links to the rest. Select "
+                     "a device or hover its spoke to see its links, or double-click the diamond to see them all. "
+                     "Re-arrange > Show Full Meshes as Hubs turns this off"),
+        (mesh_hub(warn=True), "Amber diamond, \"Near-full mesh · 1 missing\": a mesh of five or more devices with a "
+                              "link or two missing. Its tooltip says which; opened, a red dashed \"no link\" line "
+                              "shows where"),
     ]),
     ("A VLAN highlighted (Overlay > Highlight VLAN, a device's right-click menu > VLANs, or the VLANs tab)", [
         (line(VLAN_LINK_COLORS[TAGGED], 3), "Blue: carries it tagged (a trunk)"),

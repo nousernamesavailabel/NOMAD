@@ -6,6 +6,14 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+### Added
+- **Network Map: full meshes drawn as hubs.** Four or more devices each linked to every other used to need a line between every two (28 for eight), crossing each other and the devices round them. Each mesh is now a diamond with how many devices are in it and a spoke to each (`netmap/mesh.py`, `MeshHubItem`, `SpokeItem`). A spoke stands for that device's links in the mesh: its tooltip lists them, it's red and dashed when one of the device's own ports on them is err-disabled, and faint when one may be gone. Select a device, or hover its spoke, to draw its links. Double-click the hub (or right-click > **Show Every Link**) to draw them all. Links an overlay, a highlighted VLAN or Carry VLAN's path marks are always drawn. When the mesh's devices are in a row, as arranging puts them, the hub goes off the side of the row its devices' other links don't go to, and the lines between them are drawn as arcs toward it so none is hidden behind the devices between (`mesh.hub_point`, `bow_point`).
+- **Near-full meshes:** five or more devices with one or two links missing (none of them missing more than one) are a mesh too. The hub is amber, says "Near-full mesh · 1 missing", and its tooltip names the missing pairs; opened, a red dashed "no link" line shows each. Four devices need every link, so a ring with a cross-link isn't taken for a mesh.
+- **Logical (L3) view:** routers joined pairwise through point-to-point subnets are found as a mesh. The hub folds those subnets with the links, and selecting a router (or finding a subnet) brings back its own. A subnet every router is on isn't a member: that's a star.
+- **Arranging round the hub.** **Re-arrange** and arranging selected devices place a mesh as a hub node linked to its devices, so they sit together round it rather than strung across the layers. When the map's top device is in the mesh, the hub goes on top. Not for **Grid**, or a mesh opened to draw every link (`NetworkMapTab.with_mesh_hubs`, `mesh.layout_graph`). Right-click a hub > **Arrange in a Ring** places its devices round an oval where they are (`layout.ring`); Undo puts them back.
+- **Show Full Meshes as Hubs** (on by default) in the Re-arrange menu, the map background's menu and a hub's menu turns it off for both views. It's remembered.
+- **NOMAD Dashboard: full meshes as hubs** on both views, worked out by the same code (`views.mesh_rows`). Click a device or hover its spoke to draw its links, click the hub to draw them all.
+
 ## [2.22.0] - 2026-12-08
 
 ### Changed

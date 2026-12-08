@@ -4,6 +4,8 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+- **Added:** on the Network Map and the dashboard's map, a full mesh (four or more devices each linked to every other) is drawn as a hub with a spoke to each device, instead of a line between every two. Select a device or hover its spoke to see its links, or double-click the hub to see them all. A mesh with a link or two missing gets an amber hub that says which. Untick **Show Full Meshes as Hubs** in the Re-arrange menu to draw every line.
+
 ## [2.22.0] - 2026-12-08
 
 - **Changed:** the Map Watcher service can be installed before there are any maps. With **Take up new maps by themselves** ticked, it watches new tribe maps as they're shared and monitors maps made on this computer (given to it while NOMAD runs as administrator).

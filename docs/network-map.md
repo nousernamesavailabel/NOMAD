@@ -102,6 +102,7 @@ It also sets how many devices are read at once (16 by default, up to 64 for a bi
 | Dotted link | Drawn by hand |
 | Faint dash-dot link | One end [stopped seeing it](#links-that-are-gone) |
 | Small padlock | [Locked in place](#lock-icons-in-place) |
+| Diamond with spokes | A [full mesh](#full-meshes), drawn as a hub. Amber when a link or two is missing |
 
 The **Key** (in the **Map** menu) shows all of this on screen.
 
@@ -130,6 +131,22 @@ The routers, L3 switches and firewalls, joined through the subnets they have add
 - Select a subnet to see what's on it. Right-click it to sweep it.
 - After the crawl, NOMAD traceroutes from this computer to what SNMP couldn't show: devices that didn't answer, next hops not on the map, and static routes' destinations.
 - Those paths are drawn dashed, with `*` where a hop didn't answer. Turn this off under **Scope...**.
+
+### Full meshes
+
+A full mesh is four or more devices that are each linked to every other one. Drawn line by line, a mesh of eight switches needs 28 lines, which cross each other and run over the devices around them. NOMAD draws each full mesh as a hub instead: a diamond with the number of devices in it, and one spoke to each device.
+
+- Select a device in the mesh, or hover over its spoke, to see that device's own links with their ports.
+- Double-click the hub to see every link of the mesh. Double-click it again to fold them back.
+- Right-click the hub for **Show Every Link**, **Select Its Devices** and **Arrange in a Ring**. **Arrange in a Ring** places the devices around an oval, so the links between them stay inside it. **Undo** puts them back.
+- A spoke is red and dashed when one of that device's ports in the mesh is err-disabled, and faint when one of its links may be gone.
+- When an overlay, a highlighted VLAN or Carry VLAN marks one of the mesh's links, that link is drawn as a real line.
+- When the mesh's devices are in a row, their links are drawn as arcs toward the hub, so each one can be seen.
+- A mesh of five or more devices with one or two links missing is still drawn as a hub. The hub is amber and says how many are missing, and its tooltip names them. When you open it, a red dashed "no link" line shows each missing link.
+- On the Logical (L3) view, routers joined to each other through point-to-point subnets are a mesh too. The hub folds those subnets away, and selecting a router brings back its own.
+- **Re-arrange** places the mesh's devices around the hub instead of spreading them across the layers.
+
+To draw every line as it is, untick **Show Full Meshes as Hubs** in the **Re-arrange** menu (the arrow beside it), or in the menu you get by right-clicking the map's background or a hub. The setting is for both views.
 
 ### Tunnels
 

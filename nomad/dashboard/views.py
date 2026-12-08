@@ -13,7 +13,7 @@ import time
 from . import map_overlays
 from .. import __version__, whats_new as whats_new_notes
 from ..configs import review as config_review
-from ..netmap import checks, details, errdisable, health, health_history, layout, monitor, monitor_record, \
+from ..netmap import checks, details, errdisable, health, health_history, layout, mesh, monitor, monitor_record, \
     traffic_history, tunnels as tunnel_module
 from ..netmap.monitor import duration_text
 from ..netmap.monitor_record import UPTIME_NAMES, uptime_text
@@ -800,7 +800,7 @@ def topology(snapshot, map_id, view="l2", now=None, overlay="", argument="", lin
         built = map_overlays.build(snapshot, entry, overlay, argument, link)
         found["overlay"] = map_overlays.to_json(built, network_map) if built is not None else None
     if view == "l3":
-        from ..netmap.l3 import DEVICE, l3_graph
+        from ..netmap.l3 import DEVICE, SUBNET, l3_graph
         nodes, links = l3_graph(network_map)
         saved = network_map.l3_positions
         keys = list(nodes)
@@ -817,9 +817,12 @@ def topology(snapshot, map_id, view="l2", now=None, overlay="", argument="", lin
             drawn.append(item)
         lines = [{"a": link.a, "b": link.b, "a_port": link.a_port, "b_port": link.b_port, "kind": "l3"}
                  for link in links]
+        labels = {key: node.label for key, node in nodes.items()}
+        meshes = mesh_rows(keys, edges, labels.get, positions,
+                           lambda key: key in nodes and nodes[key].kind == SUBNET)
         return {"map": {"id": entry.id, "name": entry.name}, "view": "l3", "nodes": drawn, "links": lines,
-                "groups": [], "tunnels": [], "maps": map_list(snapshot), "freshness": freshness(snapshot, now),
-                **found}
+                "groups": [], "tunnels": [], "meshes": meshes, "maps": map_list(snapshot),
+                "freshness": freshness(snapshot, now), **found}
     keys = list(network_map.devices)
     root = network_map.root if network_map.root in network_map.devices else None
     positions = layout.merge_positions(keys, network_map.layout_edges(), dict(network_map.positions), root=root,
@@ -852,9 +855,40 @@ def topology(snapshot, map_id, view="l2", now=None, overlay="", argument="", lin
                       "out_bps": rate["out_bps"] if rate else None})
     tunnels = [{"a": tunnel.a, "b": tunnel.b, "state": tunnel.state, "text": tunnel.text(network_map)}
                for tunnel in tunnel_module.find(network_map, live_tunnels(snapshot, entry.id))]
+    meshes = mesh_rows(keys, [(link.a, link.b) for link in network_map.links],
+                       lambda key: network_map.devices[key].label if key in network_map.devices else key, positions)
     return {"map": {"id": entry.id, "name": entry.name}, "view": "l2", "nodes": drawn, "links": lines,
-            "groups": group_boxes(network_map, positions), "tunnels": tunnels, "maps": map_list(snapshot),
-            "freshness": freshness(snapshot, now), **found}
+            "groups": group_boxes(network_map, positions), "tunnels": tunnels, "meshes": meshes,
+            "maps": map_list(snapshot), "freshness": freshness(snapshot, now), **found}
+
+
+def mesh_rows(keys, edges, label, positions, relay=lambda key: False):
+    """The full (and near-full) meshes among the map's links, which the map draws as hubs as NOMAD does: [{"key",
+    "members", "relays" (L3 subnets folded with them), "links": [[index into edges, member, member]] (the two members
+    a link joins, through a subnet on the L3 view), "summary", "missing" ([[member, member]]), "missing_text", "x",
+    "y" (where its hub goes), "bow" (its devices are in a row: the lines between them are drawn bowed toward the
+    hub)}]."""
+    rows = []
+    for found in mesh.find(keys, edges, relay):
+        members = set(found.members)
+        lines, others = [], []
+        for index, (a, b) in enumerate(edges):
+            if a in members and b in members:
+                lines.append([index, a, b])
+            elif a in found.relays and b in members:
+                lines.append([index, *found.relays[a]])
+            elif b in found.relays and a in members:
+                lines.append([index, *found.relays[b]])
+            elif (a in members) != (b in members):  # One of its devices' other links
+                other = b if a in members else a
+                if other in positions:
+                    others.append(tuple(positions[other]))
+        points = [tuple(positions[key]) for key in found.members if key in positions]
+        x, y = mesh.hub_point(points, others)
+        rows.append({"key": found.key, "members": list(found.members), "relays": sorted(found.relays),
+                     "links": lines, "summary": found.summary(), "missing": [list(pair) for pair in found.missing],
+                     "missing_text": found.missing_text(label), "x": x, "y": y, "bow": mesh.in_line(points)})
+    return rows
 
 
 def node_status(snapshot, map_id, key):

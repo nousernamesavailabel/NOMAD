@@ -17,7 +17,7 @@ from ..netmap.l3 import HOP, STAR, SUBNET
 from ..netmap.overlays import CHECKS, CROSS, DASH, DOT, DOTS, BARS, LINES, STRIPES, TUNNEL_COLORS, Mark
 from ..netmap.layout import GROUP_PAD, GROUP_TITLE, NODE_HEIGHT, NODE_WIDTH
 from ..netmap.snap import GRID_SIZES, GUIDE_STRENGTHS, MEDIUM, NORMAL, Box, snap, snap_to_grid
-from ..netmap import checks, errdisable
+from ..netmap import checks, errdisable, mesh as mesh_module
 from ..netmap.monitor import DOWN, UNKNOWN, UP
 from ..netmap.monitor_record import not_checked_text, percent_text, short_duration, uptime_text
 from ..netmap.vlans import ACCESS, NATIVE, ONE_END, TAGGED
@@ -341,6 +341,7 @@ class NodeItem(QGraphicsItem):
         self.group_item = None  # The GroupItem it's directly in
         self.route_text = ""  # Its place on Carry VLAN's route ("1", or "2, 5" when it's on it twice)
         self.locked = False  # Locked in place: nothing moves it but Undo
+        self.mesh_hub = None  # On the L3 view, a point-to-point subnet folded into a mesh's hub: that MeshHubItem
         self.setFlags(QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemIsSelectable
                       | QGraphicsItem.ItemSendsGeometryChanges)
         self.setZValue(2)
@@ -416,7 +417,7 @@ class NodeItem(QGraphicsItem):
                 link.update_position()
             if self.group_item is not None and not self.view.groups_suspended:
                 self.group_item.update_rect()
-            for gap in self.view.gap_items + self.view.tunnel_items:
+            for gap in self.view.gap_items + self.view.tunnel_items + self.view.mesh_gaps:
                 if self in (gap.a_item, gap.b_item):
                     gap.update_position()
         elif change == QGraphicsItem.ItemSelectedHasChanged:
@@ -1223,9 +1224,26 @@ class GroupItem(QGraphicsItem):
         event.accept()
 
 
+def bow_point(line, toward, share=0.35):
+    """The control point bowing a line out toward a point (its mesh's hub), further for a longer line: the lines
+    between devices in a row then nest as arcs rather than lying on top of each other behind the devices (and even
+    the shortest, between two side by side, rises clear of them)."""
+    length = line.length()
+    if length < 1:
+        return None
+    normal = QPointF(-line.dy() / length, line.dx() / length)
+    middle = line.center()
+    if normal.x() * (toward.x() - middle.x()) + normal.y() * (toward.y() - middle.y()) < 0:
+        normal = -normal
+    return middle + normal * (length * share + NODE_HEIGHT)
+
+
 class LinkItem(QGraphicsItem):
     """The links between two devices: one line, with the ports at each end (and "×2" for a port-channel's
     members). Either end can be a collapsed group, standing in for the devices in it."""
+
+    mesh_hub = None  # The MeshHubItem it's folded into (a link in a full mesh), or None
+    mesh_pair = None  # Then the two items drawn for the mesh's devices it joins (through a subnet, on the L3 view)
 
     def __init__(self, a_item, b_item, links, ends, label_of, errdisabled=None):
         """ends: for each link, its (device on a_item's side, device on b_item's side). errdisabled: {0 (a_item's
@@ -1261,28 +1279,48 @@ class LinkItem(QGraphicsItem):
         ports = [port for port in (link.port_on(ends[side]) for link, ends in zip(self.links, self.ends)) if port]
         return ", ".join(ports) if len(ports) <= 2 else f"{len(ports)} ports"
 
+    control = None  # Where a line between two of a mesh's devices in a row bows out to (see bow_point), or None
+
     def update_position(self):
         self.prepareGeometryChange()
         self.line = QLineF(self.a_item.center(), self.b_item.center())
+        hub = self.mesh_hub
+        self.control = None
+        if hub is not None and hub.bow and self.a_item in hub.members and self.b_item in hub.members:
+            self.control = bow_point(self.line, hub.pos())
+
+    def path(self):
+        path = QPainterPath(self.line.p1())
+        if self.control is not None:
+            path.quadTo(self.control, self.line.p2())
+        else:
+            path.lineTo(self.line.p2())
+        return path
 
     def boundingRect(self):
+        if self.control is not None:
+            return self.path().boundingRect().adjusted(-90, -20, 90, 20)
         return QRectF(self.line.p1(), self.line.p2()).normalized().adjusted(-90, -20, 90, 20)
 
     def shape(self):
         """Just the line (a little wider, to be easy to right-click), not the box round it and its labels."""
-        path = QPainterPath(self.line.p1())
-        path.lineTo(self.line.p2())
         stroker = QPainterPathStroker()
         stroker.setWidth(10)
-        return stroker.createStroke(path)
+        return stroker.createStroke(self.path())
 
     def label_point(self, from_start):
         length = self.line.length()
         if length < 1:
             return self.line.p1()
         # Just outside the device's box (and its hosts badge, which a link going down passes through), along the line
+        # (as it leaves the device, for a bowed one)
         sign = 1 if from_start else -1
         direction = QPointF(self.line.dx() / length * sign, self.line.dy() / length * sign)
+        if self.control is not None:
+            start = self.line.p1() if from_start else self.line.p2()
+            toward = QLineF(start, self.control)
+            if toward.length() >= 1:
+                direction = QPointF(toward.dx() / toward.length(), toward.dy() / toward.length())
         item = self.a_item if from_start else self.b_item
         footprint = item.footprint() if isinstance(item, NodeItem) else [NODE_RECT]
         edge = max(exit_distance(rect, direction) for rect in footprint)
@@ -1290,9 +1328,13 @@ class LinkItem(QGraphicsItem):
         start = self.line.p1() if from_start else self.line.p2()
         return start + direction * distance
 
+    def line_count(self):
+        """How many links it's drawn as standing for: a thick line with "×2" in the middle for more than one."""
+        return len(self.links)
+
     def paint(self, painter, option, widget=None):
         painter.setRenderHint(QPainter.Antialiasing)
-        count = len(self.links)
+        count = self.line_count()
         pen = QPen(QColor(COLORS["muted"]), 3.2 if count > 1 else 1.5)
         if self.vlan_kind is not None:
             pen = QPen(QColor(VLAN_LINK_COLORS[self.vlan_kind]), 4 if count > 1 else 3)
@@ -1316,7 +1358,11 @@ class LinkItem(QGraphicsItem):
             pen = QPen(QColor(color), width)
             pen.setStyle(style)
         painter.setPen(pen)
-        painter.drawLine(self.line)
+        if self.control is not None:
+            painter.setBrush(Qt.NoBrush)
+            painter.drawPath(self.path())
+        else:
+            painter.drawLine(self.line)
         if QStyleOptionGraphicsItem.levelOfDetailFromTransform(painter.worldTransform()) < LABEL_MIN_ZOOM:
             return  # Too small to read: zoom in to see the ports
         font = small_font(0.72)
@@ -1326,7 +1372,8 @@ class LinkItem(QGraphicsItem):
         labels = [(self.label_point(True), self.ports_text(self.a_item), 0 in shut),
                   (self.label_point(False), self.ports_text(self.b_item), 1 in shut)]
         if count > 1:
-            labels.append((self.line.center(), f"×{count}", False))
+            labels.append((self.path().pointAtPercent(0.5) if self.control is not None else self.line.center(),
+                           f"×{count}", False))
         for point, text, closed in labels:
             if not text:
                 continue
@@ -1428,6 +1475,234 @@ class TunnelItem(GapItem):
         painter.drawPath(self.path())
 
 
+class SpokeItem(LinkItem):
+    """A device's spoke to its mesh's hub, standing for its links to the others in the mesh: drawn thin (it's one
+    device's links, not a bundle), red and dashed when one of its own ports on them is err-disabled, faint when one
+    may be gone. Hovering it draws those links; right-click has the links' menu."""
+
+    hub = None  # Its MeshHubItem (None while LinkItem's __init__ places it the first time)
+
+    def __init__(self, hub, member, lines, label_of):
+        """lines: the mesh's LinkItems that touch member (the item drawn for one of the mesh's devices)."""
+        links, ends, errdisabled = [], [], {}
+        for line in lines:
+            side = 0 if line.a_item is member else 1
+            for link, pair in zip(line.links, line.ends):
+                links.append(link)
+                ends.append((pair[1 - side], pair[side]))  # Its own end second: the spoke's member end
+            errdisabled.setdefault(1, []).extend(line.errdisabled.get(side, []))
+        super().__init__(hub, member, links, ends, label_of, {key: texts for key, texts in errdisabled.items() if texts})
+        self.hub = hub
+        self.unseen = any(link.unseen_by for link in links)  # One of them may be gone
+        self.setAcceptHoverEvents(True)
+        self.setZValue(0.5)
+        lines_text = "\n".join(
+            f"{label_of(mine)} {link.port_on(mine)}  —  {label_of(other)} {link.port_on(other)}  ({link_source(link)})"
+            + (f"\n    Not seen by {label_of(link.unseen_by)} since {link.unseen_since[:16].replace('T', ' ')}"
+               if link.unseen_by else "")
+            for link, (other, mine) in zip(links, ends))
+        count = len(links)
+        self.base_tip = (f"{member.label}: {count} link{'' if count == 1 else 's'} in the "
+                         f"{'full' if hub.mesh.full else 'near-full'} mesh\n{lines_text}"
+                         "\nHover to draw them; double-click the hub to draw every link of the mesh.")
+        if self.errdisabled:
+            self.base_tip += "\n" + "\n".join(self.errdisabled[1]) + "\nRight-click > Recover Port..."
+        self.setToolTip(self.base_tip)
+
+    def line_count(self):
+        return 1  # One device's links to several others: not a bundle between two
+
+    def ports_text(self, item):
+        return "" if item is self.hub else super().ports_text(item)
+
+    def update_position(self):
+        if self.hub is None:
+            super().update_position()
+        else:
+            self.hub.place()  # Moving one of its devices moves the hub, and so every spoke
+
+    def place_line(self):
+        super().update_position()
+
+    def hoverEnterEvent(self, event):
+        self.hub.view.set_mesh_hover(self.b_item)
+        super().hoverEnterEvent(event)
+
+    def hoverLeaveEvent(self, event):
+        self.hub.view.set_mesh_hover(None)
+        super().hoverLeaveEvent(event)
+
+
+class MeshGapItem(GapItem):
+    """Two devices of a near-full mesh with no link between them, while it's open: a red dashed line saying "no
+    link", bowed as the mesh's lines are when its devices are in a row."""
+
+    hub = None  # Its MeshHubItem (None while GapItem's __init__ places it the first time)
+    control = None
+
+    def __init__(self, hub, a_item, b_item, note):
+        super().__init__(a_item, b_item, note)
+        self.hub = hub
+        self.update_position()
+
+    def update_position(self):
+        super().update_position()
+        hub = self.hub
+        self.control = bow_point(self.line, hub.pos()) if hub is not None and hub.bow else None
+
+    def path(self):
+        path = QPainterPath(self.line.p1())
+        if self.control is not None:
+            path.quadTo(self.control, self.line.p2())
+        else:
+            path.lineTo(self.line.p2())
+        return path
+
+    def boundingRect(self):
+        return self.path().boundingRect().adjusted(-40, -12, 40, 12)
+
+    def shape(self):
+        stroker = QPainterPathStroker()
+        stroker.setWidth(10)
+        return stroker.createStroke(self.path())
+
+    def paint(self, painter, option, widget=None):
+        painter.setRenderHint(QPainter.Antialiasing)
+        color, width, style = PATH_GAP
+        pen = QPen(QColor(color), width)
+        pen.setStyle(style)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        path = self.path()
+        painter.drawPath(path)
+        font = small_font(0.72, bold=True)
+        metrics = QFontMetrics(font)
+        text = "no link"
+        box = QRectF(0, 0, metrics.horizontalAdvance(text) + 8, metrics.height() + 2)
+        box.moveCenter(path.pointAtPercent(0.5))
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(COLORS["background"]))
+        painter.drawRoundedRect(box, 3, 3)
+        painter.setFont(font)
+        painter.setPen(QColor(color))
+        painter.drawText(box, Qt.AlignCenter, text)
+
+
+class MeshHubItem(QGraphicsItem):
+    """A full (or near-full) mesh drawn as a hub: a diamond in the middle of its devices with the number of them,
+    and a spoke to each, in place of a line between every two. Double-click (or right-click > Show Every Link) draws
+    them all; a device selected, or its spoke hovered, draws just its own."""
+
+    HALF = 15  # Half the diamond's width and height
+
+    def __init__(self, mesh, members, view):
+        super().__init__()
+        self.mesh, self.members, self.view = mesh, members, view
+        self.links = []  # Its spokes add themselves, as a LinkItem does to the things at its ends
+        self.spokes = []
+        self.lines = []  # The LinkItems it folds
+        self.relays = []  # On the L3 view, the point-to-point subnets it folds
+        self.gaps = []  # Lines saying "no link" between members of a near-full mesh, shown while it's open
+        self.bow = False  # Its devices are in a row (or a column): the lines between them bow out toward it
+        self.setZValue(1.6)
+        label = self.member_label
+        tip = [mesh.summary(), ", ".join(label(key) for key in mesh.members)]
+        if mesh.missing:
+            tip.append(mesh.missing_text(label))
+        tip.append("Double-click to draw every link (and again to fold them back). Select a device, or hover its "
+                   "spoke, to draw just its links.")
+        self.setToolTip("\n".join(tip))
+
+    def member_label(self, key):
+        item = next((item for item in self.members if self.view.item_key(item) == key), None)
+        return item.label if item is not None else key
+
+    @property
+    def expanded(self):
+        return self.mesh.key in self.view.expanded_meshes
+
+    def center(self):
+        return self.pos()
+
+    def place(self):
+        """In the middle of its devices (or off to the side of them, when they're in a row: mesh.hub_point), with its
+        spokes to them."""
+        others = []  # Where their other links go
+        for member in self.members:
+            for line in member.links:
+                if line.mesh_hub is self or isinstance(line, SpokeItem):
+                    continue
+                other = line.b_item if line.a_item is member else line.a_item
+                if other not in self.members and other not in self.relays:
+                    center = other.center()
+                    others.append((center.x(), center.y()))
+        points = [(point.x(), point.y()) for point in (item.center() for item in self.members)]
+        x, y = mesh_module.hub_point(points, others)
+        self.setPos(x, y)
+        self.bow = mesh_module.in_line(points)
+        for spoke in self.spokes:
+            spoke.place_line()
+        for line in self.lines + self.gaps:
+            line.update_position()
+
+    def label_text(self):
+        text = "Mesh" if self.mesh.full else "Near-full mesh"
+        if self.mesh.missing:
+            text += f" · {len(self.mesh.missing)} missing"
+        return text
+
+    def diamond(self):
+        half = self.HALF
+        return QPolygonF([QPointF(0, -half), QPointF(half, 0), QPointF(0, half), QPointF(-half, 0)])
+
+    def label_rect(self):
+        font = small_font(0.72, bold=True)
+        width = QFontMetrics(font).horizontalAdvance(self.label_text()) + 10
+        return QRectF(-width / 2, self.HALF + 3, width, QFontMetrics(font).height() + 2)
+
+    def boundingRect(self):
+        return QRectF(-self.HALF - 3, -self.HALF - 3, 2 * self.HALF + 6, 2 * self.HALF + 6).united(
+            self.label_rect()).adjusted(-2, -2, 2, 2)
+
+    def shape(self):
+        path = QPainterPath()
+        path.addPolygon(self.diamond())
+        path.addRect(self.label_rect())
+        return path
+
+    def paint(self, painter, option, widget=None):
+        painter.setRenderHint(QPainter.Antialiasing)
+        warn = bool(self.mesh.missing)
+        color = QColor(COLORS["warning"] if warn else COLORS["link"])
+        pen = QPen(color, 2)
+        if self.expanded:
+            pen.setStyle(Qt.DashLine)  # Open: its links are drawn
+        painter.setPen(pen)
+        painter.setBrush(QColor(COLORS["panel"]))
+        painter.drawPolygon(self.diamond())
+        font = small_font(0.8, bold=True)
+        painter.setFont(font)
+        painter.setPen(QColor(COLORS["text"]))
+        painter.drawText(QRectF(-self.HALF, -self.HALF, 2 * self.HALF, 2 * self.HALF), Qt.AlignCenter,
+                         str(len(self.mesh.members)))
+        if QStyleOptionGraphicsItem.levelOfDetailFromTransform(painter.worldTransform()) < LABEL_MIN_ZOOM:
+            return
+        box = self.label_rect()
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(COLORS["background"]))
+        painter.drawRoundedRect(box, 3, 3)
+        painter.setFont(small_font(0.72, bold=True))
+        painter.setPen(QColor(COLORS["warning"] if warn else COLORS["muted"]))
+        painter.drawText(box, Qt.AlignCenter, self.label_text())
+
+    def mousePressEvent(self, event):
+        event.accept()  # So the double-click comes here
+
+    def mouseDoubleClickEvent(self, event):
+        self.view.toggle_mesh(self.mesh.key)
+        event.accept()
+
+
 class MapView(QGraphicsView):
     selection_changed = pyqtSignal(object)  # ("device", key), ("node", key), ("port", key, port) or None
     positions_changed = pyqtSignal()
@@ -1438,6 +1713,7 @@ class MapView(QGraphicsView):
     devices_dropped = pyqtSignal(object)  # {device key: group key, or "" for none} after a drag in or out of one
     background_context_requested = pyqtSignal(object, object)  # Scene position, global position
     link_context_requested = pyqtSignal(object, object)  # [Link] the line stands for, global position
+    mesh_context_requested = pyqtSignal(str, object, object)  # A mesh's key, its device keys, global position
     link_drawn = pyqtSignal(str, str)  # Drawing a link by hand: from device key, to device key
     device_picked = pyqtSignal(str)  # Picking devices one after another (Carry VLAN's Pick on Map): one clicked
     picking_stopped = pyqtSignal()
@@ -1489,7 +1765,17 @@ class MapView(QGraphicsView):
         self.pick_anchor = None  # While picking: the device a rubber line goes from to the mouse (the last picked)
         self.pick_rubber = None  # That line
         self.pick_mouse = None  # Where the mouse is (scene)
+        self.mesh_hubs = True  # Full meshes drawn as hubs (Show Full Meshes as Hubs)
+        self.expanded_meshes = set()  # Keys of the meshes opened to draw every link (kept across redraws)
+        self.meshes = []  # The netmap.mesh.Meshes drawn as hubs now (keys as item_key gives them)
+        self.reset_mesh_items()
         self.scene().selectionChanged.connect(self.on_selection_changed)
+
+    def reset_mesh_items(self):
+        """Forget the hubs, spokes and folded subnets (the scene they were in is gone, or they're about to be)."""
+        self.hub_items, self.spoke_items, self.mesh_gaps, self.mesh_relays = [], [], [], []
+        self.mesh_hover = None  # The item whose spoke the mouse is over
+        self.folding = False
 
     def set_map(self, network_map, positions):
         self.cancel_drawing()
@@ -1502,6 +1788,7 @@ class MapView(QGraphicsView):
         self.overlay = None  # Or shows its overlay again
         self.path_overlay = None  # And Carry VLAN draws its path again
         self.gap_items, self.tunnel_items, self.pick_rubber = [], [], None  # Gone with the scene
+        self.reset_mesh_items()
         self.network_map, self.links = network_map, network_map.links
         self.groups_suspended = True
         for key, device in network_map.devices.items():
@@ -1524,6 +1811,7 @@ class MapView(QGraphicsView):
         self.overlay = None  # Or shows its overlay again
         self.path_overlay = None  # And Carry VLAN draws its path again
         self.gap_items, self.tunnel_items, self.pick_rubber = [], [], None  # Gone with the scene
+        self.reset_mesh_items()
         self.network_map, self.links, self.last_found = None, [], None
         self.update_scene_rect()
 
@@ -1538,6 +1826,7 @@ class MapView(QGraphicsView):
         self.overlay = None  # Or shows its overlay again
         self.path_overlay = None  # And Carry VLAN draws its path again
         self.gap_items, self.tunnel_items, self.pick_rubber = [], [], None  # Gone with the scene
+        self.reset_mesh_items()
         self.network_map, self.links = None, links
         for key, node in nodes.items():
             item = DeviceItem(node.device, {}, self) if node.device is not None else SimpleNodeItem(node, self)
@@ -1573,8 +1862,148 @@ class MapView(QGraphicsView):
                             self.errdisabled_ends(links, ends))
             self.scene().addItem(item)
             self.link_items.append(item)
+        self.build_meshes()
         if self.vlan_focus is not None or self.overlay is not None or self.path_overlay is not None:
-            self.refresh_overlays()  # The new lines show it too
+            self.refresh_overlays()  # The new lines show it too (and which of a mesh's links that draws)
+        else:
+            self.refresh_mesh_folds()
+
+    # ----------------------------------------------------------------- Full meshes
+
+    @staticmethod
+    def item_key(item):
+        """A key for what's drawn for a device: its own, or a collapsed group's (GROUP_BOX and the group's key)."""
+        return GROUP_BOX + item.key if isinstance(item, GroupItem) else item.key
+
+    def build_meshes(self):
+        """Find the full (and near-full) meshes among what's drawn, and draw each as a hub with a spoke to each of its
+        devices, folding the lines between them (and on the L3 view, the point-to-point subnets joining them)."""
+        for item in self.hub_items + self.spoke_items + self.mesh_gaps:
+            if item.scene() is not None:
+                item.scene().removeItem(item)
+        for relay in self.mesh_relays:
+            relay.mesh_hub = None
+            relay.setVisible(True)
+        self.reset_mesh_items()
+        self.meshes = []
+        if not self.mesh_hubs or not self.link_items:
+            return
+        shown = {}
+        for line in self.link_items:
+            for item in (line.a_item, line.b_item):
+                shown[self.item_key(item)] = item
+
+        def relay(key):
+            item = shown[key]
+            return isinstance(item, SimpleNodeItem) and item.node.kind == SUBNET
+
+        self.meshes = mesh_module.find(list(shown), [(self.item_key(line.a_item), self.item_key(line.b_item))
+                                                     for line in self.link_items], relay)
+        if not self.meshes:
+            return
+        hub_of = {}
+        for mesh in self.meshes:
+            hub = MeshHubItem(mesh, [shown[key] for key in mesh.members], self)
+            hub.relays = [shown[key] for key in mesh.relays]
+            for key in mesh.members:
+                hub_of[key] = hub
+            for key in mesh.relays:
+                hub_of[key] = hub
+                shown[key].mesh_hub = hub
+            self.mesh_relays += hub.relays
+            self.hub_items.append(hub)
+        for line in self.link_items:
+            ends = [self.item_key(line.a_item), self.item_key(line.b_item)]
+            hub = hub_of.get(ends[0])
+            if hub is None or hub_of.get(ends[1]) is not hub:
+                continue
+            members = [key in hub.mesh.members for key in ends]
+            if all(members):
+                pair = ends
+            elif any(members):  # A device and one of the mesh's subnets: the pair the subnet joins
+                pair = hub.mesh.relays[ends[members.index(False)]]
+            else:
+                continue
+            line.mesh_hub, line.mesh_pair = hub, tuple(shown[key] for key in pair)
+            hub.lines.append(line)
+        label_of = lambda key: self.items_by_key[key].label  # noqa: E731
+        for hub in self.hub_items:
+            for member in hub.members:
+                spoke = SpokeItem(hub, member, [line for line in hub.lines if member in (line.a_item, line.b_item)],
+                                  label_of)
+                self.scene().addItem(spoke)
+                hub.spokes.append(spoke)
+                self.spoke_items.append(spoke)
+            for a, b in hub.mesh.missing:
+                gap = MeshGapItem(hub, shown[a], shown[b], f"No link between {shown[a].label} and "
+                                                           f"{shown[b].label}: the rest of the mesh has every link")
+                gap.setVisible(False)
+                self.scene().addItem(gap)
+                hub.gaps.append(gap)
+                self.mesh_gaps.append(gap)
+            hub.place()
+            self.scene().addItem(hub)
+
+    def refresh_mesh_folds(self):
+        """Draw which of the meshes' links are wanted: all of an open mesh's; those of the devices selected or whose
+        spoke the mouse is over; and those a VLAN highlighted, an overlay or Carry VLAN's path marks."""
+        if self.folding or not self.hub_items:
+            return
+        self.folding = True  # Hiding a subnet that's selected changes the selection, which comes back here
+        try:
+            try:
+                focus = {item for item in self.scene().selectedItems() if isinstance(item, (NodeItem, GroupItem))}
+            except RuntimeError:  # Scene being torn down
+                return
+            if self.mesh_hover is not None:
+                focus.add(self.mesh_hover)
+            faded = self.vlan_focus is not None or self.path_overlay is not None or \
+                (self.overlay is not None and self.overlay.fade)
+            for hub in self.hub_items:
+                opened = hub.expanded
+                lit_relays = set()
+                for line in hub.lines:
+                    relay = next((item for item in (line.a_item, line.b_item) if item in hub.relays), None)
+                    lit = (opened or line.vlan_kind is not None or line.mark is not None or line.path_kind is not None
+                           or any(item in focus for item in line.mesh_pair) or (relay is not None and relay in focus))
+                    line.setVisible(lit)
+                    if lit and relay is not None:
+                        lit_relays.add(relay)
+                for relay in hub.relays:
+                    relay.setVisible(relay in lit_relays)
+                for spoke in hub.spokes:
+                    spoke.setVisible(not opened)
+                    spoke.setOpacity(FADED if faded else 1.0)
+                for gap in hub.gaps:
+                    gap.setVisible(opened)
+                hub.setOpacity(FADED if faded else 1.0)
+                hub.update()
+        finally:
+            self.folding = False
+
+    def set_mesh_hover(self, item):
+        if item is not self.mesh_hover:
+            self.mesh_hover = item
+            self.refresh_mesh_folds()
+
+    def toggle_mesh(self, key, opened=None):
+        """Open a mesh to draw every link of it (or fold them back into its hub)."""
+        opened = key not in self.expanded_meshes if opened is None else opened
+        if opened:
+            self.expanded_meshes.add(key)
+        else:
+            self.expanded_meshes.discard(key)
+        self.refresh_mesh_folds()
+
+    def set_mesh_hubs(self, on):
+        """Draw full meshes as hubs, or every link of them as it is."""
+        if bool(on) != self.mesh_hubs:
+            self.mesh_hubs = bool(on)
+            self.rebuild_links()
+
+    def mesh_of(self, key):
+        """The Mesh drawn as a hub with this key, or None."""
+        return next((mesh for mesh in self.meshes if mesh.key == key), None)
 
     def errdisabled_ends(self, links, ends):
         """For a LinkItem: {side: [what to say of each err-disabled port]} of its links' ends (0: the first item's)."""
@@ -1669,8 +2098,11 @@ class MapView(QGraphicsView):
             item.update_rect(propagate=False)
 
     def reveal(self, key):
-        """Expand the collapsed groups hiding a device. Returns True if any were."""
+        """Expand the collapsed groups hiding a device (or open the mesh a subnet is folded into). Returns True if any
+        groups were."""
         item = self.items_by_key.get(key)
+        if item is not None and item.mesh_hub is not None and not item.isVisible():
+            self.toggle_mesh(item.mesh_hub.mesh.key, True)
         group = item.group_item if item is not None else None
         opened = False
         while group is not None:
@@ -1978,6 +2410,7 @@ class MapView(QGraphicsView):
             item.setOpacity(1.0 if not members or any(member.opacity() == 1.0 for member in members) else FADED)
         self.draw_extra_lines()
         self.apply_path_overlay()
+        self.refresh_mesh_folds()
 
     def set_map_tunnels(self, lines):
         """Show Tunnels: the map's tunnels ([(device key, device key, state, what to say)]; [] for none), drawn as
@@ -2436,6 +2869,7 @@ class MapView(QGraphicsView):
             selected = self.scene().selectedItems()
         except RuntimeError:  # Scene being torn down
             return
+        self.refresh_mesh_folds()  # A device selected in a mesh: its links drawn
         boxes = [item for item in selected if isinstance(item, (NodeItem, GroupItem))]
         if not selected:
             self.selection_changed.emit(None)
@@ -2460,6 +2894,10 @@ class MapView(QGraphicsView):
             event.accept()
             return
         item = self.itemAt(event.pos())
+        if isinstance(item, MeshHubItem):
+            self.mesh_context_requested.emit(item.mesh.key, [member.key for member in item.members
+                                                             if isinstance(member, NodeItem)], event.globalPos())
+            return
         if isinstance(item, LinkItem):
             self.link_context_requested.emit(list(item.links), event.globalPos())
             return
