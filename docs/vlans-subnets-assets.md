@@ -9,7 +9,7 @@ These Network Management pages sit beside [IP Addresses](ipam-and-tribe.md) and 
 - [Carry VLAN](#carry-vlan)
 - [Subnet Placement](#subnet-placement)
 - [Assets](#assets)
-- [The pages and the map together](#the-pages-and-the-map-together)
+- [The pages and the map together](#pages-and-the-map)
 
 ## VLANs
 
@@ -23,7 +23,7 @@ A domain is where VLAN numbers are unique: a VTP domain, or a site's switches.
 - A domain can belong to one IPAM network, whose subnets its VLANs carry.
 - A domain can have ranges set aside (100-199 for users, say), which **Next Free** picks from.
 
-### IPAM stays as it is
+### IPAM is not changed
 
 A VLAN names its subnets by CIDR, in its domain's network. Nothing is written to the subnets, so the IP Addresses page and its workbook export don't change.
 
@@ -121,7 +121,7 @@ Whether B will reach the VLAN's gateway (an SVI or a subinterface on the map) is
 
 ### Send
 
-- **Send** on each switch's row types into a connected terminal session, or **Open Session to** the switch (its saved SSH session, else its saved Telnet one), a line at a time after you say yes, at the enable prompt.
+- **Send** on each switch's row types into a connected terminal session, or **Open Session to** the switch (its saved SSH session, else its saved Telnet one), a line at a time after you say yes, at the enable prompt. **Send Directly over SSH (No Terminal Window)** at the top of the same menu sends that one switch its lines without opening a session.
 - **Send All over SSH** sends each switch its lines in order, stopping at the first that refuses them.
 - **Send Undo**, or **Undo Sent over SSH**, takes it back out.
 - **Copy** and **Export All...** give you every switch's configuration and undo.
@@ -147,7 +147,7 @@ An *advertised* subnet (one other routers have a route to) can be in only one pl
 
 **Subnet Placement** checks this for an IPAM network against the map open on the Network Map page.
 
-### Each subnet shows
+### Subnet details
 
 Per VRF:
 
@@ -157,7 +157,7 @@ Per VRF:
 
 Routers on it the map couldn't read are noted. A subnet only covered by a summary counts as local, with the summary noted.
 
-### What's wrong
+### Problems found
 
 - an advertised subnet in two places
 - routers reaching it in different places
@@ -219,7 +219,7 @@ An Aruba wireless controller gives its own details and those of all its access p
 
 The map's device details and Devices table show the serial and software too.
 
-### Kept in step by itself
+### Automatic updates
 
 With **Bring in after each crawl** ticked (the default), each crawl, Crawl from Here and Read Hardware Again brings what it found into the list:
 
@@ -227,7 +227,7 @@ With **Bring in after each crawl** ticked (the default), each crawl, Crawl from 
 - A device under another hostname, or running other software, is changed. Renames and upgrades go in its history.
 - Where a hostname, stack member or slot now has a **different serial number**, the old hardware is marked **Replaced**, pointing at the new one. The new one keeps its location and owner, not its asset tag.
 
-Some things wait for you:
+These wait for your review:
 
 - Changes that might undo what was said by hand wait for **Review the Crawl's Hardware**.
 - A serial number found on two devices (lab images often share one) is pointed out, never brought in.
@@ -313,7 +313,7 @@ The **Problems** column (and **Show** > With problems) points out:
 
 Like VLANs, the tribe's asset list is shared through the IPAM server and can be changed offline. Changes wait until the server is back. **Review Refused Asset Changes** lists any someone else beat, because they changed that asset first or recorded its serial number. The server needs to be on the same version of NOMAD (**Update Service**). Local is this computer's own list.
 
-## The pages and the map together
+## Pages and the map
 
 - **One network at a time:** choosing a network on IP Addresses, VLANs (a domain of it) or Subnet Placement chooses it on the others. Opening a map of a network chooses that network.
 - **A map is of one IPAM network:** **IPAM Network...** (on the map's bar or Map menu) says which, suggesting the one holding most of the map's subnets. It's saved with the map and shared with a tribe map, so [use a tribe network for a tribe map](ipam-and-tribe.md#use-a-tribe-network-for-a-tribe-map). VLANs and Subnet Placement only check a network against a map of it.
@@ -354,7 +354,7 @@ To record several devices at once, select them on the map, right-click one of th
 
 Tick what to record, change any name or description first, then click **Record Ticked**. Nothing is written before that. Tribe networks take them offline too. The map must be tied to its IPAM network first.
 
-### What IP Addresses shows
+### On the IP Addresses page
 
 The **On Map** column on the IP Addresses page shows where the open map has each address. An address the map has but IPAM doesn't is shown in amber.
 
@@ -367,9 +367,9 @@ Select several addresses to record them all with **Record N from Map**.
 
 On the selected subnet's line above the addresses, it shows the subnet's role, its linked VLANs, whether Subnet Placement finds anything wrong, and how many places the map has it in, each a link to that page. None of it is written to IPAM, so exports are unchanged.
 
-### Links everywhere
+### Links between pages
 
-| From | You can reach |
+| From | Links to |
 | --- | --- |
 | A subnet's right-click (IP Addresses) | Its VLANs, its placement, it on the map |
 | An address's right-click | The device that has it, or the switch a host with it is on |

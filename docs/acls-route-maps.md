@@ -8,7 +8,7 @@ It's built so a change can't leave a device without its ACL or lock you out of i
 
 **On this page**
 
-- [How it works](#how-it-works)
+- [How it works](#workflow)
 - [Read a device](#read-a-device)
 - [Edit ACLs](#edit-acls)
 - [Checks](#checks)
@@ -18,7 +18,7 @@ It's built so a change can't leave a device without its ACL or lock you out of i
 - [Library and history](#library-and-history)
 - [Prefix lists and route maps](#prefix-lists-and-route-maps)
 
-## How it works
+## Workflow
 
 1. **Read** the devices.
 2. **Edit** ACLs, prefix lists or route maps. Nothing goes to the device yet.
@@ -33,7 +33,7 @@ It's built so a change can't leave a device without its ACL or lock you out of i
 
 NOMAD logs in over SSH (each device's saved session, or the login chosen; the enable password when it logs in at >) and reads its running-config, `show ip access-lists` and `show ipv6 access-list`.
 
-You get:
+NOMAD reads:
 
 - every ACL: IPv4 standard and extended, named and numbered, and IPv6
 - object groups and time ranges
@@ -97,7 +97,7 @@ Give a source, destination, protocol, ports (or ICMP message), TCP flags and a t
 
 Rules are changed by sequence number. The ACL is never deleted and typed in again.
 
-| Change | How it's sent |
+| Change | Sent as |
 | --- | --- |
 | Added | Goes in at a free number between its neighbors |
 | Changed | Goes in at a new number before the old one is taken out, so there's never a moment without it |
@@ -130,7 +130,7 @@ With **unless I click Confirm**, you check things yourself first. The device wai
 
 | If this happens | Then |
 | --- | --- |
-| A line is refused, or the new login fails | NOMAD sends `configure revert now` straight away |
+| A line is refused, or the new login fails | NOMAD sends `configure revert now` right away |
 | NOMAD can't even do that | The device reverts when the time's up |
 | The device has no archive path | NOMAD sets `archive` / `path` on its flash, and says so |
 
@@ -160,7 +160,7 @@ The same page reads, edits and sends a device's IPv4 and IPv6 **prefix lists** a
 
 A change touching an ACL, the prefix list a route map matches and the route map goes out together, in the right order.
 
-### What's read
+### Data read from the device
 
 - every prefix list, with its description and how many routes each entry matched (`show ip prefix-list detail`)
 - every route map: each entry's description, match and set lines and continue, and policy routing counts (`show route-map`)
@@ -195,7 +195,7 @@ IOS warns about that last kind and acts as if there were no match lines, so NOMA
 
 Give a prefix, plus for a route map a next hop, AS path, communities, tag, metric and local preference. It says which entry takes it, permit or deny, following continue, and what the route map sets. It tests the list or map as it will be once sent, and shows what the device does now if that's different. AS-path and community lists are matched the way IOS does (`_` and all).
 
-### How changes go
+### How changes are sent
 
 **Prefix lists:**
 

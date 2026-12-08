@@ -7,13 +7,13 @@ The **VPNs** page (under Network Management) builds and edits VPNs between Cisco
 **On this page**
 
 - [Kinds of VPN](#kinds-of-vpn)
-- [Read what's there](#read-whats-there)
+- [Read what's there](#read-existing-vpns)
 - [Build a VPN](#build-a-vpn)
 - [One side only](#one-side-only)
 - [Templates](#templates)
 - [Edit or remove a VPN](#edit-or-remove-a-vpn)
 - [Checks](#checks)
-- [Send it](#send-it)
+- [Send it](#send-the-configuration)
 - [Certificates](#certificates)
 - [Status](#status)
 - [Library and history](#library-and-history)
@@ -30,7 +30,7 @@ The **VPNs** page (under Network Management) builds and edits VPNs between Cisco
 
 DMVPN comes as phase 1 (hub and spoke), phase 2 and phase 3 (spokes build tunnels to each other as needed; phase 3 with NHRP redirect and shortcut), with one hub or two. A second cloud (two hubs' WAN links, or a dual-homed hub) is a second DMVPN: spokes with two multipoint tunnels on one WAN interface get tunnel keys.
 
-## Read what's there
+## Read existing VPNs
 
 1. Pick routers on the left: the open Network Map's routers and switches, saved SSH sessions, or **Add Address...**
 2. Click **Read**.
@@ -51,7 +51,7 @@ A VPN whose far end wasn't read shows that end as an address. Its own side can s
 
 Click **New VPN...** and give a name, the kind and the routers, with each one's role in a DMVPN.
 
-### What NOMAD fills in
+### Filled in by NOMAD
 
 - each router's WAN interface (the one toward the others)
 - a tunnel number free on all of them
@@ -59,7 +59,7 @@ Click **New VPN...** and give a name, the kind and the routers, with each one's 
 - the tunnel addresses
 - a random 24-character key
 
-### What you add
+### Filled in by you
 
 - each router's **LANs** (Edit..., or picked from its interfaces)
 - **Reached At**, for a router behind NAT. The others use that address, and its own stays its IKE identity.
@@ -150,7 +150,7 @@ NOMAD looks for what would stop it working or make it unsafe:
 - certificates missing, or a clock not kept by NTP
 - this PC being inside a LAN the VPN carries
 
-## Send it
+## Send the configuration
 
 **Changes** shows each router's lines (or **Every router**) and what undoes them. Keys stay hidden unless **Show keys** is ticked.
 
@@ -173,7 +173,7 @@ Only then does it confirm the change on every router from new logins. Or, with *
 
 If any router refuses a line, or any check fails, every router is put back (`configure revert now`), and NOMAD says why.
 
-After a confirmed change to the crypto of a VPN that was up, **Clear Sessions Now...** offers `clear crypto session remote ...`, so the new settings take effect straight away.
+After a confirmed change to the crypto of a VPN that was up, **Clear Sessions Now...** offers `clear crypto session remote ...`, so the new settings take effect right away.
 
 **Send to Session** types a router's lines into a terminal session instead.
 

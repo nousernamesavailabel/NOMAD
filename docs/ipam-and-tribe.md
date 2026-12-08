@@ -138,9 +138,9 @@ The laptop keeps a copy of the tribe's networks and history, so lookups work off
 
 **Disconnect from the Tribe** in Tribe Management is the only place to leave. It forgets the key and the copies of the tribe's networks and maps.
 
-### What the tribe shares
+### Shared data
 
-| What | How it gets shared | While the server can't be reached |
+| Data | How it is shared | When the server can't be reached |
 | --- | --- | --- |
 | Networks | Created on the server, or shared from a laptop with a map | Read only |
 | Subnets | Added to a tribe network | Read only |
@@ -254,9 +254,9 @@ Tribe maps shared by older versions of NOMAD may have a link to a Local network.
 
 If you move a map's subnets from a Local network into a tribe network, select the tribe network under **IPAM Network...** yourself. Only sharing the whole network updates the link for you.
 
-### What the link gives you
+### Map and IPAM features
 
-| Where | What you get |
+| Location | Feature |
 | --- | --- |
 | Hosts tab on the map | An **IPAM** column: in IPAM with its name, not in IPAM, or IPAM has another MAC address |
 | Logical view of the map | Each subnet's IPAM name and role, and an outline when Subnet Placement finds a problem |
@@ -266,9 +266,9 @@ If you move a map's subnets from a Local network into a tribe network, select th
 | **VLANs** and **Subnet Placement** pages | The network's plan checked against what the map found |
 | Watch log on the map | New hosts and subnets the network doesn't have |
 
-Choosing the network on one page chooses it on the others, and opening the map chooses its network. For more, see [The pages and the map together](vlans-subnets-assets.md#the-pages-and-the-map-together).
+Choosing the network on one page chooses it on the others, and opening the map chooses its network. For more, see [The pages and the map together](vlans-subnets-assets.md#pages-and-the-map).
 
-### Good to know
+### Notes
 
 - **Nothing from the map reaches IPAM on its own.** Crawling, watching and the Map Watcher service don't change IPAM. Addresses are only saved when someone clicks **Record Ticked** under **Record in IPAM...**, or **Record from Map** on the IP Addresses page.
 - **Record in IPAM works offline** for tribe networks. The addresses wait as pending, like any other offline change.

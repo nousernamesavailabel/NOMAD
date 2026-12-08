@@ -6,14 +6,14 @@ A single Windows application to configure local network settings, troubleshoot n
 
 ![The Network Map page](docs/screenshots/network-map.png)
 
-- **Works offline.** Tests only talk to the hosts you give them, and the MAC vendor list is built in.
-- **One exe, nothing to install.** Run it from anywhere.
-- **Safe changes.** New IP settings revert unless you confirm within 15 seconds. ACL and VPN changes go in with a revert timer.
-- **Made for teams.** Share IP addresses, VLANs, assets and maps with your *tribe* through a server, and keep working when it can't be reached.
+- NOMAD works offline. Tests only contact the hosts you enter, and the MAC vendor list is built in.
+- NOMAD is a single exe with nothing to install, so you can run it from any folder.
+- New IP settings revert unless you confirm them within 15 seconds. ACL and VPN changes are sent with a revert timer.
+- Your team (the *tribe*) can share IP addresses, VLANs, assets and maps through a server. NOMAD keeps working when the server can't be reached.
 
 *Formerly NIC Manager, with the RADAR subnet sweep and the Latenct latency monitor built in.*
 
-**Jump to:** [Quick start](#quick-start) · [What's in it](#whats-in-it) · [Guides](#guides) · [What it works with](#what-it-works-with) · [Good to know](#good-to-know) · [Build from source](#build-from-source)
+**Jump to:** [Quick start](#quick-start) · [Functions](#functions) · [Guides](#guides) · [Supported Devices](#supported-devices) · [Additional Information](#additional-information) · [Build from source](#build-from-source)
 
 ## Quick start
 
@@ -30,7 +30,7 @@ Windows may warn about an app it doesn't recognize, because the exe isn't code-s
 2. Press **Ctrl+K** and type what you want, such as "ping" or "file transfer", to open a tool.
 3. Right-click a tool to pin it to the **favorites rail** on the left.
 
-NOMAD starts without administrator rights, so viewing and testing work straight away. When a change needs them, it offers to restart as administrator.
+NOMAD starts without administrator rights, so viewing and testing work right away. When a change needs them, it offers to restart as administrator.
 
 To simplify operations, check the "Always start as administrator" box at the top of the screen.
 
@@ -117,13 +117,13 @@ Sharing a map only shares its IPAM data if you choose to in step 3. That step is
 
 For more, see [Maps and IPAM together](docs/ipam-and-tribe.md#maps-and-ipam-together).
 
-## What's in it
+## Functions
 
 For more on each page, see [All pages](docs/pages.md).
 
 ### This Computer
 
-| Page | What it does |
+| Page | Function |
 | --- | --- |
 | **Interfaces** | Adapter status; DHCP or static IP, DNS, MTU; saved profiles |
 | **Routing Table** | View, filter, add and edit routes |
@@ -133,7 +133,7 @@ For more on each page, see [All pages](docs/pages.md).
 
 ### Connect & Transfer
 
-| Page | What it does |
+| Page | Function |
 | --- | --- |
 | **Terminal** | SSH, Telnet, serial and raw TCP in tabs and tiles |
 | **SCP** | A WinSCP-style file manager |
@@ -143,7 +143,7 @@ For more on each page, see [All pages](docs/pages.md).
 
 ### Discover
 
-| Page | What it does |
+| Page | Function |
 | --- | --- |
 | **Sweep** | Find every host on a subnet |
 | **Switch Port** | Which switch, port and VLAN you're plugged into |
@@ -153,11 +153,11 @@ For more on each page, see [All pages](docs/pages.md).
 
 ### Diagnostics
 
-| Page | What it does |
+| Page | Function |
 | --- | --- |
 | **Ping** | Ping with a running summary |
 | **Latency** | Watch several hosts with gauges and graphs |
-| **Traceroute** | MTR-style loss and latency, showing where loss really starts |
+| **Traceroute** | MTR-style loss and latency, showing the hop where loss starts |
 | **MTU** | Find the largest MTU that gets through |
 | **Ports** | Open, closed or filtered |
 | **iperf** | Bandwidth tests with a built-in iperf3-compatible client and server |
@@ -167,12 +167,12 @@ For more on each page, see [All pages](docs/pages.md).
 
 ### Network Management
 
-| Page | What it does |
+| Page | Function |
 | --- | --- |
 | **Network Map** | Crawl and draw your network over SNMP, then monitor and watch it |
 | **IP Addresses** | IPAM for several separate networks, shared and offline |
 | **VLANs** | Each domain's VLANs and the subnets they carry |
-| **Subnet Placement** | Where each subnet should be, and where it really is |
+| **Subnet Placement** | Where each subnet should be, and where the map finds it |
 | **SNMP Config** | Build the switch configuration NOMAD needs, and send it |
 | **NetFlow Config** | Build the router configuration that sends flows to NOMAD, and send it |
 | **ACLs & Route Maps** | Read, edit, test and safely send ACLs, prefix lists and route maps |
@@ -182,24 +182,24 @@ For more on each page, see [All pages](docs/pages.md).
 
 ### Capture & Logs
 
-| Page | What it does |
+| Page | Function |
 | --- | --- |
 | **Packet Capture** | Capture with Windows' pktmon, and a Wireshark-style viewer |
-| **Port Mirroring** | SPAN, RSPAN or ERSPAN in a click, removed on a timer |
+| **Port Mirroring** | SPAN, RSPAN or ERSPAN, removed on a timer |
 | **Syslog** | Receive syslog, colored and filterable, or keep it all with the Syslog Collector service |
 | **NetFlow** | Top talkers, applications and live rate on each router interface |
 | **Traffic Graphs** | Any switch, router or firewall port's traffic over time, from SNMP |
 
 ### Utilities
 
-| Page | What it does |
+| Page | Function |
 | --- | --- |
 | **Subnet Calculator** | IPv4 and IPv6 ranges, and splitting networks |
 | **Editor** | Edit and compare configs, the config archive, scheduled backups and standards |
 
 ## Guides
 
-| Guide | Covers |
+| Guide | Topics |
 | --- | --- |
 | [All pages](docs/pages.md) | Getting around, and what each page does |
 | [Services and firewall](docs/services.md) | Installing NOMAD's services, and checking its Windows Firewall rules |
@@ -220,11 +220,11 @@ For more on each page, see [All pages](docs/pages.md).
 
 See what changed in each version in the [changelog](CHANGELOG.md), or under **Help** > **What's New...** in the app.
 
-## What it works with
+## Supported Devices
 
-The diagnostics, Terminal, SCP and IPAM work with anything. Features that read or change devices need these:
+The diagnostics, Terminal, SCP and IPAM work with any device. Features that read or change device settings support these devices:
 
-| Feature | Works with |
+| Feature | Supported devices |
 | --- | --- |
 | Network Map | Devices answering SNMP with CDP or LLDP: Cisco, Palo Alto (LLDP), Aruba ArubaOS 8 controllers, pfSense |
 | MAC Finder over SSH | Cisco IOS, IOS XE and NX-OS |
@@ -237,7 +237,7 @@ The diagnostics, Terminal, SCP and IPAM work with anything. Features that read o
 | NetFlow | NetFlow v5, v9 and IPFIX (Cisco Flexible NetFlow) |
 | Ansible Inventory | Cisco IOS / IOS XE, NX-OS, IOS XR and ASA, Palo Alto PAN-OS, Juniper Junos, Arista EOS, Fortinet FortiOS, Linux / Unix servers |
 
-## Good to know
+## Additional Information
 
 ### Requirements
 
@@ -252,11 +252,11 @@ The diagnostics, Terminal, SCP and IPAM work with anything. Features that read o
 
 ### Safe adapter changes
 
-New IP settings, and disabling an adapter, revert on their own unless you confirm within 15 seconds. So a change that cuts off your remote session undoes itself.
+New IP settings, and disabling an adapter, revert unless you confirm within 15 seconds. If a change cuts off your remote session, it is undone automatically.
 
-### Where things are kept
+### File locations
 
-| What | Where |
+| Data | Location |
 | --- | --- |
 | Terminal sessions and SSH host keys | `%APPDATA%\NOMAD\sessions.json`, `known_hosts` |
 | Interface profiles | `%APPDATA%\NOMAD\profiles.json` |
@@ -275,7 +275,7 @@ New IP settings, and disabling an adapter, revert on their own unless you confir
 
 The first time NOMAD runs, it moves over the folders and settings from NIC Manager.
 
-### More
+### Other features
 
 - **Diagnostics report:** **Tools** > **Run Diagnostics Report...** (Ctrl+R) checks the adapter, gateway, DNS, internet access, route, path MTU and ARP table in about half a minute. It saves the findings as a web page to attach to a ticket.
 - **One copy at a time:** opening NOMAD again brings the open copy to the front. It asks first if the open one is another version, or lacks administrator rights this one has.

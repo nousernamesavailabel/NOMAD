@@ -9,6 +9,8 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 - **Fixed:** on the Network Map, devices next to a switch's open hosts can be clicked again, and so can the background to drag the map.
 - **Changed:** a switch's hosts float over the map, beside or under the switch where they don't cover anything, and opening them never makes building boxes overlap. **Re-arrange** keeps them open and leaves room for them.
 - **Changed:** the README and guides are brought up to date, with every screenshot retaken and new ones of the Hardware tab and the Editor's Compare.
+- **Changed:** the README and guides use plainer headings, such as **Functions** and **Supported Devices**, and the Network Map guide's Overlays table is shown whole again.
+- **Changed:** Carry VLAN's **Send** menu item for SSH is now named **Send Directly over SSH (No Terminal Window)**.
 
 ## [2.21.0] - 2026-12-06
 

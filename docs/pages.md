@@ -1,6 +1,6 @@
 # All pages
 
-What each page in NOMAD does, and how to get around them. The bigger pages have [their own guides](../README.md#guides).
+This guide describes each page in NOMAD and how to move between them. The bigger pages have [their own guides](../README.md#guides).
 
 **On this page**
 
@@ -105,7 +105,7 @@ Flush DNS, clear ARP, renew DHCP, reset Winsock and TCP/IP, and turn off a lefto
 
 The [Terminal, SCP and RDP guide](terminal-scp.md) covers the first three.
 
-| Page | What it does |
+| Page | Function |
 | --- | --- |
 | **Terminal** | SSH, Telnet, serial and raw TCP sessions in tabs, tiles and pop-out windows |
 | **SCP** | A WinSCP-style file manager for SSH servers |
@@ -127,7 +127,7 @@ Which switch, port and VLAN you're plugged into, from LLDP and CDP.
 
 Which switch and port a device is plugged into. Type its MAC address in any format (or part of one), its IP address or its name.
 
-| Action | What it does |
+| Action | Function |
 | --- | --- |
 | **Find** | Searches the Network Map's last crawl at once |
 | **Locate Now** | Asks the map's switches over SNMP where it is now, following uplinks to the edge port. Wireless controllers are asked first, so a Wi-Fi client is found on its AP and SSID. |
@@ -151,7 +151,7 @@ Walk or get over SNMP v1, v2c or v3 (a user with authentication and privacy), wi
 
 ## Diagnostics: Connectivity & Performance
 
-| Page | What it does |
+| Page | Function |
 | --- | --- |
 | **Ping** | Ping with a running summary, and quick buttons for the gateway and DNS server |
 | **Latency** | Watches several hosts at once, with gauges, a graph over time (lost pings in red) and optional CSV logging. For a host that drops ping, enter host:port or an https:// address to time a TCP connection to that port instead |
@@ -173,7 +173,7 @@ Like pathping, it separates real loss from a router that just doesn't answer pin
 
 ## Diagnostics: DNS & Web
 
-| Page | What it does |
+| Page | Function |
 | --- | --- |
 | **DNS Lookup** | A, AAAA, MX, TXT and other records, from any DNS server |
 | **DNS Servers** | Times how fast each DNS server answers, and checks reverse (PTR) records |
@@ -181,7 +181,7 @@ Like pathping, it separates real loss from a router that just doesn't answer pin
 
 ## Network Management
 
-| Page | What it does | Guide |
+| Page | Function | Guide |
 | --- | --- | --- |
 | **Network Map** | Crawls switches, routers and firewalls over SNMP from a starting device and draws what's plugged into what, with the hosts on each port and the subnets and routes between them | [Network map](network-map.md) |
 | **IP Addresses** | IP address management for several separate networks, shared through an IPAM server and usable offline | [IPAM and the tribe](ipam-and-tribe.md) |
@@ -203,7 +203,7 @@ Makes an Ansible inventory, in YAML or INI, from the Network Map's devices and y
 3. Choose the groupings and options.
 4. **Copy** or **Save As...**
 
-**Supported:** Cisco IOS / IOS XE, NX-OS, IOS XR and ASA, Palo Alto PAN-OS, Juniper Junos, Arista EOS, Fortinet FortiOS, and Linux / Unix servers.
+**Supported devices:** Cisco IOS / IOS XE, NX-OS, IOS XR and ASA, Palo Alto PAN-OS, Juniper Junos, Arista EOS, Fortinet FortiOS, and Linux / Unix servers.
 
 **Groups:** the map's sites, buildings and rooms (nested), kind (switches, routers, firewalls...), Ansible OS (each OS group holds its variables) and session folders. Each grouping can be turned off.
 
@@ -215,21 +215,21 @@ Makes an Ansible inventory, in YAML or INI, from the Network Map's devices and y
 - enable mode (`ansible_become`) for IOS, ASA and EOS
 - `nomad_*` variables (kind, model, location, folder) for playbooks
 
-Good to know:
+Notes:
 
 - A saved session of a device on the map joins it, matched by address or name, giving its user name and port. Sessions of other devices are listed on their own.
 - The file starts with the `ansible-galaxy collection install` line for the collections it needs.
 - Passwords are never written to it. Run with `--ask-pass`, or keep them in ansible-vault.
 - Names Ansible would reject are made safe and unique.
-- Anything worth knowing, such as a device with no address or an unknown OS, is listed under the inventory.
+- Warnings, such as a device with no address or an unknown OS, are listed under the inventory.
 - **Import as Sessions...** goes the other way: it turns an Ansible inventory into saved sessions. See [Import sessions from an Ansible inventory](terminal-scp.md#import-sessions-from-an-ansible-inventory).
 
 ## Capture & Logs
 
-| Page | What it does | Guide |
+| Page | Function | Guide |
 | --- | --- | --- |
 | **Packet Capture** | Captures with Windows' built-in pktmon to a pcapng file, and looks through it (or any pcap/pcapng file): Wireshark-style filters, decoding, conversations, problems found, following a stream | [Packet capture](capture-mirroring.md#capture-packets) |
-| **Port Mirroring** | Sets up SPAN, RSPAN or ERSPAN on Cisco IOS / IOS-XE switches in a click, checks the ports first, and takes it away again | [Port mirroring](capture-mirroring.md#mirror-a-port) |
+| **Port Mirroring** | Sets up SPAN, RSPAN or ERSPAN on Cisco IOS / IOS-XE switches, checks the ports first, and takes it away again | [Port mirroring](capture-mirroring.md#mirror-a-port) |
 | **Syslog** | Receives syslog from network devices, colored by severity and filterable, or reads and searches every message the Syslog Collector service kept | [Syslog](syslog.md) |
 | **NetFlow** | The top talkers, destinations, conversations and applications on each router interface, from the flows routers send, with the interface's live rate from SNMP | [NetFlow](netflow.md) |
 | **Traffic Graphs** | The traffic on any port of a switch, router or firewall on the Network Map over time, from SNMP: the Map Watcher's readings (the same as the NOMAD Dashboard's), this computer's while Monitor is on, and live | [Traffic graphs](network-map.md#traffic-graphs) |

@@ -6,7 +6,7 @@ The **Syslog** page (under Capture & Logs) shows the syslog messages that switch
 
 Devices send syslog to one address and port (UDP 514). Only one program on a computer can listen on that port. There are two ways to receive:
 
-| | When to use it |
+| Method | Use it on |
 | --- | --- |
 | **Start Listening** (Syslog page) | On your own computer. NOMAD receives messages only while it's open, and keeps the latest 20,000 in memory. |
 | **Syslog Collector service** (Tools > Syslog Collector Service...) | On a server several people use over Remote Desktop, or any computer that should keep messages all the time. Everyone using NOMAD on that computer sees the same messages and can search everything the service kept, without administrator rights. |
@@ -62,6 +62,6 @@ To search everything one device sent, right-click one of its messages and choose
 
 ## The Map Watcher and the service
 
-The Map Watcher reads a switch as soon as its syslog says a port came up or a neighbor changed (see [Network Map](network-map.md#instant-news-with-traps-and-syslog)). It normally listens on UDP 514 itself.
+The Map Watcher reads a switch as soon as its syslog says a port came up or a neighbor changed (see [Network Map](network-map.md#traps-and-syslog)). It normally listens on UDP 514 itself.
 
 When the Syslog Collector service runs on the same computer, the service has the port. The Map Watcher (the service, or NOMAD watching a map) then reads new messages from the Syslog Collector service every couple of seconds instead. It still listens for SNMP traps itself. If the Syslog Collector service is removed, the Map Watcher goes back to listening on the port within a minute.

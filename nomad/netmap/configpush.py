@@ -1,4 +1,4 @@
-"""Sending configuration to Cisco IOS / IOS-XE switches over SSH with no one watching (Port Mirroring's Set Up and
+"""Sending configuration to Cisco IOS / IOS-XE switches directly over SSH, without a terminal window (Port Mirroring's Set Up and
 Take Away, Carry VLAN, ACLs): log in (the switch's saved SSH session, else the login chosen), go to the enable (#)
 prompt, type the lines one at a time, and stop at the first one the switch refuses.
 

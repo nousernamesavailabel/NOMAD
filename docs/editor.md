@@ -19,7 +19,7 @@ Open files with **Open...** (Ctrl+O), or drag them onto the NOMAD window. Each f
 
 The editor colors Cisco configurations (IOS, IOS XE, NX-OS, ASA and FTD) and folds each mode (an interface, `router bgp`, a `line`, an ASA `object` or `tunnel-group`) with the boxes in the margin. Palo Alto set commands are colored too. Each rule or object folds under its first line, and each section (all the `address` lines, all the `rulebase` lines) folds under its first line. pfSense configs and PAN-OS XML are colored as XML. **Highlight** changes the coloring for a tab.
 
-| Key | What it does |
+| Key | Function |
 | --- | --- |
 | Ctrl+N / Ctrl+O / Ctrl+S | New tab / open / save |
 | Ctrl+Shift+S | Save as a file |
@@ -48,7 +48,7 @@ The two sides scroll together. Blank space keeps the matching lines across from 
 
 Choose how to compare:
 
-| Mode | What it does |
+| Mode | Function |
 | --- | --- |
 | Plain text | Line by line, like Notepad++. |
 | Hide noise | The same, but leaves out lines that change without anyone changing the config: `Building configuration...`, `Current configuration : 1234 bytes`, `! Last configuration change at ...`, `ntp clock-period`, ASA checksums and certificate data. They're shown faint. |
@@ -86,7 +86,7 @@ Sending to a Palo Alto works like this:
 
 If the firewall refuses a line or the commit fails, NOMAD runs `revert config` to take its lines back out. **Send to Device...** refuses to send to an FTD.
 
-**Send to Device...** doesn't ask which device when NOMAD can tell. A tab of fix commands, an archived copy, or a Compare side goes to the device it came from. Any other tab goes to the device its `hostname` line names, if that device is on the map, in the archive or a saved SSH session. The dialog shows the device. Click **Change...** to pick another one from the same list as **Pull Config...**: the open map's routers, switches, firewalls and WLCs, the archive's devices and your saved SSH sessions. Type to search the list, or type an address. When NOMAD can't tell the device, the list is shown straight away.
+**Send to Device...** doesn't ask which device when NOMAD can tell. A tab of fix commands, an archived copy, or a Compare side goes to the device it came from. Any other tab goes to the device its `hostname` line names, if that device is on the map, in the archive or a saved SSH session. The dialog shows the device. Click **Change...** to pick another one from the same list as **Pull Config...**: the open map's routers, switches, firewalls and WLCs, the archive's devices and your saved SSH sessions. Type to search the list, or type an address. When NOMAD can't tell the device, the list is shown right away.
 
 ## The config archive
 
@@ -188,7 +188,7 @@ Backups run while NOMAD is open. The box stays ticked the next time NOMAD starts
 
 The Map Watcher service can run backups too, with nobody signed in. In **Tools** > **Map Watcher Service**, tick **Run the tribe's scheduled config backups**. The service gets the due devices first. It logs in the same way as the **Backups** tab says, and its window shows what that is. The service can't read your saved sessions, so NOMAD copies in the logins it needs, with the passwords encrypted for that computer. These are the usual login, each device's own login, and the login of each device's saved SSH session.
 
-When you change a login on the **Backups** tab, NOMAD gives the service the change straight away. It also looks for changed saved sessions and credentials when it starts and while the **Backups** tab is open. If the master password is locked, the **Backups** tab shows a link to update the service. Updating the service needs NOMAD running as administrator.
+When you change a login on the **Backups** tab, NOMAD gives the service the change right away. It also looks for changed saved sessions and credentials when it starts and while the **Backups** tab is open. If the master password is locked, the **Backups** tab shows a link to update the service. Updating the service needs NOMAD running as administrator.
 
 Saved passwords are encrypted for the Windows account that saved them. If your saved sessions came from another computer, their passwords can't be read on this one. A backup that needs one says which session it is, and the **Backups** tab lists the ones the service couldn't get. Open each session on this computer and type its password again. Until then, the service uses the usual login for those devices.
 

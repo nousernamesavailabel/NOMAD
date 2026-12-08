@@ -524,9 +524,9 @@ def test_one_switch_over_ssh_from_its_send_menu(ssh):
     menu = dialog.steps_table.cellWidget(1, 3).menu()
     menu.aboutToShow.emit()
     first = menu.actions()[0]
-    assert first.text() == "Over SSH (no one watching)"
+    assert first.text() == "Send Directly over SSH (No Terminal Window)"
     undo = next(action.menu() for action in menu.actions() if action.text() == "Send Undo")
-    assert undo.actions()[0].text() == "Over SSH (no one watching)"
+    assert undo.actions()[0].text() == "Send Directly over SSH (No Terminal Window)"
     dialog.save_check.setChecked(True)
     first.trigger()
     assert "this switch over SSH" in asked[-1] and "write memory" in asked[-1]

@@ -84,7 +84,7 @@ Filters work while capturing live. Field names complete as you type, and the box
 
 **Open in Wireshark** opens the file there with the same filter.
 
-### What's decoded
+### Decoded protocols
 
 | Layer | Protocols |
 | --- | --- |
@@ -108,9 +108,9 @@ Double-click a row to see its packets.
 
 ### Problems
 
-What's worth a look, worst first. Double-click one, or click **Show These Packets**, to see its packets.
+Problems found in the capture, worst first. Double-click one, or click **Show These Packets**, to see its packets.
 
-| Area | What it finds |
+| Area | Problems found |
 | --- | --- |
 | TCP | Resends, connections refused or unanswered, slow handshakes, zero windows |
 | The capture | Packets missing (on a mirror, usually the destination can't take what the ports carry); only one direction captured (a mirror of rx or tx only, or replies taking another path) |
@@ -149,9 +149,9 @@ Then choose where the copies go: **A switch port**, **This PC**, or **An address
 - right-click a switch or router > **Tools** > **Mirror Ports...**
 - right-click a host on the Hosts tab > **Mirror This Host's Port...**
 
-### The kind is picked for you
+### Mirror kind
 
-Or choose it under **Kind**.
+NOMAD picks the kind of mirror from where the source and destination are. To pick it yourself, use **Kind**.
 
 | Kind | When | How |
 | --- | --- | --- |
@@ -195,7 +195,7 @@ A device that refuses the applet has NOMAD take its part away when the time's up
 
 NOMAD looks for the adapter chosen on the map.
 
-| Where the PC is | What happens |
+| PC location | Result |
 | --- | --- |
 | Plugged into a free port of its own (a second adapter) | Copies go out of that port. **Capture Here** opens Packet Capture with **SPAN copies on** that adapter. |
 | On the adapter this PC reaches the devices through, on Wi-Fi, or on a port the map doesn't have | Copies go to its address over ERSPAN, so a wired port keeps working. **Capture Here** opens Packet Capture ready to capture what the source device sends and, with **Unwrap ERSPAN**, saves the mirrored frames as their own capture, as if this PC were plugged into the mirrored port. |

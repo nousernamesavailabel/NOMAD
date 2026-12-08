@@ -4,11 +4,11 @@ The NOMAD Dashboard is a web site that shows the state of the network to people 
 
 The dashboard only shows things. Nobody can change anything from it, and it never asks the network anything itself. Everything it shows comes from NOMAD's other services on the same computer, and from the tribe.
 
-## What it needs
+## Requirements
 
 The dashboard runs as a Windows service. Install it on the computer that runs these:
 
-| Service | What the dashboard gets from it |
+| Service | Data the dashboard uses |
 | --- | --- |
 | **Map Watcher** | Whether each device is up or down, link and port traffic, tunnel status, and the IPAM sweeps. Tick **Monitor the watched maps** in its window. |
 | **Syslog Collector** | How many syslog messages each device sent in the last day, by severity. The dashboard never shows the messages themselves. |
@@ -84,7 +84,7 @@ The service restarts with the new certificate. **Use Self-Signed** goes back to 
 
 ## The pages
 
-| Page | What it shows |
+| Page | Contents |
 | --- | --- |
 | **Overview** | Counts of devices up, down, being checked and not monitored, the hosts seen in the last hour (the same number as the Hosts page), what's down now, recent events, each map, the hosts in each subnet on each map, the busiest links and the fullest subnets. A map's subnets are the ones its devices have addresses in. Click a count at the top to see what's behind it. **Down**, **Up**, **Checking / can't check** and **Not monitored** open the Devices page showing just those devices. **Hosts seen** opens the Hosts page, **Syslog errors** opens the Syslog page showing the devices that sent an error or worse, **NetFlow** opens the Traffic page at its NetFlow top talkers, and **Config changes to review** opens the Reviews page showing the changes to review or raised. |
 | **Sites** | A tile for each site on each map. A site with a device down is red and lists the devices. Click a tile to open its map. |

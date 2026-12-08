@@ -2,11 +2,11 @@
 
 Some NOMAD features run as Windows services, so they keep working when nobody has NOMAD open. Others need a port open in Windows Firewall so devices can reach this computer. **Tools** > **Services & Firewall...** shows all of them in one place. From there you can install, start, stop and remove the services, and open, fix or remove NOMAD's firewall rules.
 
-Each service and page can still be set up on its own, as before. This window is a shortcut to all of them, and a way to check that nothing is missing.
+You can still set up each service and page from its own window. This window shows all of them together, along with anything that is missing.
 
 ## The services
 
-| Service | What it does | Install it on |
+| Service | Function | Install it on |
 | --- | --- | --- |
 | **Tribe Server** | Shares the tribe's IP addresses, VLANs, assets and network maps with NOMAD on every laptop. See [IPAM and the tribe](ipam-and-tribe.md). | One computer that's always on. |
 | **Syslog Collector** | Keeps every syslog message devices send, for everyone using NOMAD on the computer. See [Syslog](syslog.md). | The computer the devices send syslog to. |
@@ -61,7 +61,7 @@ Each service is updated with the settings it has, and no service's window opens.
 
 The firewall list shows every rule NOMAD makes, what uses it, and the port and protocol it should allow. A service's rule follows the port in that service's settings. A page's rule follows the port set on that page now.
 
-| State | What it means |
+| State | Meaning |
 | --- | --- |
 | **Open** | The rule is there and allows the right port. |
 | **Not open** | There's no rule. That's fine until you use the page or install the service. |

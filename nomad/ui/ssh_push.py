@@ -1,4 +1,4 @@
-"""Sending configuration to Cisco IOS / IOS-XE devices over SSH with no one watching, for the pages that build it
+"""Sending configuration to Cisco IOS / IOS-XE devices directly over SSH, without a terminal window, for the pages that build it
 (Port Mirroring, Carry VLAN): the "Log in with" row (a saved credential, or a user name and password asked for once;
 the enable password; trusting new SSH keys) and the thread that sends each device its lines in turn
 (configpush.Pusher). Devices with a saved SSH session log in with it."""

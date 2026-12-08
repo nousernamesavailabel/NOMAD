@@ -2,7 +2,7 @@
 
 Choose the VLAN and B (and A, or let NOMAD start from where the VLAN already is), or set the whole route by hand,
 switch by switch. Plan reads the switches involved again (their VLANs, and how spanning tree has their ports for
-the VLAN), then lists what each switch needs: send it all over SSH with no one watching (Send All over SSH, in order,
+the VLAN), then lists what each switch needs: send it all directly over SSH (Send All over SSH, in order,
 stopping at the first switch that refuses a line, then Verify), send each to a terminal session (typed in while you
 watch), copy it, or export all of it with the undo. Verify reads them again and says what's done. Undo Sent over SSH
 takes back out what was sent. Gateways are only checked."""
@@ -1052,7 +1052,7 @@ class VlanPathDialog(QDialog):
         """Over SSH, first in menu (made in Python and owned by owner, so no stale wrapper is kept)."""
         actions = menu.actions()
         first = actions[0] if actions else None
-        action = QAction("Over SSH (no one watching)", owner)
+        action = QAction("Send Directly over SSH (No Terminal Window)", owner)
         action.setData((row, kind))
         action.setEnabled(not self.busy())
         action.triggered.connect(self.on_ssh_action)

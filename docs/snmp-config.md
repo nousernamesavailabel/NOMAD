@@ -1,14 +1,14 @@
 # Setting switches up for NOMAD
 
-The **SNMP Config** page (under Network Management) builds the Cisco IOS / IOS-XE configuration a Catalyst switch needs for the [Network Map](network-map.md) and watching, and can type it in for you.
+The **SNMP Config** page (under Network Management) builds the Cisco IOS / IOS-XE configuration a Catalyst switch needs for the [Network Map](network-map.md) and watching, and can send it to the switch.
 
-## What it sets up
+## Configuration
 
 ### Read access
 
 A read-only community string, an SNMPv3 user, or both, limited by a standard access list to the computers running NOMAD.
 
-| Button | What it does |
+| Button | Function |
 | --- | --- |
 | **Use the Map's Credentials...** | Uses the community strings and SNMPv3 users saved for the open map. Tick which ones (public, private and subnet-specific ones start unticked). Traps go with the first; the rest can read too. |
 | **From the Map** | Fills in a single community string or v3 user the map already tries, with its protocols and passwords |

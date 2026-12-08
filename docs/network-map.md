@@ -53,7 +53,7 @@ When you open a saved map, the address box is filled in with the address that ma
 
 NOMAD keeps one list of community strings and SNMPv3 users. The **Use on** column says which maps try each one:
 
-| Use on | Which maps try it |
+| Use on | Maps that try it |
 |---|---|
 | **All maps** | Every map on this computer. It isn't sent to the tribe. |
 | **All maps + tribe maps** | Every map on this computer, and every tribe map, including tribe maps shared later. Everyone in the tribe can use it. |
@@ -67,7 +67,7 @@ To keep a credential to one map:
 3. Click **Add**, type the community string, and leave **Use on** as **This map**. For a credential already in the list, change its **Use on** to **This map**.
 4. Click **OK**.
 
-Good to know:
+Notes:
 
 - Credentials the open map doesn't try are shown in gray.
 - A new map starts with the **All maps** ones. You can add more for it before you click **Start**.
@@ -93,7 +93,7 @@ It also sets how many devices are read at once (16 by default, up to 64 for a bi
 
 ### Colors and outlines
 
-| What you see | What it means |
+| Map item | Meaning |
 | --- | --- |
 | Color of a device | Its kind: switch, router, firewall, wireless controller or access point |
 | Dashed outline | NOMAD didn't read it itself: only seen as a neighbor, or it **pings but doesn't answer SNMP** (usually the community string or an SNMP ACL) |
@@ -324,7 +324,7 @@ Right-click a device, subnet or hop > **Lock Position** (or **Lock 5 Selected**)
 
 A locked icon shows a small padlock, which pictures of the map leave out. It can still be selected and used as normal.
 
-| Action | What happens to a locked icon |
+| Action | Locked icon |
 | --- | --- |
 | Dragging a selection | It stays behind |
 | Dragging a group's title | It stays, and the box stretches round it |
@@ -343,7 +343,7 @@ On a tribe map, locks are shared with everyone, which needs the tribe server upd
 
 The NOMAD Dashboard's map has the same overlays, except Spanning Tree (see [Overlays on the map](dashboard.md#overlays-on-the-map)).
 
-| Overlay | What it shows |
+| Overlay | Description |
 | --- | --- |
 | **Highlight VLAN**, **VRF** or **Subnet** | A subnet's gateways, the switches and links carrying its VLAN, and the switches with hosts in it |
 | **Single Points of Failure** | Every device and connection that's the only way to part of the network |
@@ -354,14 +354,14 @@ The NOMAD Dashboard's map has the same overlays, except Spanning Tree (see [Over
 | **Hardware Health** | Each device green, amber or red by its hardware (see [Hardware](#hardware)), with its CPU, memory and hottest temperature on its box. Devices not read yet fade. |
 | **Err-disabled Ports** | Switches with err-disabled ports red, with how many on their box, and the links on those ports dashed red. Switches with none are green, and switches whose SNMP can't say are gray (see [Err-disabled ports](#err-disabled-ports)). |
 | **Spanning Tree** > a VLAN | Reads its switches, then shows the root bridge and blocking links |
-
-The Highlight VLAN, VRF and Subnet submenus and Spanning Tree list everything on the map. When there are more than 30, the submenu shows a search box over a list that scrolls. Type part of a number or name to narrow the list, then click one or press Enter.
 | **Software Targets** | Each device on, behind or ahead of its model's software target (set on [Assets](vlans-subnets-assets.md#software-targets)) |
 | **VPN Tunnels** | Tunnels between routers: green up, amber partly up, red down |
 | **Wireless** | Controllers and APs: green up, red down, a dashed line from each AP to its controller |
 | **Make and Model** | Each device colored by its maker, with the make and model on its box. A stack shows each member's model. |
 | **Not in IPAM** | Each device red when an address is in a subnet IPAM doesn't have, amber when IPAM is missing some of its addresses, and green when IPAM has them all. The box says how many are missing. |
 | **Color By** | Kind, model, software version, site, VTP domain or mode, spanning tree mode, or AP group. Every value gets its own entry in the key. After ten values, the colors repeat with a pattern (stripes, cross-hatching, dots and so on) in the colored strip on each device's box. |
+
+The Highlight VLAN, VRF and Subnet submenus and Spanning Tree list everything on the map. When there are more than 30, the submenu shows a search box over a list that scrolls. Type part of a number or name to narrow the list, then click one or press Enter.
 
 ## Monitor devices
 
@@ -398,7 +398,7 @@ If the Map Watcher service monitors the map, NOMAD shows the Watcher's statuses 
 
 With Monitor on as well, the boxes still show the Map Watcher's monitoring for the devices it monitors. The details pane shows this computer's status and uptime underneath, under **This computer**.
 
-When this computer sees a device go down or come back before the Map Watcher does, the box shows this computer's status straight away. The Map Watcher can take a minute or two to notice, because it needs two missed checks in a row. Once it agrees, the box shows the Watcher's monitoring again. While this computer's status is showing, the details pane says **Monitored by: This computer** and lists the Watcher's status underneath. If the two still disagree after five minutes, the Watcher probably can't reach the device from where it is, and the box goes back to the Watcher's status.
+When this computer sees a device go down or come back before the Map Watcher does, the box shows this computer's status right away. The Map Watcher can take a minute or two to notice, because it needs two missed checks in a row. Once it agrees, the box shows the Watcher's monitoring again. While this computer's status is showing, the details pane says **Monitored by: This computer** and lists the Watcher's status underneath. If the two still disagree after five minutes, the Watcher probably can't reach the device from where it is, and the box goes back to the Watcher's status.
 
 If the Map Watcher stops checking for ten minutes or more, the devices are grayed and say "Not checked since" and the time it last checked. The dashboard shows them the same way. Check that the Map Watcher service is running.
 
@@ -480,7 +480,7 @@ The **Err-disabled** tab lists every err-disabled port on the map. It shows the 
 ### Recover a port
 
 1. Right-click the port's box, the red link, or the switch (> **Recover Err-disabled Ports...**). You can also select ports on the Err-disabled tab and click **Recover Selected...**.
-2. Check the window. It lists each port with its cause and what the cause usually means. Ports err-disabled by BPDU guard or a loop shut again straight away unless what caused it has been unplugged, and the window warns about this.
+2. Check the window. It lists each port with its cause and what the cause usually means. Ports err-disabled by BPDU guard or a loop shut again right away unless what caused it has been unplugged, and the window warns about this.
 3. For a port shut by port security, tick **Also clear port security's sticky MAC addresses** if another device should be able to use the port.
 4. Choose how to log in to switches without a saved SSH session, as on Port Mirroring.
 5. Click **Recover Port**. NOMAD logs in, checks the port is still err-disabled, and sends **shutdown** then **no shutdown** on it. Nothing is saved to the startup-config, because it doesn't change.
@@ -506,7 +506,7 @@ A stopped crawl, or a device whose neighbor tables timed out, removes nothing. L
 
 Tick **Watch** to have new things added to the map as they appear.
 
-| How often | What's checked |
+| Interval | Checks |
 | --- | --- |
 | Every few minutes | Each switch's CDP and LLDP neighbors (two short tables, not a whole crawl). A new neighbor means that switch is read again at once. |
 | Every hour | Every switch's MAC table, for new hosts |
@@ -514,13 +514,13 @@ Tick **Watch** to have new things added to the map as they appear.
 
 All the timers are on the **Watch** tab.
 
-### What's new
+### New devices and hosts
 
 New devices and hosts are tagged **NEW**: a green tag on a device, a dot beside a host, and a New column on the Devices and Hosts tabs. The tag stays until you right-click > **Mark as Seen**, or use **Mark All as Seen** on the Watch tab, which also logs what was found and where.
 
 A host on the map in the last 30 days isn't new, and devices you deleted stay off.
 
-### Instant news with traps and syslog
+### Traps and syslog
 
 Set the switches to send syslog and SNMP traps to the computer watching. The Watch tab's **Generate SNMP Config** builds the configuration (see [SNMP Config](snmp-config.md)).
 
@@ -542,13 +542,13 @@ Everyone in the tribe can then open it from **Tribe**. For how the map and IPAM 
 
 To leave, use **Tools** > **Tribe Management** > **Disconnect from the Tribe...**. On the tribe server itself, run NOMAD as administrator and it uses the server's own key.
 
-What's shared:
+Shared with the tribe:
 
 - **The map, its SNMP credentials and scope.** Credentials are kept encrypted on the server and on each computer. Changing them with **SNMP Credentials...** changes them for everyone within seconds, including the Map Watcher service. Changes are made on top of what the server has, so two people adding credentials at the same time both keep theirs, even when one of them was offline. A tribe map's credentials are never added to your own maps. If you use **Keep a Copy on This Computer Only**, the copy keeps the tribe map's credentials as its own.
 - **Its IPAM network.** Setting it for a tribe map sets it for everyone. It's always one of the tribe's networks. The IPAM data itself lives in that network, not in the map.
 - **Changes.** Moves, groups, hand-added items, mapping again and what watching finds reach the others within seconds.
 
-How it behaves:
+Behavior:
 
 - Changes merge item by item, so two people moving different devices both keep theirs. For the same item, the later change wins.
 - Which groups are collapsed is each person's own.

@@ -8,7 +8,7 @@ The flows are about a minute behind, because a router sends a flow that's still 
 
 Routers send their flows to one address and UDP port (2055). Only one program on a computer can listen on that port. There are two ways to collect:
 
-| | When to use it |
+| Method | Use it on |
 | --- | --- |
 | **Collect Here** (NetFlow page) | On your own computer. NOMAD listens only while it's open. |
 | **Flow Collector service** (Tools > Flow Collector Service...) | On a server several people use over Remote Desktop, or any computer that should collect all the time. Everyone using NOMAD on that computer sees the same flows, without administrator rights. |
@@ -47,7 +47,7 @@ Start collecting before you set the routers up. Routers send the names of their 
 
 You can send it three ways:
 
-| | What it does |
+| Method | Function |
 | --- | --- |
 | **Send to Session** | Types the lines into a terminal session at the enable (#) prompt |
 | **Copy** or **Save As...** | For pasting it yourself |
@@ -55,7 +55,7 @@ You can send it three ways:
 
 **Take Out over SSH** takes the monitor off every interface it's on and removes the record, exporter and monitor. Check a router with `show flow monitor NOMAD-MONITOR statistics` and `show flow exporter NOMAD-EXPORTER statistics`.
 
-#### What it sets up
+#### Configuration
 
 - A flow record with the addresses, ports, protocol, input interface and direction, and the output interface, byte and packet counts and times of each flow.
 - An exporter for each collector, sending NetFlow v9 (or IPFIX) with the interface and application names.
@@ -102,7 +102,7 @@ Find Flows looks through each flow as it was sent, which is kept for 2 hours unl
 | A router's or switch's port | **Top Talkers on This Port (NetFlow)** |
 | A router or switch | **Tools** > **Top Talkers (NetFlow)** |
 
-## Good to know
+## Notes
 
 - NOMAD reads NetFlow v5, v9 and IPFIX. NetFlow Config builds Cisco IOS and IOS-XE configuration.
 - If the NetFlow page says it's waiting for a router's templates, the router hasn't sent them yet. They come within a minute.

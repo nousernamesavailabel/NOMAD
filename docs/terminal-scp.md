@@ -9,7 +9,7 @@ Everything for talking to devices and servers, sharing the same saved sessions a
 - [Sessions](#sessions)
 - [Saved credentials](#saved-credentials)
 - [Work with many devices](#work-with-many-devices)
-- [Stay connected](#stay-connected)
+- [Stay connected](#connection-options)
 - [Save a device's config](#save-a-devices-config)
 - [Security](#security)
 - [Serial](#serial)
@@ -58,7 +58,7 @@ Credentials are encrypted like saved passwords, and travel in NOMAD backups.
 - **Command buttons** send saved commands or blocks of configuration with one click, or with Ctrl+1 to Ctrl+9 (even with the Buttons bar hidden). To change a button's order and hotkey, drag it, or right-click it > Move to Position.
 - **Keyword highlighting** colors down, err-disabled, % Invalid, up, and IP and MAC addresses. Change the rules in **View** > **Terminal Keyword Highlighting...**, or right-click a session's tab and click **Keyword Highlighting...** (this also works in a popped-out session window).
 
-## Stay connected
+## Connection options
 
 - **Line delay** (per session) keeps slow consoles from dropping pasted text.
 - **Reconnect automatically** when a device reloads.
@@ -75,7 +75,7 @@ Credentials are encrypted like saved passwords, and travel in NOMAD backups.
 3. Pick Cisco IOS / IOS XE / NX-OS / Arista EOS, Cisco ASA, Juniper Junos, or a custom command.
 4. Choose where to save.
 
-Good to know:
+Notes:
 
 - Cisco profiles turn off paging for the session, and Junos uses `no-more`. Turn off paging yourself before a custom command.
 - Capture is independent of scrollback and finishes when the device prompt returns.
@@ -149,7 +149,7 @@ To import shared sessions:
 5. Change any session that logs in differently in its **Credential** column. To change several at once, select them, right-click, and click **Set Credential**. A changed session is shown in bold.
 6. Click **Import**.
 
-Good to know:
+Notes:
 
 - With **Match credentials by name** ticked, a session starts on your credential with the same name as the one it used where it was exported.
 - **Ask when connecting** saves the session with no login, and NOMAD asks for one when you connect.
@@ -173,7 +173,7 @@ To import an inventory:
 7. Pick the **Credential for all**, and change any host that logs in differently in its **Credential** column.
 8. Click **Import**.
 
-Good to know:
+Notes:
 
 - A host gets a session in every group it's in. A host in `site1/core` and in `ios` gets one session in each folder. Untick one of them to import just the other.
 - When you remove a folder, its sessions move up into the folder above it. A host that also has a session ticked in another folder just loses the one in the removed folder.

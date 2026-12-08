@@ -2,22 +2,22 @@
 
 Press **F1** in NOMAD to open the searchable guide. Search by key, action or tool name; **Ctrl+F** focuses the guide's search box. Collapse a workflow group to shorten the list.
 
-## A quick workflow
+## Basic workflow
 
-1. **Ctrl+K** — choose a tool.
-2. **Alt+A** — select the network adapter, if needed.
-3. **Ctrl+F** — jump to the tool's main input or filter.
-4. **Shift+Enter** — start a diagnostic/discovery tool.
-5. **Shift+Esc** — stop a running tool. Packet Capture stops and saves.
+1. **Ctrl+K**: choose a tool.
+2. **Alt+A**: select the network adapter, if needed.
+3. **Ctrl+F**: jump to the tool's main input or filter.
+4. **Shift+Enter**: start a diagnostic or discovery tool.
+5. **Shift+Esc**: stop a running tool. Packet Capture stops and saves.
 
 **Ctrl+Tab** changes tools; **Alt+Left / Alt+Right** changes sessions within Terminal or SCP. **Ctrl+Shift+Enter** pops the current tool out to a window of its own, and puts it back from there. On the Terminal and SCP pages it moves a session between the main window and a pop-out instead.
 
-## Important scope changes
+## Where shortcuts behave differently
 
-- **Shift+Enter / Shift+Esc** run and stop only supported tool pages. Search fields on Network Map and Network Reset, multiline editors, and remote terminals retain their existing key behavior.
-- **Alt+Left / Alt+Right** switches sessions on Terminal/SCP. In SCP file lists, folder-back has moved from Alt+Left to **Alt+Up**. **Backspace** still goes up one folder.
-- **Ctrl+S** starts (or stops) a terminal session log and **Ctrl+Shift+S** saves the running config, like the buttons below the session. Ctrl+S no longer reaches the remote host as XOFF (output freeze).
-- **Ctrl+L** focuses the path only inside an SCP file pane. Terminal Ctrl+L continues to go to the remote shell.
+- **Shift+Enter / Shift+Esc** run and stop only supported tool pages. Search fields on Network Map and Network Reset, multiline editors, and remote terminals keep their normal keys.
+- **Alt+Left / Alt+Right** switches sessions on Terminal/SCP. In SCP file lists, **Alt+Up** goes back to the previous folder. **Backspace** still goes up one folder.
+- **Ctrl+S** starts (or stops) a terminal session log and **Ctrl+Shift+S** saves the running config, like the buttons below the session. Ctrl+S is not sent to the remote host as XOFF (output freeze).
+- **Ctrl+L** focuses the path only inside an SCP file pane. In Terminal, Ctrl+L goes to the remote shell.
 - **Ctrl+W** closes the active SCP session. NOMAD asks before disconnecting, with **Yes** selected so **Enter** confirms, and keeps its warnings for transfers and unsaved edits. In Terminal, Ctrl+W goes to the remote host (nano's Where Is, the shell's delete-word); close a terminal session with its tab's close button.
 - **Alt+A** leaves focus mode to reveal the adapter picker.
 - Shortcuts use the same enabled actions as buttons. They do not repeat while a key is held.
@@ -93,9 +93,9 @@ Shift+Enter starts these tools: Ping, Traceroute, Sweep, Ports, MTU, Latency, ip
 | Ctrl+Alt+H | Show / hide hidden files | SCP file list |
 | Ctrl+Shift+F | Filter file names | SCP file list |
 | Backspace | Up one folder | SCP file list |
-| Alt+Up | Back to the previous folder | SCP file list; Alt+Left now switches sessions |
+| Alt+Up | Back to the previous folder | SCP file list |
 
-## Find targets — Ctrl+F
+## Find targets (Ctrl+F)
 
 | Shortcut | Action | Where it works |
 | --- | --- | --- |
@@ -117,7 +117,7 @@ Shift+Enter starts these tools: Ping, Traceroute, Sweep, Ports, MTU, Latency, ip
 | Ctrl+F | Filter server addresses | DHCP Servers |
 | Ctrl+F | Page search / filter | Routing Table, ARP, Connections, Syslog, IP Addresses, Network Map, VLANs, Subnet Placement |
 
-## Context and exceptions
+## Page-specific shortcuts
 
 | Shortcut | Action | Where it works |
 | --- | --- | --- |
@@ -125,5 +125,5 @@ Shift+Enter starts these tools: Ping, Traceroute, Sweep, Ports, MTU, Latency, ip
 | Shift+Enter | Start a client test or start the server, according to the selected mode | iperf |
 | Shift+Enter / Shift+Esc | Run / Stop shortcuts activate only on supported tool pages | Elsewhere, search navigation, multiline editing and terminal keys keep their normal behavior |
 | Terminal controls | Other shell keys keep going to the remote host | Ctrl+C, Ctrl+R, Ctrl+L, Ctrl+B, and plain Esc remain terminal controls |
-| Ctrl+L | Changes a folder only in SCP; clears the screen in a shell | Terminal Ctrl+L remains unchanged |
+| Ctrl+L | Changes a folder only in SCP; clears the screen in a shell | In Terminal, Ctrl+L goes to the shell |
 | Ctrl+Shift+N | Saved-session folder, separate from F7's remote/local file folder | SCP |
