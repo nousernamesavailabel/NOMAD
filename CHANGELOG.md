@@ -6,6 +6,11 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.22.0] - 2026-12-08
+
+### Changed
+- **Map Watcher: installs with no maps, and takes up new maps by themselves.** **Install Service** used to stay grayed out until a map was ticked or added, which was confusing on a new setup. It now always installs. A new tick box, **Take up new maps by themselves** (on for a new install, off for a service installed before), makes the service add maps as they come. On each tribe sync it watches, monitors and sweeps any tribe map shared since it was set up (the tribe's maps at install time are kept as `known_maps`, so the ones left unticked stay unwatched). Maps it took up this way are watched from the start after a restart, so their monitoring history isn't dropped (`take_up_maps`). A map saved on this computer is copied into the service with its SNMP credentials as soon as it's saved while NOMAD runs as administrator. Otherwise it waits in NOMAD's settings and is given to the service the next time NOMAD runs as administrator (`watch_autoadd.WatcherMaps`). The service reads its config again when it changes and starts monitoring the new map without a restart (`WatchEngine.take_new_local_maps`, `LocalMaps.reload`, `MonitorRunner.add_map`). The Map Watcher Service window ticks the tribe maps it took up. The service gets this when it is updated.
+
 ## [2.21.2] - 2026-12-08
 
 ### Fixed

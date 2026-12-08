@@ -18,6 +18,10 @@ map's monitoring summary).
 It can monitor maps on this computer that aren't shared with the tribe too (watch_local.py), and then runs without a
 tribe at all if it has no tribe maps.
 
+It can be installed with no maps at all. With new_maps on in its config, it takes up maps as they come: each tribe map
+shared after it was set up (any not in known_maps, the tribe's maps then) as it syncs, and each map on this computer
+NOMAD gives it while it runs (NOMAD writes it into the config; watch_autoadd.py), read when the config changes.
+
 It can also run the tribe's scheduled config backups (nomad/configs/runner.py): devices due are handed to it first.
 It logs in the way the Editor's Backups tab says (configs/logins.py): NOMAD copies the usual login, each device's own
 login and the logins of the devices' saved SSH sessions into its config, their passwords encrypted for this computer,
@@ -83,9 +87,12 @@ def save_config(config, directory=None):
     temporary.replace(directory / "config.json")
 
 
-def make_config(key, map_ids, listen=True, timers=None, protect=None, backups=None, monitoring=None, local_maps=None):
+def make_config(key, map_ids, listen=True, timers=None, protect=None, backups=None, monitoring=None, local_maps=None,
+                new_maps=False, known_maps=()):
     """The service's config from a tribe key (its secret encrypted for this computer; None for a watcher of local
-    maps only, with no tribe). local_maps: the config's watch_local entries, kept. timers: {name: seconds}, as
+    maps only, with no tribe). local_maps: the config's watch_local entries, kept. new_maps: take up maps as they come
+    (the tribe's shared after now, and those NOMAD gives it); known_maps: the tribe's maps now, the ones it doesn't
+    take up by itself (those not chosen were left out on purpose). timers: {name: seconds}, as
     watch.TIMERS has them. monitoring: watch_monitor.MONITOR_DEFAULTS' settings (the defaults for any left out).
     backups: None (no scheduled config backups), or {"username", "password", "enable", "label", "trust_new",
     "credential_id", "devices": {device id: login key}, "logins": {login key: {"username", "password", "label"}},
@@ -98,10 +105,13 @@ def make_config(key, map_ids, listen=True, timers=None, protect=None, backups=No
         def protect(text):
             return dpapi(text, machine=True)
     config = {"maps": [int(map_id) for map_id in map_ids] if key is not None else [], "listen": bool(listen),
-              **watch.timer_values(timers), "monitor": watch_monitor.monitor_settings({"monitor": monitoring})}
+              **watch.timer_values(timers), "monitor": watch_monitor.monitor_settings({"monitor": monitoring}),
+              "new_maps": bool(new_maps)}
     if key is not None:
         config.update(server_id=key.server_id, hosts=list(key.hosts), port=key.port, fingerprint=key.fingerprint,
                       secret=protect(key.secret))
+        if new_maps:
+            config["known_maps"] = sorted({int(map_id) for map_id in known_maps})
     if local_maps:
         config["local_maps"] = [dict(entry) for entry in local_maps]
     if backups and key is not None:
@@ -203,6 +213,11 @@ class WatchEngine:
         self.traffic_refused_until = 0.0
         self.hardware = None  # health_history.HealthStore shared on this computer, while monitoring
         self.hardware_refused_until = 0.0
+        self.new_maps = False  # Take up maps as they come (the config's new_maps)
+        self.known_maps = set()  # Tribe maps there when it was set up: left out on purpose unless chosen
+        self.local = None  # watch_local.LocalMaps, read again when NOMAD gives it another map (with new_maps)
+        self.config_path = None  # Its config.json, and when it was last read
+        self.config_stamp = None
 
     # ----------------------------------------------------------------- Listening
 
@@ -275,6 +290,8 @@ class WatchEngine:
         if now >= self.next_sync:
             self.next_sync = now + SYNC_SECONDS
             self.sync()
+            if self.new_maps:
+                self.take_new_maps()
         if now >= self.next_lease:
             self.next_lease = now + LEASE_SECONDS
             self.claim_all()
@@ -483,6 +500,51 @@ class WatchEngine:
         except Exception as error:  # Offline: carry on with the copy, and send what's found later
             log.info("Couldn't sync the tribe maps: %s", error)
 
+    def take_new_maps(self):
+        """Watch the tribe maps shared since it was set up, and monitor the maps on this computer NOMAD has given it
+        since it started."""
+        self.take_new_tribe_maps()
+        self.take_new_local_maps()
+
+    def take_new_tribe_maps(self):
+        lister = getattr(self.maps, "tribe_maps", None)
+        try:
+            found = lister() if lister is not None else self.maps.maps()
+        except Exception as error:  # Its copy of the tribe's maps can't be read: next time
+            log.info("Couldn't list the tribe maps: %s", error)
+            return
+        for info in found:
+            map_id = int(info["id"])
+            if map_id not in self.watched and map_id not in self.known_maps:
+                log.info("A new tribe map, %s: watching it too", info.get("name") or f"map {map_id}")
+                self.add_map(map_id)
+
+    def add_map(self, map_id):
+        """Watch (and monitor, and sweep) another tribe map from now on."""
+        self.watched[map_id] = WatchedMap(map_id)
+        self.next_lease = 0.0  # Claim it straight away
+        for runner in (self.monitoring, self.sweeps):
+            if runner is not None:
+                runner.add_map(map_id)
+
+    def take_new_local_maps(self):
+        """Read the config again when it's changed: NOMAD gives it a map on this computer by adding it there."""
+        if self.local is None or self.config_path is None:
+            return
+        try:
+            stamp = self.config_path.stat().st_mtime
+            if stamp == self.config_stamp:
+                return
+            config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            log.info("Couldn't read the config again: %s", error)
+            return
+        self.config_stamp = stamp
+        for map_id in self.local.reload(config):
+            log.info("A map on this computer, %s: monitoring it too", self.map_name(map_id))
+            if self.monitoring is not None:
+                self.monitoring.add_map(map_id)
+
     def claim_all(self):
         for watched in self.watched.values():
             if self.maps.map_info(watched.map_id) is None:
@@ -640,11 +702,14 @@ def make_engine(directory=None):
     from ..terminal.credentials import protect, unprotect
     from .tribe import TribeMaps
     directory = Path(directory or watcher_dir())
+    config_path = directory / "config.json"
+    stamp = config_path.stat().st_mtime
     config = load_config(directory)
     local = watch_local.LocalMaps(directory, config)
     if not has_tribe(config):  # Only maps on this computer: no tribe to sync with
         engine = WatchEngine(watch_local.CombinedMaps(None, local), [], f"{socket.gethostname()}-service",
                              timers=config_timers(config), listen=False)
+        take_up_maps(engine, config, local, config_path, stamp)
         add_monitoring(engine, config, None, None, directory, local)
         return engine
     key = key_from_config(config)
@@ -667,8 +732,19 @@ def make_engine(directory=None):
                          f"{socket.gethostname()}-service", timers=config_timers(config),
                          listen=config.get("listen", True), backups=backup_runner(config, client, directory))
     engine.server_id = key.server_id
+    take_up_maps(engine, config, local, config_path, stamp)
     add_monitoring(engine, config, key, client, directory, local)
     return engine
+
+
+def take_up_maps(engine, config, local, config_path, stamp):
+    """With new_maps on, the engine takes up maps as they come. The tribe maps it took up before it was restarted
+    (in its copy of the tribe's maps) are watched from the start, so their monitoring carries on."""
+    engine.new_maps = bool(config.get("new_maps"))
+    engine.known_maps = {int(map_id) for map_id in config.get("known_maps", [])}
+    engine.local, engine.config_path, engine.config_stamp = local, config_path, stamp
+    if engine.new_maps and has_tribe(config):
+        engine.take_new_tribe_maps()
 
 
 def add_monitoring(engine, config, key, client, directory, local=None):
@@ -676,7 +752,7 @@ def add_monitoring(engine, config, key, client, directory, local=None):
     turned off. The maps on this computer (local) are monitored too, but not swept: they have no tribe IPAM."""
     settings = watch_monitor.monitor_settings(config)
     local_ids = local.ids() if local is not None else []
-    monitored = settings["enabled"] and (engine.watched or local_ids)
+    monitored = settings["enabled"] and (engine.watched or local_ids or engine.new_maps)
     names = set()
     if monitored:
         names = {monitor_record.record_name(server_id=engine.server_id, map_id=map_id) for map_id in engine.watched}
@@ -708,7 +784,7 @@ def add_monitoring(engine, config, key, client, directory, local=None):
                                                     engine.options, settings, on_summary=engine.share_summary,
                                                     source=f"the Map Watcher on {socket.gethostname()}",
                                                     older_history=dashboard_dir() / HISTORY_FILE)
-    if settings["sweep_hours"] > 0 and key is not None and engine.watched:
+    if settings["sweep_hours"] > 0 and key is not None and (engine.watched or engine.new_maps):
         from ..ipam.client import TeamStore
         engine.sweeps = watch_monitor.SweepRunner(
             engine.maps, list(engine.watched), settings=settings, store=store,

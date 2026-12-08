@@ -74,6 +74,7 @@ from .netmap_watch import MapWatcher
 from .table_filter import TableFilter
 from .theme import COLORS, accent_button
 from .tribe_join_dialog import connect_to_tribe
+from .watch_autoadd import WatcherMaps
 
 log = logging.getLogger(__name__)
 
@@ -208,6 +209,7 @@ class NetworkMapTab(QWidget):
         self.crawl_defaults = {}  # The last-used CRAWL_NAMES values: a new map starts with them
         # The record ID the map open gets when its credentials are first set apart (a new map's, or one without one)
         self.new_record_id = uuid.uuid4().hex
+        self.watcher_maps = WatcherMaps(self)  # Gives the Map Watcher service the maps made here, if it takes them
         self.answered = {}  # Address -> the community or V3User it answered to (this session's, never in the map file)
         self.version, self.timeout = V2C, DEFAULTS["timeout"]
         self.scope, self.max_hops, self.max_devices = [], DEFAULTS["max_hops"], DEFAULTS["max_devices"]
@@ -1495,6 +1497,7 @@ class NetworkMapTab(QWidget):
                 self.write_map(network_map, None)
             else:
                 path = store.save(network_map)
+                self.watcher_maps.map_made(network_map, path)
         except OSError as error:
             log.warning("Couldn't save the network map: %s", error)
         state = self.view.drawing_state()
@@ -4205,6 +4208,7 @@ class NetworkMapTab(QWidget):
             else:
                 value = store.save(network_map)
                 title = value.stem
+                self.watcher_maps.map_made(network_map, value)
         except OSError as error:
             QMessageBox.warning(parent, "Add Device to Map", f"Couldn't save the map:\n\n{error}")
             return None
@@ -5034,7 +5038,11 @@ class NetworkMapTab(QWidget):
             self.tribe.save(self.tribe_map_id, network_map, self.tribe_settings(), self.tribe_seen)
             self.update_tribe_label()
             return None
-        return store.save(network_map, path) if path else store.save(network_map)
+        if path:
+            return store.save(network_map, path)
+        path = store.save(network_map)  # A new map: the Map Watcher may take it up
+        self.watcher_maps.map_made(network_map, path)
+        return path
 
     def tribe_settings(self):
         """How the map is crawled, kept with a tribe map (community strings are kept apart, as secrets)."""
@@ -5241,6 +5249,7 @@ class NetworkMapTab(QWidget):
         self.tribe_map_id, self.tribe_seen = None, None
         try:
             self.map_path = store.save(self.network_map)
+            self.watcher_maps.map_made(self.network_map, self.map_path)
         except OSError as error:
             QMessageBox.warning(self, "Tribe Map", f"Couldn't save the map:\n\n{error}")
         self.load_credentials()

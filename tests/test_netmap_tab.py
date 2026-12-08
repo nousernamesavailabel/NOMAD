@@ -1178,7 +1178,8 @@ def test_the_map_watcher_dialog_takes_a_map_on_this_computer(tab, crawled, monke
     monkeypatch.setattr(watch_service, "install", lambda config, copies=(): installed.update(config=config,
                                                                                            copies=copies))
     dialog = watch_service_dialog.MapWatcherDialog(main)
-    assert dialog.maps_list.count() == 0 and not dialog.install_button.isEnabled()  # No tribe here
+    assert dialog.maps_list.count() == 0 and dialog.install_button.isEnabled()  # No tribe here: it installs anyway
+    assert dialog.new_maps_check.isChecked()  # A new install takes up new maps
     dialog.add_open_button.click()
     assert dialog.local_list.count() == 1 and dialog.install_button.isEnabled()
     dialog.install()
@@ -1194,6 +1195,74 @@ def test_the_map_watcher_dialog_takes_a_map_on_this_computer(tab, crawled, monke
     assert network_map.record_id == tab.network_map.record_id and name == "Lab" and "communities" in secrets
     dialog.deleteLater()
     main.deleteLater()
+
+
+def test_the_map_watcher_installs_with_no_maps_and_takes_them_up_later(tab, monkeypatch, tmp_path):
+    """A beginner can install it before there are any maps: it takes them up as they come."""
+    import time
+    from PyQt5.QtCore import QSettings
+    from nomad.netmap import watch_local, watch_service
+    from nomad.terminal.sessions import SessionStore
+    from nomad.ui import watch_service_dialog
+
+    class Main(QWidget):
+        admin = True
+
+        def show_status(self, message, kind="success", timeout=0):
+            self.said = message
+
+    main = Main()
+    main.settings = QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat)
+    main.session_store = SessionStore(str(tmp_path / "sessions.json"))
+    main.netmap_tab = tab
+    tab.window = main
+    monkeypatch.setattr(watch_service, "status", lambda: "Not installed")
+    installed = {}
+
+    def install(config, copies=()):
+        installed.update(config=config, copies=copies)
+        watch_service.save_config(config)
+    monkeypatch.setattr(watch_service, "install", install)
+    dialog = watch_service_dialog.MapWatcherDialog(main)
+    assert dialog.install_button.isEnabled()
+    dialog.install()
+    for _ in range(250):
+        QApplication.instance().processEvents()
+        if installed and not dialog.busy:
+            break
+        time.sleep(0.02)
+    config = installed["config"]
+    assert config["new_maps"] and config["maps"] == [] and not installed["copies"]
+    assert "no maps yet" in dialog.message_label.text() and "takes up" in dialog.message_label.text()
+    dialog.deleteLater()
+    monkeypatch.setattr(watch_service, "status", lambda: "Running")
+
+    network_map = a_crawled_map()  # A map made afterwards, as administrator: the Watcher gets it at once
+    path = store.save(network_map, tmp_path / "new.nomadmap")
+    tab.watcher_maps.map_made(network_map, path)
+    [entry] = watch_local.entries(watch_service.load_config())
+    assert entry["record_id"] == network_map.record_id and entry["name"] == "new"
+    assert "monitors new now" in main.said
+
+    second = a_crawled_map()  # Not administrator: it waits for the next time NOMAD is
+    main.admin = False
+    second_path = store.save(second, tmp_path / "second.nomadmap")
+    tab.watcher_maps.map_made(second, second_path)
+    assert len(watch_local.entries(watch_service.load_config())) == 1
+    assert [item["record_id"] for item in tab.watcher_maps.waiting()] == [second.record_id]
+    assert "next time NOMAD runs as administrator" in main.said
+    main.admin = True
+    tab.watcher_maps.give_waiting()
+    assert len(watch_local.entries(watch_service.load_config())) == 2 and tab.watcher_maps.waiting() == []
+    main.deleteLater()
+
+
+def a_crawled_map():
+    from nomad.netmap import watch_local
+    from nomad.netmap.model import NetworkMap
+    network_map = NetworkMap()
+    watch_local.ensure_record_id(network_map)
+    return network_map
 
 
 def test_the_map_watcher_dialog_takes_the_editors_backup_logins(tab, monkeypatch, tmp_path):

@@ -1,6 +1,7 @@
 """Maps on this computer that the Map Watcher monitors: maps not shared with the tribe.
 
-An administrator gives one to the Watcher in Tools > Map Watcher Service. A copy of the map goes in the Watcher's
+An administrator gives one to the Watcher in Tools > Map Watcher Service, or NOMAD does when the Watcher takes up new
+maps (watch_autoadd.py: the Watcher reads its config again when it changes). A copy of the map goes in the Watcher's
 folder (local-maps\\<its record ID>.nomadmap), with the SNMP credentials NOMAD uses for it encrypted for this computer
 in the Watcher's config, and Update Copies there copies them again after the map changes. The Watcher monitors them
 like the tribe's maps (for the NOMAD Dashboard, and for NOMAD's own map on this computer), without the tribe: it
@@ -78,6 +79,15 @@ class LocalMaps:
     def ids(self):
         return list(self.entries)
 
+    def reload(self, config):
+        """Take the config's maps again (NOMAD has given it another while it runs). Returns the IDs that are new."""
+        latest = {entry["id"]: entry for entry in entries(config)}
+        new = [map_id for map_id in latest if map_id not in self.entries]
+        self.entries = latest
+        for map_id in [map_id for map_id in self.cache if map_id not in latest]:
+            del self.cache[map_id]
+        return new
+
     def path(self, map_id):
         return self.directory / FOLDER / f"{self.entries[map_id]['record_id']}{store.EXTENSION}"
 
@@ -119,6 +129,10 @@ class CombinedMaps:
     def sync(self):
         if self.tribe is not None:
             self.tribe.sync()
+
+    def tribe_maps(self):
+        """The tribe's maps ([] without a tribe)."""
+        return self.tribe.maps() if self.tribe is not None else []
 
     def map_info(self, map_id):
         if map_id < 0:

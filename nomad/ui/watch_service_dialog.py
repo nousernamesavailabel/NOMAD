@@ -1,5 +1,8 @@
 """Tools > Map Watcher Service: watch tribe maps for new devices from this computer even when NOMAD isn't open (the
-NOMAD Map Watcher Windows service), and monitor them and maps on this computer that aren't shared with the tribe."""
+NOMAD Map Watcher Windows service), and monitor them and maps on this computer that aren't shared with the tribe.
+
+It installs with no maps at all: with Take up new maps ticked, it watches tribe maps as they're shared, and NOMAD gives
+it the maps made on this computer (watch_autoadd.py)."""
 import json
 import logging
 import os
@@ -15,6 +18,7 @@ from ..netmap import monitor, store, watch_local, watch_monitor, watch_service
 from .common import run_in_background, set_hint
 from .netmap_watch import WatchTimers
 from .theme import accent_button
+from .watch_autoadd import map_secrets
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +44,13 @@ class MapWatcherDialog(QDialog):
         self.maps_list = QListWidget()
         self.maps_list.setMaximumHeight(140)
         form.addRow("Maps to watch:", self.maps_list)
+        self.new_maps_check = QCheckBox("Take up new maps by themselves: tribe maps as they're shared, and maps "
+                                        "made on this computer")
+        self.new_maps_check.setToolTip("So it can be installed before there are any maps. A tribe map shared later "
+                                       "is watched and monitored within a minute. A map made on this computer is "
+                                       "given to it when it's saved while NOMAD runs as administrator, or the next "
+                                       "time NOMAD does. Maps unticked above stay unwatched.")
+        form.addRow("", self.new_maps_check)
         self.timers = WatchTimers()
         self.listen_check = QCheckBox("Listen for syslog and SNMP traps (opens UDP 514 and 162 in Windows Firewall)")
         form.addRow(self.timers)
@@ -243,9 +254,7 @@ class MapWatcherDialog(QDialog):
         for entry in self.local_entries:
             if entry["map"] is not None:  # With the credentials NOMAD uses for that map
                 network_map = entry["map"]
-                v3_first = network_map.crawl.get("v3_first", page.crawl_defaults.get("v3_first", True))
-                secrets = page.library.secrets_for(network_map.record_id, bool(v3_first))
-                copies.append((network_map, entry["name"], entry["path"], secrets))
+                copies.append((network_map, entry["name"], entry["path"], map_secrets(page, network_map)))
             elif entry["record_id"] in old:
                 kept.append(dict(old[entry["record_id"]], name=entry["name"]))
         return kept, copies
@@ -282,6 +291,9 @@ class MapWatcherDialog(QDialog):
     def fill(self):
         config = self.configured()
         chosen = set(config.get("maps", []))
+        new_maps = bool(config.get("new_maps", not config))  # On for a new install; off for one from before it
+        known = set(config.get("known_maps", []))
+        taking_up = new_maps and watch_service.has_tribe(config)
         page = self.window.netmap_tab
         maps = page.tribe.ensure()
         self.maps_list.clear()
@@ -289,9 +301,11 @@ class MapWatcherDialog(QDialog):
             entry = QListWidgetItem(item["name"])
             entry.setData(Qt.UserRole, item["id"])
             entry.setFlags(entry.flags() | Qt.ItemIsUserCheckable)
-            entry.setCheckState(Qt.Checked if item["id"] in chosen or (not chosen and item["id"] == page.tribe_map_id)
-                                else Qt.Unchecked)
+            taken_up = taking_up and item["id"] not in known  # Shared since it was set up: it watches it now
+            entry.setCheckState(Qt.Checked if item["id"] in chosen or taken_up or (
+                not chosen and item["id"] == page.tribe_map_id) else Qt.Unchecked)
             self.maps_list.addItem(entry)
+        self.new_maps_check.setChecked(new_maps)
         self.timers.set_values(watch_service.config_timers(config))
         self.listen_check.setChecked(config.get("listen", True))
         self.backups_check.setChecked(bool(config.get("backups")))
@@ -301,12 +315,12 @@ class MapWatcherDialog(QDialog):
         if maps is None:
             set_hint(self.message_label, "This computer has no tribe key, so the Map Watcher can only monitor maps on "
                                          "this computer (below). To watch tribe maps, connect to the tribe first "
-                                         "(Tribe > Connect to the Tribe with a Key File on the Network Map page).",
-                     "warning")
+                                         "(Tribe > Connect to the Tribe with a Key File on the Network Map page), "
+                                         "then click Install Service or Update Service again.", "info")
         elif not maps.maps():
-            set_hint(self.message_label, "There are no tribe maps yet: share one from the Network Map page "
-                                         "(Tribe > Share This Map with the Tribe), or give it maps on this computer "
-                                         "(below).", "warning")
+            set_hint(self.message_label, "There are no tribe maps yet. You can install the service now: with Take up "
+                                         "new maps ticked, it watches each one as it's shared (Tribe > Share This Map "
+                                         "with the Tribe on the Network Map page).", "info")
 
     def backup_sync(self):
         editor = getattr(self.window, "editor_tab", None)
@@ -360,7 +374,7 @@ class MapWatcherDialog(QDialog):
 
     def refresh_buttons(self):
         idle = getattr(self.window, "admin", False) and not self.busy
-        self.install_button.setEnabled(idle and (self.maps_list.count() > 0 or bool(self.local_entries)))
+        self.install_button.setEnabled(idle)  # With no maps yet too: it can take them up as they come
         for button in (self.add_open_button, self.add_file_button, self.copy_again_button):
             button.setEnabled(not self.busy)
         self.copy_again_button.setEnabled(not self.busy and bool(self.local_entries))
@@ -394,16 +408,15 @@ class MapWatcherDialog(QDialog):
     def install(self):
         chosen = self.chosen_maps()
         kept, copies = self.local_maps()
-        if not chosen and not kept and not copies:
-            set_hint(self.message_label, "Tick the maps for it to watch, or give it maps on this computer.", "warning")
-            return
+        new_maps = self.new_maps_check.isChecked()
         key = current_key(admin=True)  # On the tribe server itself, its own key (this needs administrator anyway)
         if key is None and chosen:
             set_hint(self.message_label, "This computer has no tribe key: connect to the tribe first (Tribe > Connect "
                                          "to the Tribe with a Key File on the Network Map page).", "error")
             return
-        if not chosen:
+        if not chosen and not new_maps:
             key = None  # Only maps on this computer: it runs without the tribe
+        known = [self.maps_list.item(row).data(Qt.UserRole) for row in range(self.maps_list.count())]
         backups = None
         if self.backups_check.isChecked() and key is not None:
             backups = self.backup_login_settings()
@@ -411,17 +424,17 @@ class MapWatcherDialog(QDialog):
                 return
         try:
             config = watch_service.make_config(key, chosen, self.listen_check.isChecked(), self.timers.values(),
-                                               backups=backups, monitoring=self.monitoring(), local_maps=kept)
+                                               backups=backups, monitoring=self.monitoring(), local_maps=kept,
+                                               new_maps=new_maps, known_maps=known)
         except Exception as error:
             set_hint(self.message_label, f"Couldn't prepare the service's settings: {error}", "error")
             return
         log.info("Installing the Map Watcher for maps %s and %d on this computer", json.dumps(chosen),
                  len(kept) + len(copies))
-        done = ("The Map Watcher is running. NOMAD open on other computers stands by while it watches; what it finds "
-                "appears on the tribe maps tagged NEW." if chosen else
-                "The Map Watcher is running. It monitors the maps on this computer it was given.")
+        self.window.netmap_tab.watcher_maps.note_takes_new(new_maps)
         self.run("Installing the service (this takes a few seconds)...",
-                 lambda: watch_service.install(config, copies), done, self.copied)
+                 lambda: watch_service.install(config, copies), install_done(chosen, kept or copies, new_maps, key),
+                 self.copied)
 
     def copied(self):
         for entry in self.local_entries:
@@ -454,7 +467,28 @@ class MapWatcherDialog(QDialog):
                                 "Stop and remove the Map Watcher service and its firewall rules? NOMAD left open "
                                 "with Watch ticked takes over watching.") != QMessageBox.Yes:
             return
-        self.run("Removing the service...", watch_service.uninstall, "Removed.")
+        self.run("Removing the service...", watch_service.uninstall, "Removed.", self.uninstalled)
+
+    def uninstalled(self):
+        self.window.netmap_tab.watcher_maps.note_takes_new(False)  # New maps no longer wait for it
+
+
+def install_done(chosen, local, new_maps, key):
+    """What installing says once it's done."""
+    if chosen:
+        done = ("The Map Watcher is running. NOMAD open on other computers stands by while it watches; what it finds "
+                "appears on the tribe maps tagged NEW.")
+    elif local:
+        done = "The Map Watcher is running. It monitors the maps on this computer it was given."
+    elif new_maps:
+        done = "The Map Watcher is running. It has no maps yet."
+    else:
+        return ("The Map Watcher is running, with no maps yet. Tick the maps for it to watch, or give it maps on "
+                "this computer, then click Update Service.")
+    if new_maps:
+        done += (" It takes up " + ("tribe maps as they're shared, and " if key is not None else "") +
+                 "maps made on this computer while NOMAD runs as administrator (or the next time it does).")
+    return done
 
 
 def interval_combo(seconds):

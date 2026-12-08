@@ -565,6 +565,13 @@ Watching runs where the switches can be reached, and the tribe server may not be
 2. **Tools** > **Map Watcher Service...** and install it.
 3. Tick the tribe maps to watch, and set the timers.
 
+You can install the service before you have any maps. Leave **Take up new maps by themselves** ticked, and the service adds maps as they are made:
+
+- A tribe map shared after the service was installed is watched and monitored within a minute. Tribe maps that were already there and left unticked stay unwatched.
+- A map saved on this computer is given to the service as soon as it's saved, if NOMAD is running as administrator. If it isn't, the map waits and is given to the service the next time NOMAD runs as administrator.
+
+To watch tribe maps, connect to the tribe before you install the service. If you connect afterwards, open **Tools** > **Map Watcher Service...** again and click **Update Service**.
+
 The service takes over from NOMAD left open elsewhere, listens for the switches' syslog and traps (opening UDP 514 and 162 in Windows Firewall) and adds what it finds to the tribe maps. If the Syslog Collector service runs on the same computer, the Map Watcher reads syslog from it instead of listening on UDP 514.
 
 You can also install it from **Tools** > **Services & Firewall...** (see [Services and firewall](services.md)).

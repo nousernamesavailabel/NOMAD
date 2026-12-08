@@ -299,6 +299,82 @@ def test_maps_on_this_computer_are_copied_in_and_monitored_without_the_tribe(tmp
     engine.monitoring.store.close()
 
 
+def test_the_watcher_installs_with_no_maps_and_monitors_the_maps_nomad_gives_it_later(tmp_path):
+    import os
+    config = watch_service.make_config(None, [], new_maps=True)
+    assert config["new_maps"] and "known_maps" not in config  # No tribe: nothing to know
+    watch_service.save_config(config, tmp_path)
+    engine = watch_service.make_engine(tmp_path)
+    assert engine.new_maps and engine.monitoring is not None and engine.monitoring.map_ids == []
+    engine.take_new_maps()  # The config hasn't changed: nothing new
+    assert engine.monitoring.map_ids == []
+
+    network_map = a_map()  # NOMAD gives it a map made on this computer (as watch_autoadd does)
+    watch_local.ensure_record_id(network_map)
+    latest = watch_service.load_config(tmp_path)
+    watch_local.add(latest, tmp_path, network_map, "Lab", "", {"communities": ["lab"]}, protect=str)
+    watch_service.save_config(latest, tmp_path)
+    later = engine.config_stamp + 5
+    os.utime(tmp_path / "config.json", (later, later))
+    engine.take_new_maps()
+    assert engine.monitoring.map_ids == [-1] and -1 in engine.monitoring.states
+    assert engine.maps.map_info(-1)["name"] == "Lab"
+    assert engine.monitoring.store.get_meta("monitor", {})["maps"] == [-1]
+    engine.take_new_maps()  # Read once
+    assert engine.monitoring.map_ids == [-1]
+    engine.monitoring.store.close()
+
+
+def test_the_watcher_takes_up_tribe_maps_shared_after_it_was_set_up():
+    class Maps:
+        listed = [{"id": 1, "name": "HQ"}, {"id": 2, "name": "Branch"}]
+
+        def tribe_maps(self):
+            return list(self.listed)
+
+    class Runner:
+        def __init__(self):
+            self.added = []
+
+        def add_map(self, map_id):
+            self.added.append(map_id)
+
+    engine = watch_service.WatchEngine(Maps(), [1], "pc-service", listen=False)
+    engine.new_maps, engine.known_maps = True, {1, 2}  # Map 2 was there and left unticked: it stays unwatched
+    engine.monitoring, engine.sweeps = Runner(), Runner()
+    engine.next_lease = 99.0
+    engine.take_new_tribe_maps()
+    assert set(engine.watched) == {1}
+    Maps.listed.append({"id": 3, "name": "Lab"})  # Shared since
+    engine.take_new_tribe_maps()
+    assert set(engine.watched) == {1, 3} and engine.monitoring.added == [3] and engine.sweeps.added == [3]
+    assert engine.next_lease == 0.0  # Claimed on this step
+    engine.take_new_tribe_maps()
+    assert engine.monitoring.added == [3]
+
+
+def test_tribe_maps_taken_up_are_watched_from_the_start_after_a_restart(tmp_path):
+    """Their monitoring carries on: they're in the list monitoring starts with, so it isn't forgotten."""
+    config = {"maps": [1], "new_maps": True, "known_maps": [1, 2], "server_id": "srv", "secret": "x"}
+
+    class Tribe:
+        def maps(self):
+            return [{"id": 1}, {"id": 2}, {"id": 5}]
+
+    engine = watch_service.WatchEngine(watch_local.CombinedMaps(Tribe(), None), [1], "pc-service", listen=False)
+    watch_service.take_up_maps(engine, config, None, tmp_path / "config.json", 0.0)
+    assert set(engine.watched) == {1, 5}
+
+
+def test_a_new_map_carries_on_from_its_saved_statuses(tmp_path):
+    store_ = MonitorStore(tmp_path / "status.db")
+    runner = MonitorRunner(FakeMaps(a_map()), [], store_, lambda map_id, settings: WatchOptions())
+    runner.add_map(7)
+    runner.add_map(7)
+    assert runner.map_ids == [7] and 7 in runner.states
+    store_.close()
+
+
 def test_the_dashboard_reads_the_watchers_maps_on_this_computer(tmp_path):
     from nomad.dashboard.engine import LocalMapReader
     network_map = a_map()

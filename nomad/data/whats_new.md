@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.22.0] - 2026-12-08
+
+- **Changed:** the Map Watcher service can be installed before there are any maps. With **Take up new maps by themselves** ticked, it watches new tribe maps as they're shared and monitors maps made on this computer (given to it while NOMAD runs as administrator).
+
 ## [2.21.2] - 2026-12-08
 
 - **Fixed:** the NetFlow page no longer says it isn't collecting while the Flow Collector service is running, and its tables show much faster with every interface chosen.

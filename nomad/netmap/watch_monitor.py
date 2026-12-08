@@ -428,6 +428,21 @@ class MonitorRunner:
             log.info("Nothing was monitoring for %s (from %s): left out of the uptime",
                      monitor.duration_text(gap[1] - gap[0]), time.strftime("%Y-%m-%d %H:%M", time.localtime(gap[0])))
 
+    def add_map(self, map_id):
+        """Monitor another map from now on (the watcher took it up while running; from its thread). It carries on
+        from its statuses saved before a restart, if any."""
+        map_id = int(map_id)
+        if map_id in self.states:
+            return
+        state = MapState(self.clock)
+        monitor_record.restore(state.tracker, self.store.saved_statuses(map_id))
+        state.hardware = self.store.saved_hardware(map_id)
+        self.states[map_id] = state
+        self.map_ids = self.map_ids + [map_id]  # A new list: the monitoring's thread may be going through the old one
+        meta = dict(self.store.get_meta("monitor", {}) or {})
+        meta["maps"] = list(self.map_ids)
+        self.store.set_meta("monitor", meta)
+
     def run(self):
         while not self.stop_event.is_set():
             try:
@@ -684,6 +699,12 @@ class SweepRunner:
     @property
     def enabled(self):
         return self.settings["sweep_hours"] > 0
+
+    def add_map(self, map_id):
+        """Sweep another map's subnets from the next sweep on (a new list: the sweeps' thread may be going through
+        the old one)."""
+        if int(map_id) not in self.map_ids:
+            self.map_ids = self.map_ids + [int(map_id)]
 
     def start(self):
         if not self.enabled:
