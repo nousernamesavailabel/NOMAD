@@ -6,6 +6,12 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.21.2] - 2026-12-08
+
+### Fixed
+- **NetFlow page: "Not collecting flows" while the Flow Collector service was running.** The page looks for the service with a 2-second limit, then kept that limit for its own questions. On a busy router, summing the top talkers takes longer than that, so every refresh ran out of time. The page then took the service for stopped, said it wasn't collecting and cleared what it showed, until the next check 30 seconds later found the service again. The page's questions now get the usual 30 seconds (`FlowsTab.ask_service`).
+- **NetFlow: every interface reads only the minutes asked about.** With every interface chosen, the collector's database went through the router's whole history (14 days by default) even for the last 15 minutes. On a busy router that took 2 to 3 seconds for each table. It now uses its index by minute, so short ranges answer at once (`FlowQueries.where`). The Flow Collector service gets this when it is updated.
+
 ## [2.21.1] - 2026-12-08
 
 ### Fixed

@@ -344,3 +344,20 @@ def test_a_minute_with_too_many_keys_sums_the_smaller_away(tmp_path, monkeypatch
     assert top["other"][0] + sum(row[1] for row in top["rows"]) == top["total"][0]
     queries.close()
     writer.close()
+
+
+def test_every_interface_reads_only_the_minutes_asked_about(tmp_path):
+    """Without an interface, the (exporter, ifindex, ...) index can't skip to the minutes asked about: reading
+    15 minutes went through the router's whole history (seconds on a busy one) until the minute index was used."""
+    path = tmp_path / "flows.db"
+    store.connect(path).close()
+    queries = store.FlowQueries(path)
+    clauses, parameters = queries.where("192.0.2.1", None, store.BOTH)
+    condition = " AND ".join(clauses + ["minute BETWEEN ? AND ?"])
+    for table in ("tops", "totals"):
+        plan = queries.rows(f"EXPLAIN QUERY PLAN SELECT SUM(bytes) FROM {table} WHERE {condition}",
+                            (*parameters, 1, 2))
+        assert f"{table}_minute" in str(plan)
+    clauses, _ = queries.where("192.0.2.1", 3, store.BOTH)
+    assert "exporter = ?" in clauses  # One interface: its own index still serves it
+    queries.close()

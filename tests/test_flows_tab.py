@@ -455,3 +455,16 @@ def test_same_interface_names():
     assert flows_tab.same_interface("Loopback0", "Lo0") and flows_tab.same_interface("BDI96", "BD96")
     assert not flows_tab.same_interface("To the ISP", "Gi0/1")
     assert not flows_tab.same_interface("Loopback10", "Lo0")
+
+
+def test_service_found_keeps_the_usual_time_for_the_pages_questions(monkeypatch):
+    """The service is looked for with a 2 s limit, but the page's own questions take longer than that on a busy
+    router: kept with the 2 s limit, every refresh ran out and the page said it wasn't collecting."""
+    from nomad.flows import api
+    monkeypatch.setattr(flows_tab, "service_state", lambda: "Running")
+    limits = []
+    monkeypatch.setattr(api.ServiceSource, "status", lambda self: limits.append(self.timeout) or {"port": 2055})
+    source, status = FlowsTab.ask_service()
+    assert limits == [2]
+    assert status == {"port": 2055}
+    assert source.timeout == api.TIMEOUT

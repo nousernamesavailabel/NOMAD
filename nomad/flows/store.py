@@ -363,7 +363,9 @@ class FlowQueries:
         as they came in) and a direction."""
         clauses, parameters = [], []
         if exporter:
-            clauses.append("exporter = ?")
+            # Every interface: the + keeps SQLite off the (exporter, ifindex, ...) index, which can't skip to the
+            # minutes asked about without an interface, so it read the router's whole history even for 15 minutes
+            clauses.append("exporter = ?" if ifindex is not None else "+exporter = ?")
             parameters.append(exporter)
         if ifindex is None:
             direction = IN

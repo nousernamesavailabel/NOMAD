@@ -469,11 +469,14 @@ class FlowsTab(QWidget):
         takes Windows two seconds."""
         if service_state() in ("Not installed", "Stopped"):
             return None
-        source = ServiceSource(timeout=2)
+        probe = ServiceSource(timeout=2)
         try:
-            return source, source.status()
+            status = probe.status()
         except FlowSourceError:
             return None
+        # The page's own questions get the usual time: summing the minutes takes longer than two seconds on a busy
+        # router, and running out of it looked like the service had stopped (so the page said it wasn't collecting)
+        return ServiceSource(probe.port), status
 
     def on_service_answer(self, answer):
         if answer is None:

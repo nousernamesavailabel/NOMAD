@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.21.2] - 2026-12-08
+
+- **Fixed:** the NetFlow page no longer says it isn't collecting while the Flow Collector service is running, and its tables show much faster with every interface chosen.
+
 ## [2.21.1] - 2026-12-08
 
 - **Fixed:** in the terminal, Claude Code and other programs that set the keyboard mode no longer make all the text underlined.
