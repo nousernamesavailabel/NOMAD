@@ -13,6 +13,7 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 - **Arranging round the hub.** **Re-arrange** and arranging selected devices place a mesh as a hub node linked to its devices, so they sit together round it rather than strung across the layers. When the map's top device is in the mesh, the hub goes on top. Not for **Grid**, or a mesh opened to draw every link (`NetworkMapTab.with_mesh_hubs`, `mesh.layout_graph`). Right-click a hub > **Arrange in a Ring** places its devices round an oval where they are (`layout.ring`); Undo puts them back.
 - **Show Full Meshes as Hubs** (on by default) in the Re-arrange menu, the map background's menu and a hub's menu turns it off for both views. It's remembered.
 - **NOMAD Dashboard: full meshes as hubs** on both views, worked out by the same code (`views.mesh_rows`). Click a device or hover its spoke to draw its links, click the hub to draw them all.
+- **Ansible Inventory: column filters.** The device table has a filter button on each column's header, as the other pages' tables do (`TableFilter`). Tick the kinds, models, Ansible OSes, locations or folders to show, then **All Shown** or **None Shown** ticks just those. The filter box still works on top of them, and "Showing N of M" sits beside it while anything is filtered. Choosing an Ansible OS keeps the filters right after the table sorts again.
 
 ## [2.22.0] - 2026-12-08
 

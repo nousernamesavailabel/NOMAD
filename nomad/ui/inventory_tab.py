@@ -1,8 +1,9 @@
 """Ansible Inventory page: an Ansible inventory (YAML or INI) of the Network Map's devices and the saved SSH sessions,
 grouped by site, building and room, kind, Ansible OS and session folder.
 
-Tick the devices to put in it; the Ansible OS each needs is worked out from what the map read of it, or chosen with
-Set Ansible OS. The inventory is shown as it's made, to copy or save. Passwords are never put in it.
+Tick the devices to put in it (narrow the table with its columns' filter buttons or the filter box, then tick
+all shown); the Ansible OS each needs is worked out from what the map read of it, or chosen with Set Ansible OS.
+The inventory is shown as it's made, to copy or save. Passwords are never put in it.
 """
 import datetime
 import ipaddress
@@ -20,7 +21,8 @@ from .. import inventory
 from ..inventory import EXTENSIONS, FORMAT_NAMES, INI, NONE, PLATFORMS, YAML
 from ..netmap.model import NETWORK_KINDS
 from .ansible_import_dialog import import_ansible_inventory
-from .common import ColumnFitter, SortableTableItem, set_hint
+from .common import SortableTableItem, set_hint
+from .table_filter import TableFilter
 from .theme import accent_button, monospace_font
 
 log = logging.getLogger(__name__)
@@ -142,6 +144,9 @@ class InventoryTab(QWidget):
         self.filter_input.setClearButtonEnabled(True)
         self.filter_input.textChanged.connect(self.apply_filter)
         tools.addWidget(self.filter_input, 1)
+        self.count_label = QLabel()
+        self.count_label.hide()
+        tools.addWidget(self.count_label)
         tools.addWidget(QLabel("Tick:"))
         self.network_button = QPushButton("Network Devices")
         self.network_button.setToolTip("Tick the switches, routers, firewalls and devices with an Ansible OS shown, "
@@ -181,7 +186,7 @@ class InventoryTab(QWidget):
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
-        ColumnFitter(self.table)
+        self.table_filter = TableFilter(self.table, self.show_counts)  # A filter button on each column's header
         self.table.setSortingEnabled(True)
         self.table.sortByColumn(COL_NAME, Qt.AscendingOrder)
         self.table.itemChanged.connect(self.on_item_changed)
@@ -382,7 +387,7 @@ class InventoryTab(QWidget):
         finally:
             self.table.setSortingEnabled(True)
             self.filling = False
-        self.apply_filter()
+        self.table_filter.apply()
 
     def os_item(self, entry):
         platform = PLATFORMS.get(self.entry_platform(entry))
@@ -403,11 +408,12 @@ class InventoryTab(QWidget):
         return next((entry for entry in self.entries if entry.key == key), None)
 
     def apply_filter(self):
-        words = self.filter_input.text().strip().lower().split()
-        for row in range(self.table.rowCount()):
-            text = " ".join(self.table.item(row, column).text().lower() for column in range(len(COLUMNS))
-                            if self.table.item(row, column) is not None)
-            self.table.setRowHidden(row, not all(word in text for word in words))
+        """The filter box: rows with each word in any column, on top of the column filters."""
+        self.table_filter.set_text(self.filter_input.text())
+
+    def show_counts(self, shown, total):
+        self.count_label.setText(f"Showing {shown} of {total}")
+        self.count_label.setVisible(self.table_filter.active)
 
     def visible_rows(self):
         return [row for row in range(self.table.rowCount()) if not self.table.isRowHidden(row)]
@@ -493,6 +499,7 @@ class InventoryTab(QWidget):
         finally:
             self.table.setSortingEnabled(True)
             self.filling = False
+        self.table_filter.apply()  # Sorting again moved rows but not which are hidden, and the OS may be filtered
         self.update_preview()
 
     # ----------------------------------------------------------------- The inventory

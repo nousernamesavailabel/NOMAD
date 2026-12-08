@@ -198,7 +198,7 @@ Like pathping, it separates real loss from a router that just doesn't answer pin
 
 Makes an Ansible inventory, in YAML or INI, from the Network Map's devices and your saved SSH sessions, ready to copy or save for a control node.
 
-1. Tick the devices to include. **Network Devices**, **All Shown** and **None Shown** tick whatever the filter shows.
+1. Tick the devices to include. To narrow the list, click the filter button on a column's header (or right-click the header) and tick the values to show, or type in the filter box. **Network Devices**, **All Shown** and **None Shown** tick only the devices shown.
 2. Check each device's **Ansible OS**. NOMAD works it out from what the map read. Where it can't tell or gets it wrong, select the devices and use **Set Ansible OS**.
 3. Choose the groupings and options.
 4. **Copy** or **Save As...**

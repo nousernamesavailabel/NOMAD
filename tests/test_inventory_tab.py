@@ -9,7 +9,7 @@ from PyQt5.QtWidgets import QApplication, QFileDialog, QMainWindow, QStackedWidg
 
 from nomad.netmap.model import FIREWALL, HOST, ROOM, SWITCH, Device, NetworkMap
 from nomad.terminal.sessions import Credential, Session, SessionStore
-from nomad.ui.inventory_tab import COL_NAME, COL_OS, InventoryTab
+from nomad.ui.inventory_tab import COL_KIND, COL_NAME, COL_OS, InventoryTab
 
 
 class MapPage(QObject):
@@ -117,6 +117,23 @@ def test_ticking_set_os_and_options_change_the_inventory(setup):
     page.filter_input.setText("core")
     assert [row for row in range(page.table.rowCount()) if not page.table.isRowHidden(row)] == \
            [row_of(page, "core.corp.example")]
+
+
+def test_column_filters_then_tick_all_shown(setup):
+    window, page, map_page, store = setup
+    page.tick_none()
+    kind = page.table.item(row_of(page, "edge-fw"), COL_KIND).text()
+    page.table_filter.set_filter(COL_KIND, {kind})  # As the Kind column's filter button does
+    assert page.visible_rows() == [row_of(page, "edge-fw")]
+    assert page.count_label.isVisibleTo(page) and page.count_label.text() == f"Showing 1 of {page.table.rowCount()}"
+    page.tick_all()
+    assert "edge-fw" in page.preview.toPlainText() and "pc1" not in page.preview.toPlainText()
+
+    page.table.selectRow(row_of(page, "edge-fw"))  # Choosing an OS sorts again: the filter still holds
+    page.on_os_chosen(next(action for action in page.os_actions if action.data() == "asa"))
+    assert page.visible_rows() == [row_of(page, "edge-fw")]
+    page.table_filter.clear()
+    assert len(page.visible_rows()) == page.table.rowCount() and not page.count_label.isVisibleTo(page)
 
 
 def test_new_sessions_and_maps_are_picked_up(setup):
