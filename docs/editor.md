@@ -29,7 +29,7 @@ The editor colors Cisco configurations (IOS, IOS XE, NX-OS, ASA and FTD) and fol
 | Ctrl+G | Go to a line |
 | Alt+drag | Select a column. Typing goes into every line of it. |
 
-Find and replace takes regular expressions. Tick **Regular expression**, then use `\1` in the replacement for the first group. **Replace All** is one step to undo. **Count** says how many matches there are.
+Click **Find...** or **Replace...** above the tabs, or press Ctrl+F or Ctrl+H. Find and replace takes regular expressions. Tick **Regular expression**, then use `\1` in the replacement for the first group. **Replace All** is one step to undo. **Count** says how many matches there are.
 
 ## Compare
 

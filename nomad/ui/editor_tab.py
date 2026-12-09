@@ -164,7 +164,10 @@ class EditorTab(QWidget):
         for label, tip, slot in (("New", "A new tab (Ctrl+N)", self.new_document),
                                  ("Open...", "Open files (Ctrl+O)", self.open_files),
                                  ("Save", "Save (Ctrl+S)", self.save_current),
-                                 ("Save As...", "Save as a file (Ctrl+Shift+S)", self.save_current_as)):
+                                 ("Save As...", "Save as a file (Ctrl+Shift+S)", self.save_current_as),
+                                 ("Find...", "Find in this tab (Ctrl+F; F3 / Shift+F3 for next / previous)",
+                                  self.focus_find),
+                                 ("Replace...", "Find and replace in this tab (Ctrl+H)", self.show_replace)):
             button = QPushButton(label)
             button.setToolTip(tip)
             button.clicked.connect(slot)

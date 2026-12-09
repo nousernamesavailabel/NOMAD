@@ -6,6 +6,11 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.22.1] - 2026-12-09
+
+### Added
+- **Editor:** **Find...** and **Replace...** buttons beside Save As open the find and replace bar, which until now only opened with Ctrl+F and Ctrl+H.
+
 ## [2.22.0] - 2026-12-08
 
 ### Added

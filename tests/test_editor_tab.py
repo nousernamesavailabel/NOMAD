@@ -498,6 +498,17 @@ def test_find_replace_through_page(page, app):
     assert doc.editor.text() == "ntp server 10.9.9.1\nntp server 10.9.9.2\n"
 
 
+def test_find_and_replace_buttons_open_the_bar(page, app):
+    from PyQt5.QtWidgets import QPushButton
+    page.open_text("hostname R1\n", "x", Document.FILE, False)
+    buttons = {button.text(): button for button in page.findChildren(QPushButton)}
+    buttons["Find..."].click()
+    assert not page.find_bar.isHidden() and page.find_bar.replace_row.isHidden()
+    page.find_bar.close_bar()
+    buttons["Replace..."].click()
+    assert not page.find_bar.isHidden() and not page.find_bar.replace_row.isHidden()
+
+
 def test_pull_dialog_lists_devices_to_pick(page, app):
     from nomad.terminal.sessions import Session
     from nomad.ui.editor_panels import PullDialog
