@@ -10,6 +10,7 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [2.22.0] - 2026-12-08
 
+- **Added:** a Setup Guide for new users. The first time NOMAD starts on a computer with nothing set up, it walks you through setting a master password, saving your logins as credentials, importing sessions (PuTTY, SecureCRT, Ansible, a shared file or a NOMAD backup), connecting to your tribe, and choosing the text size. Every step is optional. Open it again any time from **Help** > **Setup Guide...**
 - **Changed:** the Map Watcher service can be installed before there are any maps. With **Take up new maps by themselves** ticked, it watches new tribe maps as they're shared and monitors maps made on this computer (given to it while NOMAD runs as administrator).
 - **Changed:** tool search (Ctrl+K) ranks the best match first and highlights it for Enter. Words can be typed in any order, small typos still find the tool, and every tool can be found by what it does. Use the Up and Down arrow keys to choose another result.
 - **Changed:** the tool search box is emptied when the drawer closes, so the next Ctrl+K shows the full list.

@@ -105,21 +105,24 @@ def export_terminal(window):
                             "embedded; their paths are preserved. Live connections are not restored.")
 
 
-def import_terminal(window):
+def import_terminal(window, parent=None):
+    """Restore a NOMAD terminal backup. parent: the window its questions go over (the Setup Guide's), else the main
+    window. Returns whether it was restored."""
+    parent = parent or window
     tab = window.terminal_tab
-    path, _ = QFileDialog.getOpenFileName(window, "Import NOMAD Terminal Settings and Sessions", "",
+    path, _ = QFileDialog.getOpenFileName(parent, "Import NOMAD Terminal Settings and Sessions", "",
                                         "NOMAD terminal backup (*.nomad)")
     if not path:
-        return
-    password = backup_password(window, False)
+        return False
+    password = backup_password(parent, False)
     if password is None:
-        return
+        return False
     try:
         data = read_backup(path, password)
     except (OSError, BackupError) as error:
-        QMessageBox.critical(window, "Import NOMAD Terminal", str(error))
-        return
-    answer = QMessageBox.question(window, "Import NOMAD Terminal",
+        QMessageBox.critical(parent, "Import NOMAD Terminal", str(error))
+        return False
+    answer = QMessageBox.question(parent, "Import NOMAD Terminal",
                                   f"Restore {len(data['sessions'])} saved sessions and all terminal settings?\n\n"
                                   "This replaces your saved sessions, recent connections, command buttons, "
                                   "highlighting and Terminal/SCP/RDP preferences. Existing live connections stay open. "
@@ -127,9 +130,9 @@ def import_terminal(window):
                                   "Export a backup first if you want to keep the current configuration.",
                                   QMessageBox.Yes | QMessageBox.No)
     if answer != QMessageBox.Yes:
-        return
-    if not ensure_unlocked(window, tab.store, "Unlock NOMAD to restore the saved credentials."):
-        return
+        return False
+    if not ensure_unlocked(parent, tab.store, "Unlock NOMAD to restore the saved credentials."):
+        return False
     try:
         restore_backup(data, tab.store, tab.commands, tab.highlights, window.settings)
         tab.restore_settings(window.settings)
@@ -138,6 +141,7 @@ def import_terminal(window):
             window.rdp_tab.restore_settings(window.settings)
         window.set_text_scale(window.settings.value("view/text_scale", 1.0, float))
     except (OSError, CredentialError, VaultLocked, ValueError, TypeError) as error:
-        QMessageBox.critical(window, "Import NOMAD Terminal", f"Couldn't finish restoring the backup:\n\n{error}")
-        return
-    QMessageBox.information(window, "Import NOMAD Terminal", "Restored NOMAD terminal settings and sessions.")
+        QMessageBox.critical(parent, "Import NOMAD Terminal", f"Couldn't finish restoring the backup:\n\n{error}")
+        return False
+    QMessageBox.information(parent, "Import NOMAD Terminal", "Restored NOMAD terminal settings and sessions.")
+    return True

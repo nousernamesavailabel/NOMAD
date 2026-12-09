@@ -199,6 +199,19 @@ def protect_secret(parent, store, secret):
         return store.vault.protect(secret)
 
 
+def set_master_password(store, new, confirm, current=None):
+    """Turn the master password on (current None) or change it, and save. Returns how many saved secrets couldn't be
+    read and were cleared. Raises VaultError saying what's wrong (too short, the two don't match, wrong current)."""
+    problem = password_problem(new)
+    if problem:
+        raise VaultError(problem)
+    if new != confirm:
+        raise VaultError("The two new passwords don't match.")
+    cleared = busy(lambda: store.vault.set_password(vault_sessions(store), new, current))
+    store.save()
+    return cleared
+
+
 class NewPasswordDialog(QDialog):
     """Set the master password for the first time, or change it."""
 
@@ -236,22 +249,12 @@ class NewPasswordDialog(QDialog):
         self.changing = changing
 
     def save(self):
-        new = self.new.text()
-        problem = password_problem(new)
-        if problem:
-            set_hint(self.error, problem, "error")
-            return
-        if new != self.confirm.text():
-            set_hint(self.error, "The two new passwords don't match.", "error")
-            return
         try:
-            cleared = busy(lambda: self.store.vault.set_password(vault_sessions(self.store), new,
-                                                                 self.current.text() if self.changing else None))
+            self.cleared = set_master_password(self.store, self.new.text(), self.confirm.text(),
+                                               self.current.text() if self.changing else None)
         except VaultError as error:
             set_hint(self.error, str(error), "error")
             return
-        self.store.save()
-        self.cleared = cleared
         self.accept()
 
 

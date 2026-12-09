@@ -130,6 +130,7 @@ class MainWindow(QMainWindow):
         self.refresh()
         self.tribe_banner.check()
         self.service_banner.start()
+        QTimer.singleShot(500, self.offer_setup_guide)  # Once the window is up and drawn
 
     # ----------------------------------------------------------------- UI setup
 
@@ -429,6 +430,7 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("View &Log...", self.show_log)
 
         help_menu = self.menuBar().addMenu("&Help")
+        help_menu.addAction("&Setup Guide...", self.show_setup_guide)
         help_menu.addAction("&Keyboard Shortcuts", self.show_shortcuts)
         help_menu.addAction("What's &New...", self.show_whats_new)
         help_menu.addAction("&About", self.show_about)
@@ -865,9 +867,10 @@ class MainWindow(QMainWindow):
         self.start_as_admin_action.setChecked(on)
         self.start_as_admin_check.setChecked(on)
 
-    def set_start_as_admin(self, on):
-        """Always Start as Administrator ticked or unticked (File menu, or the banner): saved for main() to read next
-        time. Ticked without the rights now, it offers to restart with them."""
+    def set_start_as_admin(self, on, offer_restart=True):
+        """Always Start as Administrator ticked or unticked (File menu, the banner, or the Setup Guide): saved for
+        main() to read next time. Ticked without the rights now, it offers to restart with them (not from the Setup
+        Guide, which would close)."""
         if self.elevated_for_other is not None:
             self.show_start_as_admin(True)
             QMessageBox.information(
@@ -880,7 +883,7 @@ class MainWindow(QMainWindow):
         self.settings.setValue(START_AS_ADMIN_SETTING, bool(on))
         self.show_start_as_admin(bool(on))
         log.info("Always start as administrator: %s", "on" if on else "off")
-        if on and not self.admin:
+        if on and not self.admin and offer_restart:
             reply = QMessageBox.question(
                 self, "Always Start as Administrator",
                 f"{APP_NAME} will start as administrator from now on (hold Shift while it starts to start without "
@@ -1021,3 +1024,12 @@ class MainWindow(QMainWindow):
 
     def show_whats_new(self):
         WhatsNewDialog(self).exec_()
+
+    def show_setup_guide(self):
+        from .setup_guide import SetupGuide
+        SetupGuide(self).exec_()
+
+    def offer_setup_guide(self):
+        """The first time NOMAD starts with nothing set up, open the Setup Guide (once only)."""
+        from .setup_guide import offer_setup_guide
+        offer_setup_guide(self)

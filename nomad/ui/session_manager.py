@@ -722,37 +722,40 @@ class SessionManager(QWidget):
             self.store.delete_folder(folder)
             self.fill_tree()
 
-    def import_from_putty(self):
+    def import_from_putty(self, parent=None):
+        """parent: the window its messages go over (the Setup Guide's), else this page."""
+        parent = parent or self
         try:
             added = import_putty(self.store)
         except OSError as error:
-            QMessageBox.critical(self, "Import from PuTTY", f"Couldn't read PuTTY's sessions:\n\n{error}")
+            QMessageBox.critical(parent, "Import from PuTTY", f"Couldn't read PuTTY's sessions:\n\n{error}")
             return
         self.fill_tree()
         message = f"Imported {added} session{'' if added == 1 else 's'} from PuTTY into the folder " \
                   "\"Imported from PuTTY\"." if added else \
             "No new PuTTY sessions to import (none saved, or all imported already)."
-        QMessageBox.information(self, "Import from PuTTY", message)
+        QMessageBox.information(parent, "Import from PuTTY", message)
 
-    def import_from_securecrt(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Import from SecureCRT", "",
+    def import_from_securecrt(self, parent=None):
+        parent = parent or self
+        path, _ = QFileDialog.getOpenFileName(parent, "Import from SecureCRT", "",
                                               "SecureCRT export (*.xml);;All files (*)")
         if not path:
             return
         try:
             export = read_securecrt_export(path)
         except SecureCrtError as error:
-            QMessageBox.warning(self, "Import from SecureCRT", str(error))
+            QMessageBox.warning(parent, "Import from SecureCRT", str(error))
             return
-        decrypted = self.decrypt_securecrt(export)
+        decrypted = self.decrypt_securecrt(export, parent)
         protect = None
-        if decrypted and ensure_unlocked(self, self.store, "The master password is needed to save the imported "
+        if decrypted and ensure_unlocked(parent, self.store, "The master password is needed to save the imported "
                                                            "passwords."):
             protect = self.store.vault.protect
         try:
             added, saved = import_securecrt(self.store, export, protect)
         except OSError as error:
-            QMessageBox.critical(self, "Import from SecureCRT", f"Couldn't save the sessions:\n\n{error}")
+            QMessageBox.critical(parent, "Import from SecureCRT", f"Couldn't save the sessions:\n\n{error}")
             return
         self.collapsed.discard(SECURECRT_FOLDER)
         self.fill_tree()
@@ -772,7 +775,7 @@ class SessionManager(QWidget):
             message += (f"\n\nSkipped {len(export.skipped)} session{'' if len(export.skipped) == 1 else 's'} NOMAD "
                         "can't open (RLogin, TAPI or no host): " + ", ".join(export.skipped[:5]) +
                         (", ..." if len(export.skipped) > 5 else ""))
-        QMessageBox.information(self, "Import from SecureCRT", message)
+        QMessageBox.information(parent, "Import from SecureCRT", message)
 
     def export_to_share(self, sessions, folders):
         """Export Sessions to Share, starting with these sessions and folders ticked (None: all of them)."""
@@ -784,14 +787,14 @@ class SessionManager(QWidget):
         if import_shared_sessions(self, self.store) is not None:
             self.fill_tree()
 
-    def import_from_ansible(self, folder=None):
+    def import_from_ansible(self, folder=None, parent=None):
         """Import Sessions from Ansible; from a folder's right-click, into that folder."""
-        if import_ansible_inventory(self, self.store, folder) is not None:
+        if import_ansible_inventory(parent or self, self.store, folder) is not None:
             if folder:
                 self.collapsed.discard(folder)
             self.fill_tree()
 
-    def decrypt_securecrt(self, export):
+    def decrypt_securecrt(self, export, parent=None):
         """Decrypt the export's saved passwords, asking for SecureCRT's configuration passphrase if one was set.
         Returns how many decrypted (0 if the user skips them)."""
         if not export.encrypted_count:
@@ -805,7 +808,7 @@ class SessionManager(QWidget):
                   "passphrase.\n\nEnter the passphrase to import the passwords too, or Cancel to import the "
                   "sessions without them:")
         while True:
-            passphrase, ok = QInputDialog.getText(self, "SecureCRT Passphrase", prompt, QLineEdit.Password)
+            passphrase, ok = QInputDialog.getText(parent or self, "SecureCRT Passphrase", prompt, QLineEdit.Password)
             if not ok:
                 return 0
             try:

@@ -26,6 +26,8 @@ Windows may warn about an app it doesn't recognize, because the exe isn't code-s
 
 ### 2. Find your way around
 
+The first time you start NOMAD, the **Setup Guide** opens. It helps you set a master password, save your logins, import sessions from PuTTY, SecureCRT or Ansible, and connect to your tribe. Every step is optional. You can open it again from **Help** > **Setup Guide...**
+
 1. Pick your **adapter** at the top of the window. Many pages work with it.
 2. Press **Ctrl+K** and type what you want, such as "ping" or "file transfer", to open a tool.
 3. Right-click a tool to pin it to the **favorites rail** on the left.
