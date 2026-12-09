@@ -4,12 +4,11 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.22.0] - 2026-12-08
+
 - **Added:** on the Network Map and the dashboard's map, a full mesh (four or more devices each linked to every other) is drawn as a hub with a spoke to each device, instead of a line between every two. Select a device or hover its spoke to see its links, or double-click the hub to see them all. A mesh with a link or two missing gets an amber hub that says which. Untick **Show Full Meshes as Hubs** in the Re-arrange menu to draw every line.
 - **Added:** the Ansible Inventory page's device table has a filter button on each column, as other pages do. Filter by kind, model, Ansible OS, location or folder, then click **All Shown** to tick just those devices.
 - **Added:** loading visuals. When something takes more than a moment, the table or graph being read is dimmed with a spinner that says what NOMAD is doing, or a spinner turns at the start of the page's status line. The NetFlow page shows it while it adds up the flows, and so do Traffic Graphs, Syslog search, Connections, Neighbors, DNS Lookup, the Hardware tab, the Editor and the SSH pages (ACLs & Route Maps, VPNs and Port Mirroring).
-
-## [2.22.0] - 2026-12-08
-
 - **Added:** a Setup Guide for new users. The first time NOMAD starts on a computer with nothing set up, it walks you through setting a master password, saving your logins as credentials, importing sessions (PuTTY, SecureCRT, Ansible, a shared file or a NOMAD backup), connecting to your tribe, and choosing the text size. Every step is optional. Open it again any time from **Help** > **Setup Guide...**
 - **Changed:** the Map Watcher service can be installed before there are any maps. With **Take up new maps by themselves** ticked, it watches new tribe maps as they're shared and monitors maps made on this computer (given to it while NOMAD runs as administrator).
 - **Changed:** tool search (Ctrl+K) ranks the best match first and highlights it for Enter. Words can be typed in any order, small typos still find the tool, and every tool can be found by what it does. Use the Up and Down arrow keys to choose another result.
