@@ -77,6 +77,7 @@ class AssetsTab(QWidget):
         self.review = None  # (Source key, [AssetChange]) left to look at after bringing in a crawl by itself
         self.init_ui()
         window.ipam_tab.tribe_synced.connect(self.on_tribe_synced)
+        window.ipam_tab.tribe_changed.connect(self.on_tribe_synced)
         page = getattr(window, "netmap_tab", None)
         if page is not None:
             page.hardware_found.connect(self.on_hardware_found)

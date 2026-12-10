@@ -301,7 +301,9 @@ class SetupGuide(QDialog):
             f"server. Each computer keeps its own copy, so {APP_NAME} still works offline."))
         layout.addWidget(paragraph(
             "If someone gave you a tribe key file (.nomadkey), connect with it now. Anyone with the file can change "
-            "the tribe's data, so keep it safe.", muted=True))
+            "the tribe's data, so keep it safe. If you were given key files for more than one tribe, connect with "
+            f"each one. {APP_NAME} uses one tribe at a time: switch with <b>Tools</b> > <b>Switch Tribe</b>.",
+            muted=True))
         row = QHBoxLayout()
         self.tribe_button = accent_button("Connect with Key File...")
         self.tribe_button.setAutoDefault(False)
@@ -594,7 +596,7 @@ class SetupGuide(QDialog):
             hosts = ", ".join(getattr(key, "hosts", []) or [])
             set_hint(self.tribe_status, "Connected to the tribe" + (f": server at {hosts}." if hosts else "."),
                      "success")
-            self.tribe_button.setText("Connect with Another Key File...")
+            self.tribe_button.setText("Connect to Another Tribe...")
         else:
             self.tribe_status.clear()
             self.tribe_button.setText("Connect with Key File...")

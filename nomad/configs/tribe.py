@@ -2,7 +2,6 @@
 results) kept in step by sync(), with texts fetched as they're opened. Changes go to the server; a configuration
 pulled while the server can't be reached waits in the copy's outbox and goes on the next sync, so none is lost."""
 from ..ipam.client import IpamError, OldServerError, ServerUnreachable
-from ..system import log_dir
 from . import archive
 
 COPY_FILE = "tribe-configs.db"
@@ -10,8 +9,10 @@ COPY_FORMAT = "2"  # 2: drops the devices the server notes as gone (merged or fo
 # those notes, so it reads everything once more (absorb's whole), which drops the ones it kept
 
 
-def copy_path():
-    return log_dir() / COPY_FILE
+def copy_path(server_id=""):
+    """The copy of a tribe's config archive, each tribe's in a file of its own."""
+    from ..ipam.client import tribe_copy_path
+    return tribe_copy_path(COPY_FILE, server_id)
 
 
 class TribeConfigs:
@@ -19,7 +20,7 @@ class TribeConfigs:
 
     def __init__(self, server_id, client, path=None):
         self.server_id, self.client = server_id, client
-        self.store = archive.ConfigStore(path or copy_path())
+        self.store = archive.ConfigStore(path or copy_path(server_id))
         self.online = False
         with self.lock:
             if self.store.meta("server_id") not in (None, server_id):  # Another tribe's copy: start again

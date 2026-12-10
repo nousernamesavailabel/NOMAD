@@ -13,7 +13,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox, \
     QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout
 
-from ..ipam.client import current_key
+from ..ipam.client import current_key, tribe_name
 from ..netmap import monitor, store, watch_local, watch_monitor, watch_service
 from .common import run_in_background, set_hint
 from .netmap_watch import WatchTimers
@@ -290,12 +290,14 @@ class MapWatcherDialog(QDialog):
 
     def fill(self):
         config = self.configured()
-        chosen = set(config.get("maps", []))
-        new_maps = bool(config.get("new_maps", not config))  # On for a new install; off for one from before it
-        known = set(config.get("known_maps", []))
-        taking_up = new_maps and watch_service.has_tribe(config)
         page = self.window.netmap_tab
         maps = page.tribe.ensure()
+        # It runs for one tribe: with another in use here, its map IDs are that tribe's, not these maps'
+        other_tribe = config.get("server_id", "") if watch_service.has_tribe(config) and maps is not None and             config.get("server_id") != maps.server_id else ""
+        chosen = set(config.get("maps", [])) if not other_tribe else set()
+        new_maps = bool(config.get("new_maps", not config))  # On for a new install; off for one from before it
+        known = set(config.get("known_maps", [])) if not other_tribe else set()
+        taking_up = new_maps and watch_service.has_tribe(config) and not other_tribe
         self.maps_list.clear()
         for item in (maps.maps() if maps is not None else []):
             entry = QListWidgetItem(item["name"])
@@ -317,6 +319,12 @@ class MapWatcherDialog(QDialog):
                                          "this computer (below). To watch tribe maps, connect to the tribe first "
                                          "(Tribe > Connect to the Tribe with a Key File on the Network Map page), "
                                          "then click Install Service or Update Service again.", "info")
+        elif other_tribe:
+            was, now = tribe_name(other_tribe) or "another tribe", tribe_name(maps.server_id) or "the tribe in use"
+            set_hint(self.message_label, f"The Map Watcher runs for the tribe {was}; these are the maps of {now}, the "
+                                         f"tribe in use. Update Service moves it to {now}, and it stops watching "
+                                         f"{was}'s maps. To change which of {was}'s maps it watches, switch to that "
+                                         "tribe first (Tools > Switch Tribe).", "warning")
         elif not maps.maps():
             set_hint(self.message_label, "There are no tribe maps yet. You can install the service now: with Take up "
                                          "new maps ticked, it watches each one as it's shared (Tribe > Share This Map "

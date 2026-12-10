@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import __version__
-from ..system import app_data_dir, log_dir
+from ..system import app_data_dir, log_dir, replace_file
 from .server import ADMIN, API_LEVEL, KEY_FILE_FORMAT, TEAM, VIEWER, ConflictError, fingerprint, fingerprint_of_file, \
     load_config, server_dir
 from .store import TABLES, IpamError, IpamStore, current_user, ip_key, parse_address
@@ -224,25 +224,36 @@ def moved_server_key(directory=None):
 
 def adopt_moved_key(directory=None, path=None):
     """This computer's tribe server was moved to another computer: carry on as a member of the tribe, saving the new
-    server's key as this computer's tribe key (unless it already has one). Returns the key saved, or None."""
-    if load_saved_key(path) is not None:
+    server's key as this computer's tribe key (unless it already has one: with several tribes, unless it already has
+    that tribe's, and it's only made the active tribe if no other one was switched to). Returns the key saved, or
+    None."""
+    saved = load_saved_key(path)
+    if saved is not None and path is not None:
         return None
     key = moved_server_key(directory)
-    if key is not None:
+    if key is None or (saved is not None and saved.server_id == key.server_id):
+        return None
+    if path is None:
+        if any(tribe.key.server_id == key.server_id for tribe in saved_tribes()):
+            return None
+        active = active_tribe_id()
+        add_tribe(key, activate=saved is None or not active or active == key.server_id)
+    else:
         save_key(key, path)
-        log.info("This computer's tribe server moved to %s: saved its key to carry on in the tribe",
-                 ", ".join(key.hosts))
+    log.info("This computer's tribe server moved to %s: saved its key to carry on in the tribe", ", ".join(key.hosts))
     return key
 
 
 def current_key(admin=False):
     """The tribe key NOMAD uses on this computer: on the tribe server itself (NOMAD running as administrator), the
-    server's own admin key; otherwise the saved tribe key, or None. On a server moved away, the new one's key is
-    saved first (adopt_moved_key)."""
+    server's own admin key, unless another tribe was switched to; otherwise the saved tribe key (the active tribe's),
+    or None. On a server moved away, the new one's key is saved first (adopt_moved_key)."""
     if admin:
         key = admin_key()
         if key is not None:
-            return key
+            active = active_tribe_id()
+            saved = load_saved_key() if active and active != key.server_id else None
+            return saved if saved is not None and saved.server_id == active else key
         adopt_moved_key()
     return load_saved_key()
 
@@ -263,12 +274,18 @@ def settings_path():
     return app_data_dir() / SETTINGS_FILE
 
 
-def save_key(key, path=None):
-    """Remember the tribe key for this Windows account (the secret encrypted with DPAPI)."""
+def _key_data(key):
     from ..terminal.credentials import protect
-    data = {"format": KEY_FILE_FORMAT, "server_id": key.server_id, "hosts": key.hosts, "port": key.port,
+    return {"format": KEY_FILE_FORMAT, "server_id": key.server_id, "hosts": list(key.hosts), "port": key.port,
             "fingerprint": key.fingerprint, "secret": protect(key.secret)}
-    Path(path or settings_path()).write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def save_key(key, path=None, name=None):
+    """Remember the tribe key for this Windows account (the secret encrypted with DPAPI), as the active tribe's: it's
+    added to this computer's tribes too (name: what it's shown as; the one it had is kept when None)."""
+    Path(path or settings_path()).write_text(json.dumps(_key_data(key), indent=2), encoding="utf-8")
+    if path is None:
+        _keep_tribe(key, name, activate=True)
 
 
 def load_saved_key(path=None):
@@ -288,19 +305,237 @@ def load_saved_key(path=None):
 
 def remember_moved_key(key, path=None):
     """The tribe server moved (see TeamClient.request): keep its new address in the saved tribe key, if that's the
-    key that moved."""
+    key that moved (and in this computer's tribes, if it's one of those that isn't active now)."""
     saved = load_saved_key(path)
     if saved is not None and saved.server_id == key.server_id and saved.secret == key.secret:
         saved.hosts, saved.port = list(key.hosts), key.port
         save_key(saved, path)
+    if path is not None:
+        return
+    for tribe in saved_tribes():
+        if tribe.key.server_id == key.server_id and tribe.key.secret == key.secret and \
+                (tribe.key.hosts, tribe.key.port) != (list(key.hosts), key.port):
+            tribe.key.hosts, tribe.key.port = list(key.hosts), key.port
+            _keep_tribe(tribe.key, None, activate=False)
 
 
 def forget_key(path=None):
+    """Forget the active tribe's key (leaving that tribe): this computer's other tribes are kept, none of them
+    active."""
+    saved = load_saved_key(path) if path is None else None
     Path(path or settings_path()).unlink(missing_ok=True)
+    if path is None:
+        data = _read_tribes()
+        gone = saved.server_id if saved is not None else data.get("active", "")
+        data["tribes"] = [item for item in data["tribes"] if item.get("server_id") != gone]
+        data["active"] = ""
+        _write_tribes(data)
 
 
-def copy_path():
-    return log_dir() / COPY_FILE  # %LOCALAPPDATA%: a cache of the server's data, so it needn't roam
+def copy_path(server_id=""):
+    """The copy of a tribe's IPAM data (each tribe's in a file of its own)."""
+    return tribe_copy_path(COPY_FILE, server_id)
+
+
+# --------------------------------------------------------------------- Several tribes on one computer
+
+TRIBES_FILE = "tribes.json"
+LEGACY_OWNER_QUERIES = ("SELECT value FROM meta WHERE key = 'server_id'", "SELECT value FROM meta WHERE name = "
+                                                                          "'server_id'")
+
+
+@dataclass
+class SavedTribe:
+    """A tribe this computer is in: its key, and the name it's shown as (the server's computer name when joined)."""
+    key: TeamKey
+    name: str = ""
+
+    @property
+    def label(self):
+        return self.name or ", ".join(self.key.hosts)
+
+
+def tribes_path():
+    return app_data_dir() / TRIBES_FILE
+
+
+def _read_tribes():
+    try:
+        data = json.loads(tribes_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {}
+    except (OSError, ValueError) as error:
+        log.warning("Couldn't read this computer's tribes: %s", error)
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    tribes = data.get("tribes")
+    data["tribes"] = [item for item in tribes if isinstance(item, dict)] if isinstance(tribes, list) else []
+    data["active"] = str(data.get("active") or "")
+    return data
+
+
+def _write_tribes(data):
+    path = tribes_path()
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    replace_file(temporary, path)
+
+
+def _keep_tribe(key, name, activate):
+    """Add a tribe to this computer's, or update its key (and name, unless None)."""
+    data = _read_tribes()
+    entry = next((item for item in data["tribes"] if item.get("server_id") == key.server_id), None)
+    if entry is None:
+        entry = {}
+        data["tribes"].append(entry)
+    old_name = entry.get("name", "")
+    entry.clear()
+    entry.update(_key_data(key), name=str(name if name is not None else old_name).strip())
+    if activate:
+        data["active"] = key.server_id
+    _write_tribes(data)
+
+
+def _migrate_saved_key(data):
+    """The tribe key saved before NOMAD kept several (or by one that didn't): it's one of this computer's tribes, the
+    active one if none is. Its secret stays as it was saved (encrypted)."""
+    try:
+        saved = json.loads(settings_path().read_text(encoding="utf-8"))
+        server_id = str(saved["server_id"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return data
+    if not any(item.get("server_id") == server_id for item in data["tribes"]):
+        data["tribes"].append(dict(saved, name=""))
+        if not data["active"]:
+            data["active"] = server_id
+        try:
+            _write_tribes(data)
+        except OSError as error:
+            log.warning("Couldn't note this computer's tribe: %s", error)
+    return data
+
+
+def saved_tribes():
+    """[SavedTribe] this computer is in (with a key saved), in the order they were joined."""
+    from ..terminal.credentials import CredentialError, unprotect
+    tribes = []
+    for item in _migrate_saved_key(_read_tribes())["tribes"]:
+        try:
+            key = TeamKey.from_dict(dict(item, secret=unprotect(item["secret"])))
+        except (KeyError, TypeError, CredentialError, TeamKeyError) as error:
+            log.warning("Couldn't read a saved tribe key: %s", error)
+            continue
+        tribes.append(SavedTribe(key, str(item.get("name") or "")))
+    return tribes
+
+
+def active_tribe_id():
+    """The server ID of the tribe this computer uses now ("" for none). On the tribe server it can be the server's
+    own tribe, which has no saved key."""
+    return _migrate_saved_key(_read_tribes())["active"]
+
+
+def add_tribe(key, name=None, activate=True):
+    """Save a tribe's key on this computer; activate: make it the tribe used (the pages must then be told:
+    window.tribe_key_changed())."""
+    if activate:
+        save_key(key, name=name)
+    else:
+        _keep_tribe(key, name, activate=False)
+
+
+def switch_tribe(server_id):
+    """Use another of this computer's tribes (or, on the tribe server, its own: admin_key's server ID). Returns
+    whether it's one this computer has. The pages must be told: window.tribe_key_changed()."""
+    tribe = next((tribe for tribe in saved_tribes() if tribe.key.server_id == server_id), None)
+    if tribe is not None:
+        save_key(tribe.key)
+        return True
+    own = admin_key()
+    if own is None or own.server_id != server_id:
+        return False
+    data = _read_tribes()
+    data["active"] = server_id
+    _write_tribes(data)
+    return True
+
+
+def rename_tribe(server_id, name):
+    data = _read_tribes()
+    for item in data["tribes"]:
+        if item.get("server_id") == server_id:
+            item["name"] = str(name).strip()
+    _write_tribes(data)
+
+
+def tribe_name(server_id):
+    """What a tribe is shown as: its name on this computer, the server's addresses, or "" if it isn't one of this
+    computer's."""
+    for tribe in saved_tribes():
+        if tribe.key.server_id == server_id:
+            return tribe.label
+    own = admin_key() if is_tribe_server() else None
+    if own is not None and own.server_id == server_id:
+        return "This computer's tribe server"
+    return ""
+
+
+def remove_tribe_copies(server_id):
+    """Delete the copies of a tribe's data on this computer (once it's been left): IPAM, maps and configs."""
+    from ..configs.tribe import COPY_FILE as CONFIGS_FILE
+    from ..netmap.tribe import COPY_FILE as MAPS_FILE
+    if not server_id:
+        return
+    for name in (COPY_FILE, MAPS_FILE, CONFIGS_FILE):
+        path = tribe_copy_path(name, server_id, take_over=False)
+        for extra in ("", "-wal", "-shm"):
+            try:
+                Path(f"{path}{extra}").unlink(missing_ok=True)
+            except OSError as error:
+                log.warning("Couldn't remove %s%s: %s", path.name, extra, error)
+
+
+def _safe_id(text):
+    return "".join(character for character in str(text) if character.isalnum() or character in "-_")[:80] or "x"
+
+
+def tribe_copy_path(file_name, server_id, take_over=True):
+    """Where a copy of a tribe's data is kept (%LOCALAPPDATA%: a cache of the server's, so it needn't roam): a file
+    of its own for each tribe, <name>-<server ID>. The one copy NOMAD kept before it knew several tribes (file_name
+    itself) is taken over by the tribe it's of, so its changes not yet sent aren't lost (take_over)."""
+    base = log_dir() / file_name
+    if not server_id:
+        return base
+    path = base.with_name(f"{base.stem}-{_safe_id(server_id)}{base.suffix}")
+    if take_over and not path.exists() and base.exists() and _copy_owner(base) in (server_id, ""):
+        try:
+            for extra in ("", "-wal", "-shm"):
+                if Path(f"{base}{extra}").exists():
+                    replace_file(f"{base}{extra}", f"{path}{extra}")
+            log.info("The copy %s is now kept as %s", base.name, path.name)
+        except OSError as error:
+            log.warning("Couldn't keep %s as %s: %s", base.name, path.name, error)
+    return path
+
+
+def _copy_owner(path):
+    """The server ID a copy of a tribe's data was made for ("" if none yet; None if it can't be told)."""
+    import sqlite3
+    try:
+        db = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True, timeout=2)
+    except sqlite3.Error:
+        return None
+    try:
+        for query in LEGACY_OWNER_QUERIES:
+            try:
+                row = db.execute(query).fetchone()
+            except sqlite3.Error:
+                continue
+            return str(row[0] or "") if row else ""
+        return None  # No meta table it knows (or it couldn't be read): left as it is
+    finally:
+        db.close()
 
 
 # --------------------------------------------------------------------- HTTPS, pinned to the server's certificate
@@ -560,7 +795,7 @@ class TeamStore:
     def __init__(self, key, path=None, client=None):
         self.key = key
         self.client = client or TeamClient(key)
-        self.copy = IpamStore(str(path or copy_path()))
+        self.copy = IpamStore(str(path or copy_path(key.server_id)))
         self.online = False
         self.last_error = ""
         self.key_rejected = False  # The server refused the tribe key (a new key file is needed)

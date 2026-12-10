@@ -240,7 +240,7 @@ def test_tribe_step_connects_with_the_key_file(guide, window, monkeypatch):
     assert not guide.tribe_status.text()
     guide.tribe_button.click()
     assert "10.1.1.5" in guide.tribe_status.text()
-    assert guide.tribe_button.text() == "Connect with Another Key File..."
+    assert guide.tribe_button.text() == "Connect to Another Tribe..."
     assert guide.step_list.item(TRIBE).icon().cacheKey() == guide.marks[True].cacheKey()
 
 

@@ -506,7 +506,7 @@ def test_tribe_server_uses_its_own_key_for_maps(app, server, tmp_path, monkeypat
         assert page.tribe_key() is key
         page.fill_tribe_menu()
         texts = [action.text() for action in page.tribe_menu.actions()]
-        assert "This computer is the tribe server" in texts and "Connect to the Tribe with Another Key File..." not in texts
+        assert "This computer is the tribe server" in texts and "Connect to Another Tribe with a Key File..." in texts
         page.on_crawled(crawl(build_network()))
         monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Server's map", True))
         page.share_with_tribe()
@@ -530,7 +530,7 @@ def test_joining_the_tribe_from_the_map_page(app, server, tmp_path, monkeypatch)
     from test_ipam_server import key_for
     saved = []
     monkeypatch.setattr(client, "load_saved_key", lambda: saved[-1] if saved else None)
-    monkeypatch.setattr(tribe_join_dialog, "save_key", saved.append)
+    monkeypatch.setattr(tribe_join_dialog, "save_key", lambda key, name=None: saved.append(key))
     monkeypatch.setattr(tribe_join_dialog, "read_key_file", lambda path: key_for(server))
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args, **kwargs: ("tribe.nomadkey", ""))
     monkeypatch.setattr(netmap_tab, "is_tribe_server", lambda: False)  # This PC may have the IPAM service
@@ -553,7 +553,7 @@ def test_joining_the_tribe_from_the_map_page(app, server, tmp_path, monkeypatch)
         assert page.tribe.maps is not None
         page.fill_tribe_menu()
         texts = [action.text() for action in page.tribe_menu.actions()]
-        assert "Connect to the Tribe with Another Key File..." in texts
+        assert "Connect to Another Tribe with a Key File..." in texts and "Switch Tribe" in texts
         assert not any("Leave" in text or "Disconnect" in text for text in texts)  # Only in Tools > Tribe Management
     finally:
         page.shutdown()

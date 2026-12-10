@@ -55,6 +55,7 @@ class PlacementTab(QWidget):
         self.waiting = None  # Reading the routes again for this page: "read", or (VRF, subnet) to check its move
         self.init_ui()
         window.ipam_tab.tribe_synced.connect(self.on_data_changed)
+        window.ipam_tab.tribe_changed.connect(self.on_data_changed)
         page = getattr(window, "netmap_tab", None)
         if page is not None:
             page.map_shown.connect(self.on_data_changed)

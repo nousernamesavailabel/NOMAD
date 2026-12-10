@@ -55,6 +55,7 @@ class VlanTab(QWidget):
         self.vlans = []
         self.init_ui()
         window.ipam_tab.tribe_synced.connect(self.on_tribe_synced)
+        window.ipam_tab.tribe_changed.connect(self.on_tribe_synced)
 
     # ----------------------------------------------------------------- Layout
 

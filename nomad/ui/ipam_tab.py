@@ -22,8 +22,8 @@ from PyQt5.QtWidgets import QAbstractItemView, QApplication, QCheckBox, QComboBo
 
 from ..ipam.history import network_as_of
 from ..ipam.map_compare import map_addresses
-from ..ipam.client import OldServerError, ServerUnreachable, TeamKeyError, TeamStore, admin_key, \
-    adopt_moved_key, copy_path, load_saved_key
+from ..ipam.client import ADMIN, OldServerError, ServerUnreachable, TeamKeyError, TeamStore, adopt_moved_key, \
+    copy_path, current_key, saved_tribes, tribe_name
 from ..ipam.server import ConflictError, server_dir
 from ..ipam.spreadsheet import SpreadsheetError, parse_page, read_pages
 from ..ipam.store import ANYWHERE, DESCRIPTION, MAC, NAME, RESERVED, STATUSES, USED, VALUE, IpamError, IpamStore, \
@@ -570,6 +570,7 @@ class IpamTab(QWidget):
     # A sync with the tribe's server finished (the VLANs and Subnet Placement pages show what it brought)
     tribe_synced = pyqtSignal()
     tribe_sync_failed = pyqtSignal(str)  # Why (offline, or the key was refused): Connect to the Tribe shows it
+    tribe_changed = pyqtSignal()  # Another tribe's copy (or none) is used now: joined, left or switched
 
     def __init__(self, window):
         super().__init__(window)
@@ -957,15 +958,13 @@ class IpamTab(QWidget):
         if self.team is not None:
             self.team.close()
             self.team = None
-        key, path = None, None
-        if getattr(self.window, "admin", False):
-            key = admin_key()
-            path = log_dir() / ADMIN_COPY_FILE
-        if key is None:
-            if getattr(self.window, "admin", False) and adopt_moved_key() is not None:
-                self.keep_admin_copy()
-            key = load_saved_key()
-            path = None
+        admin = getattr(self.window, "admin", False) is True
+        if admin:
+            adopted = adopt_moved_key()
+            if adopted is not None:
+                self.keep_admin_copy(adopted.server_id)
+        key = current_key(admin)  # The active tribe's (on the tribe server, its own unless another was switched to)
+        path = log_dir() / ADMIN_COPY_FILE if key is not None and key.role == ADMIN else None
         if key is not None:
             try:
                 self.team = TeamStore(key, path)
@@ -982,12 +981,13 @@ class IpamTab(QWidget):
             self.watcher.outdated.connect(self.on_server_outdated)
             self.watcher.rejected.connect(self.on_key_rejected)
             self.watcher.start()
+        self.tribe_changed.emit()
 
     @staticmethod
-    def keep_admin_copy():
+    def keep_admin_copy(server_id):
         """This computer's tribe server just moved away and it joined the tribe as a member: start the member's copy
         from the admin one (same server), so changes still waiting to be sent go to the new server."""
-        admin_copy, member_copy = log_dir() / ADMIN_COPY_FILE, copy_path()
+        admin_copy, member_copy = log_dir() / ADMIN_COPY_FILE, copy_path(server_id)
         if admin_copy.exists() and not member_copy.exists():
             try:
                 shutil.copy2(admin_copy, member_copy)
@@ -1210,6 +1210,8 @@ class IpamTab(QWidget):
         self.refused_button.setText(f"Review Refused Changes ({refused})")
         self.refused_button.setVisible(bool(refused))
         who = "Server admin: this is the server's IPAM; imports and new networks go to it" if admin else "Tribe"
+        if not admin and len(saved_tribes()) > 1:  # Which of this computer's tribes is in use
+            who = f"Tribe {tribe_name(team.key.server_id) or ', '.join(team.key.hosts)}"
         server = "This computer (IPAM server)" if admin else team.server_name
         if team.key_rejected:
             set_hint(self.team_label, f"{who}: {team.last_error}", "error")

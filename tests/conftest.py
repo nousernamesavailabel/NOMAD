@@ -86,3 +86,22 @@ def _no_monitor_snmp(monkeypatch):
     except ImportError:
         return
     monkeypatch.setattr(netmap_monitor, "SnmpClient", _NoSnmp)
+
+
+@pytest.fixture(autouse=True)
+def _own_tribes(monkeypatch, tmp_path):
+    """The tribes this computer is in (their saved keys) and the copies of their data are the test's own: never the
+    ones in this account's NOMAD folders."""
+    try:
+        from nomad.ipam import client
+    except ImportError:
+        return
+    folder = tmp_path.parent / f"{tmp_path.name}-tribes"  # Beside the test's folder, which stays as it leaves it
+
+    def made():
+        folder.mkdir(exist_ok=True)
+        return folder
+
+    monkeypatch.setattr(client, "settings_path", lambda: made() / client.SETTINGS_FILE)
+    monkeypatch.setattr(client, "tribes_path", lambda: made() / client.TRIBES_FILE)
+    monkeypatch.setattr(client, "log_dir", made)

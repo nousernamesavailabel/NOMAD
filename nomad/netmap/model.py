@@ -335,6 +335,9 @@ class NetworkMap:
     # workers, v3_first ({} for one saved before it had its own: NOMAD's last-used ones then). A tribe map's are kept
     # with it on the server instead. Its SNMP credentials are never here: they're NOMAD's own (credlib)
     crawl: dict = field(default_factory=dict)
+    # A map on this computer that was a tribe map (kept as a file, or saved as a copy): {"server_id", "name"} of that
+    # tribe, so sharing it with another tribe asks first. {} for one made here. Never sent to the tribe
+    from_tribe: dict = field(default_factory=dict)
 
     def add_link(self, link):
         """Add a link, merging it with the same link seen from the other end (or by the other protocol)."""
@@ -836,6 +839,8 @@ class NetworkMap:
         network_map.graphed = {key: [str(port) for port in ports] for key, ports in data.get("graphed", {}).items()
                                if key in network_map.devices and isinstance(ports, list)}
         network_map.crawl = dict(data["crawl"]) if isinstance(data.get("crawl"), dict) else {}
+        origin = data.get("from_tribe")
+        network_map.from_tribe = {name: str(origin.get(name) or "") for name in ("server_id", "name")}             if isinstance(origin, dict) and origin.get("server_id") else {}
         network_map.prune_groups()
         return network_map
 

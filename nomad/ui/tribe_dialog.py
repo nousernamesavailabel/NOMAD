@@ -6,11 +6,13 @@ import logging
 import os
 
 from PyQt5 import sip
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, \
-    QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout
+    QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox, QVBoxLayout
 
 from ..ipam import service
-from ..ipam.client import admin_key, adopt_moved_key, forget_key, load_saved_key, moved_server_key
+from ..ipam.client import ADMIN, admin_key, adopt_moved_key, forget_key, load_saved_key, moved_server_key, \
+    rename_tribe
 from ..ipam.migrate import MOVE_FILE_SUFFIX, MoveFile, existing_server, export_server, import_server, moved, \
     undo_move
 from ..ipam.server import DEFAULT_PORT, KEY_FILE_SUFFIX, change_team_secret, fingerprint_of_file, load_config, \
@@ -20,6 +22,7 @@ from .common import run_in_background, set_hint
 from .theme import accent_button
 from .tribe_join_dialog import connect_to_tribe
 from .tribe_move_dialog import MoveOutDialog
+from .tribe_switch import active_label, switch_to, tribe_choices
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +35,8 @@ class TribeDialog(QDialog):
         self.setMinimumWidth(620)
         layout = QVBoxLayout(self)
         intro = QLabel("The tribe is the people sharing IPAM networks and network maps through one tribe server. "
-                       "Connect to it with the tribe key file, or make this computer the tribe server.")
+                       "Connect to it with the tribe key file, or make this computer the tribe server. This computer "
+                       "can be in several tribes, using one at a time: their data never mixes.")
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
@@ -41,14 +45,26 @@ class TribeDialog(QDialog):
         self.member_label = QLabel()
         self.member_label.setWordWrap(True)
         member_layout.addWidget(self.member_label)
+        self.tribe_list = QListWidget()
+        self.tribe_list.setMaximumHeight(110)
+        self.tribe_list.setToolTip("This computer's tribes. Double-click one to use it.")
+        member_layout.addWidget(self.tribe_list)
         member_row = QHBoxLayout()
         self.join_button = QPushButton("Connect with Key File...")
-        self.join_button.setToolTip("Save a tribe key file's key for your Windows account (encrypted). The IP "
-                                    "Addresses and Network Map pages both use it.")
+        self.join_button.setToolTip("Save a tribe key file's key for your Windows account (encrypted), and use that "
+                                    "tribe. Tribes this computer is already in are kept, to switch back to.")
+        self.use_button = QPushButton("Use This Tribe")
+        self.use_button.setToolTip("Switch to the tribe chosen: the IP Addresses, Network Map and Editor pages use "
+                                   "its data. The other tribes' copies stay on this computer, unsent changes too.")
+        self.rename_button = QPushButton("Rename...")
+        self.rename_button.setToolTip("The name the tribe chosen is shown by on this computer (only here).")
         self.disconnect_button = QPushButton("Disconnect from the Tribe...")
-        self.disconnect_button.setToolTip("Forget the saved tribe key and the copies of the tribe's networks and "
-                                          "maps on this computer. Your own networks and maps are kept.")
+        self.disconnect_button.setToolTip("Forget the tribe chosen's key and the copies of its networks and maps on "
+                                          "this computer. Your own networks and maps are kept, and your other "
+                                          "tribes.")
         member_row.addWidget(self.join_button)
+        member_row.addWidget(self.use_button)
+        member_row.addWidget(self.rename_button)
         member_row.addWidget(self.disconnect_button)
         member_row.addStretch()
         member_layout.addLayout(member_row)
@@ -131,6 +147,10 @@ class TribeDialog(QDialog):
         layout.addWidget(buttons)
 
         self.join_button.clicked.connect(self.join)
+        self.use_button.clicked.connect(self.use_tribe)
+        self.rename_button.clicked.connect(self.rename)
+        self.tribe_list.itemDoubleClicked.connect(self.use_tribe)
+        self.tribe_list.currentItemChanged.connect(self.update_member_buttons)
         self.disconnect_button.clicked.connect(self.leave_tribe)
         self.install_button.clicked.connect(self.install)
         self.start_button.clicked.connect(lambda: self.run("Starting the service...", service.start, "Started."))
@@ -188,29 +208,92 @@ class TribeDialog(QDialog):
     def refresh_membership(self, admin, state):
         if admin:
             adopt_moved_key()  # This computer's server moved away: it carries on as a member of the tribe
-        saved = load_saved_key()
-        if admin and admin_key() is not None:
-            set_hint(self.member_label, "This computer is the tribe server, and uses the server's own key.", "success")
-        elif saved is not None:
-            set_hint(self.member_label, f"In the tribe: server at {', '.join(saved.hosts)} (port {saved.port}). The "
-                                        "IP Addresses and Network Map pages share the tribe's networks and maps.",
-                     "success")
-        elif state != service.NOT_INSTALLED:
+        choices = tribe_choices(self.window)
+        active, label = active_label(self.window)
+        key = self.window.tribe_key() if hasattr(self.window, "tribe_key") else load_saved_key()
+        if key is not None and key.role == ADMIN:
+            set_hint(self.member_label, "Using this computer's tribe server, with the server's own key." +
+                     (" Choose another tribe below to use it instead." if len(choices) > 1 else ""), "success")
+        elif key is not None:
+            set_hint(self.member_label, f"Using the tribe {label}: server at {', '.join(key.hosts)} (port {key.port})."
+                                        " The IP Addresses and Network Map pages share its networks and maps." +
+                     (" Choose another tribe below to switch to it." if len(choices) > 1 else ""), "success")
+        elif state != service.NOT_INSTALLED and not admin:
             set_hint(self.member_label, "This computer is the tribe server: restart NOMAD as administrator (File > "
                                         "Restart as Administrator) to use its networks and maps.", "info")
+        elif choices:
+            set_hint(self.member_label, "No tribe in use. Choose one below and Use This Tribe.", "info")
         else:
             set_hint(self.member_label, "Not in a tribe. Connect with the tribe key file to share networks and maps.",
                      "info")
-        self.join_button.setText("Connect with Another Key File..." if saved is not None else "Connect with Key File...")
-        self.disconnect_button.setEnabled(saved is not None and not self.busy)
+        chosen = self.chosen_tribe() or active
+        self.tribe_list.blockSignals(True)
+        self.tribe_list.clear()
+        for server_id, name in choices:
+            item = QListWidgetItem(name + ("   (in use)" if server_id == active else ""))
+            item.setData(Qt.UserRole, server_id)
+            if server_id == active:
+                font = item.font()
+                font.setBold(True)
+                item.setFont(font)
+            self.tribe_list.addItem(item)
+            if server_id == chosen:
+                self.tribe_list.setCurrentItem(item)
+        self.tribe_list.blockSignals(False)
+        self.tribe_list.setVisible(bool(choices))
+        self.join_button.setText("Connect to Another Tribe..." if choices else "Connect with Key File...")
+        self.update_member_buttons()
+
+    def chosen_tribe(self):
+        item = self.tribe_list.currentItem()
+        return item.data(Qt.UserRole) if item is not None else ""
+
+    def update_member_buttons(self, *_):
+        chosen = self.chosen_tribe()
+        active, _ = active_label(self.window)
+        own = admin_key()
+        member = bool(chosen) and not (own is not None and own.server_id == chosen and
+                                       getattr(self.window, "admin", False) is True)
+        self.use_button.setEnabled(bool(chosen) and chosen != active and not self.busy)
+        self.rename_button.setEnabled(member and not self.busy)
+        self.disconnect_button.setEnabled(member and not self.busy)
+
+    def use_tribe(self, *_):
+        chosen = self.chosen_tribe()
+        if chosen and switch_to(self.window, chosen):
+            _, label = active_label(self.window)
+            set_hint(self.message_label, f"Now using the tribe {label}.", "success")
+        self.refresh()
+
+    def rename(self):
+        chosen = self.chosen_tribe()
+        if not chosen:
+            return
+        current = next((name for server_id, name in tribe_choices(self.window) if server_id == chosen), "")
+        name, ok = QInputDialog.getText(self, "Rename Tribe", "Show this tribe on this computer as:", text=current)
+        if not ok:
+            return
+        rename_tribe(chosen, name)
+        button = getattr(self.window, "tribe_button", None)
+        if button is not None:
+            button.refresh()
+        self.refresh()
 
     def join(self):
         if connect_to_tribe(self, self.window):
-            set_hint(self.message_label, "Connected to the tribe. The key is saved, encrypted for your Windows "
-                                         "account.", "success")
+            set_hint(self.message_label, "Connected to the tribe, and using it now. The key is saved, encrypted for "
+                                         "your Windows account.", "success")
         self.refresh()
 
     def leave_tribe(self):
+        chosen = self.chosen_tribe()
+        active, _ = active_label(self.window)
+        if chosen and chosen != active:  # Leaving is done from inside the tribe: its changes not yet sent go first
+            if QMessageBox.question(self, "Disconnect from the Tribe",
+                                    "To disconnect from that tribe, NOMAD switches to it first, so its changes not "
+                                    "yet sent can go to its server. Switch to it now?") != QMessageBox.Yes:
+                return
+            switch_to(self.window, chosen)
         if self.window.confirm_leave_tribe(self):
             set_hint(self.message_label, "Disconnected from the tribe. Your own networks and maps are kept.",
                      "success")

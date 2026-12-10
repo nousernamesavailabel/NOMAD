@@ -138,6 +138,36 @@ The laptop keeps a copy of the tribe's networks and history, so lookups work off
 
 **Disconnect from the Tribe** in Tribe Management is the only place to leave. It forgets the key and the copies of the tribe's networks and maps.
 
+### More than one tribe
+
+One computer can be in several tribes, for example two networks that must be kept apart. NOMAD uses one tribe at a time. The IP Addresses, VLANs, Assets, Network Map and Editor pages show only the networks, maps and configs of the tribe in use.
+
+To join another tribe:
+
+1. Open **Tools** > **Tribe Management...**
+2. Click **Connect to Another Tribe...** and choose the other tribe's key file.
+
+NOMAD uses the new tribe straight away. The first tribe stays in the list to switch back to.
+
+To switch between tribes, use any one of these:
+
+- **Tools** > **Switch Tribe**
+- The **Tribe:** button at the right of the status line (shown once the computer is in two or more tribes)
+- **Map** > **Tribe** > **Switch Tribe** on the Network Map page
+- **Use This Tribe** in **Tools** > **Tribe Management...**
+
+Each tribe keeps its own copy of its data on this computer. Changes made offline in one tribe wait in its copy and are sent the next time you switch back to it while its server can be reached.
+
+When you switch, the tribe map that was open is closed. It is not saved as a file. The map you last had open in the other tribe opens instead, with Monitor and Watch as you left them there.
+
+**Rename...** in Tribe Management changes the name a tribe is shown by. The name is only kept on this computer. To leave a tribe, choose it and click **Disconnect from the Tribe...** Your other tribes are kept.
+
+A map that came from a tribe and was kept as a file (with **Keep a Copy on This Computer Only**, **Save As...**, or by leaving the tribe) remembers which tribe it came from. If you share it with a different tribe, NOMAD warns you first, because everyone in that tribe would get the other tribe's devices, links, hosts and addresses.
+
+The SNMP credentials you set to be used on every tribe map apply only to the tribe they were set in.
+
+The Map Watcher service watches the maps of one tribe. Its window says when it runs for a tribe other than the one in use. Monitor and Watch on the Network Map page work in any tribe.
+
 ### Shared data
 
 | Data | How it is shared | When the server can't be reached |

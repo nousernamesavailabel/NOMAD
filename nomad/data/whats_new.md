@@ -4,12 +4,15 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
-## [2.23.0] - 2026-12-09
+## [2.23.0] - 2026-12-10
 
 - **Added:** ACLs, prefix lists and route maps in the ACLs & Route Maps Library can be changed there. **Edit...** opens one to rename it and add, change, delete or reorder its rules or entries. **Duplicate...** makes a copy under a new name and opens it for changes before it's saved.
+- **Added:** one computer can be in more than one tribe. Each tribe keeps its own maps, IPAM networks, VLANs, assets and configs, and NOMAD uses one tribe at a time. Join another with **Connect to Another Tribe...** in **Tools** > **Tribe Management...**, then switch with **Tools** > **Switch Tribe** or the **Tribe:** button in the status line. Changes made offline in one tribe wait until you switch back to it.
+- **Added:** a map kept as a file from one tribe remembers where it came from, and NOMAD warns you before sharing it with a different tribe.
 - **Fixed:** with Monitor ticked on a tribe map, the devices no longer all say "Not checked since..." while the tribe server can't be reached. The map shows this computer's own checks until the Map Watcher's are current again.
 - **Fixed:** the Setup Guide no longer opens behind NOMAD's splash screen the first time NOMAD starts.
 - **Fixed:** importing a NOMAD backup no longer fails with "Invalid text scale" when the text size had been changed on the computer it came from. Backups you already have import as they are.
+- **Fixed:** after disconnecting from the tribe, the Editor stops using the tribe's config archive straight away instead of after a restart.
 
 ## [2.22.1] - 2026-12-09
 

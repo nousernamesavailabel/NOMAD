@@ -154,6 +154,7 @@ class Integration(QObject):
         """Once every page exists: hear what changes the facts."""
         window = self.window
         window.ipam_tab.tribe_synced.connect(self.invalidate)
+        window.ipam_tab.tribe_changed.connect(self.invalidate)
         page = window.netmap_tab
         page.map_shown.connect(self.on_map_shown)
         page.routes_read.connect(self.on_routes_read)

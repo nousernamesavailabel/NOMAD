@@ -100,7 +100,7 @@ def joining(app, server, tmp_path, monkeypatch):
     def open_dialog(key=None, ipam=None):
         window = FakeWindow(server, tmp_path, ipam or FakeIpamPage())
         monkeypatch.setattr(tribe_join_dialog, "read_key_file", lambda path: key or key_for(server))
-        monkeypatch.setattr(tribe_join_dialog, "save_key", window.saved.append)
+        monkeypatch.setattr(tribe_join_dialog, "save_key", lambda key, name=None: window.saved.append(key))
         dialog = JoinTribeDialog(None, window, "tribe.nomadkey")
         made.append((dialog, window))
         return dialog, window

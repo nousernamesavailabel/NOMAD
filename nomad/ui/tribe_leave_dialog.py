@@ -9,7 +9,7 @@ import time
 
 from PyQt5.QtCore import QTimer
 
-from ..ipam.client import forget_key
+from ..ipam.client import forget_key, saved_tribes, tribe_name
 from .common import run_in_background
 from .theme import accent_button
 from .tribe_join_dialog import plural
@@ -39,6 +39,8 @@ class LeaveTribeDialog(StepsDialog):
         self.window = window
         self.ipam, self.netmap = window.ipam_tab, window.netmap_tab
         self.tribe = self.netmap.tribe
+        key = window.tribe_key() if hasattr(window, "tribe_key") else None
+        self.server_id = key.server_id if key is not None else ""  # The tribe being left (its copies are removed)
         self.left = False
         self.leaving = False  # Removing: too far along to stop
         self.closed = False
@@ -57,8 +59,10 @@ class LeaveTribeDialog(StepsDialog):
         self.bar.hide()  # Until there's something to show
         warning = (f" {plural(self.unsent, 'change')} made here {'hasn' if self.unsent == 1 else 'haven'}'t reached "
                    "the tribe server yet: NOMAD sends them first." if self.unsent else "")
-        self.say("Stop using the tribe on this computer? The saved tribe key and the copies of the tribe's networks "
-                 "and maps are removed (a tribe map open is kept as a file); your own networks and maps are kept." +
+        name = tribe_name(self.server_id) if self.server_id else ""
+        self.say(f"Stop using the tribe{' ' + name if name else ''} on this computer? The saved tribe key and the "
+                 "copies of the tribe's networks and maps are removed (a tribe map open is kept as a file); your own "
+                 "networks and maps are kept, and any other tribes this computer is in." +
                  warning, "warning" if self.unsent else "info")
 
     def count_unsent(self):
@@ -196,7 +200,8 @@ class LeaveTribeDialog(StepsDialog):
         self.leaving = False
         self.close_button.setEnabled(True)
         self.headline.setText("Disconnected from the tribe")
-        self.say("To join again, use Connect with Key File with the tribe key file.", "success")
+        others = " To use another of this computer's tribes, choose it in Tools > Switch Tribe."             if saved_tribes() else ""
+        self.say("To join again, use Connect with Key File with the tribe key file." + others, "success")
         self.finished_with()
 
     # ----------------------------------------------------------------- Closing

@@ -20,7 +20,7 @@ from PyQt5.QtWidgets import QAbstractItemView, QActionGroup, QApplication, QChec
     QShortcut, QSplitter, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget
 
 from ..exporting import write_csv as write_rows_csv
-from ..ipam.client import ADMIN, current_key, is_tribe_server
+from ..ipam.client import ADMIN, current_key, is_tribe_server, tribe_name
 from ..ipam.map_compare import DEVICE as DEVICE_ADDRESS, compare_map
 from ..ipam.map_subnets import counts as ipam_counts, device_states, lone_loopbacks, missing_subnets, quick_missing
 from ..ipam.reconcile import MAC_DIFFERS, NOT_RECORDED
@@ -75,6 +75,7 @@ from .netmap_watch import MapWatcher
 from .table_filter import TableFilter
 from .theme import COLORS, accent_button
 from .tribe_join_dialog import connect_to_tribe
+from .tribe_switch import SwitchMenu
 from .watch_autoadd import WatcherMaps
 
 log = logging.getLogger(__name__)
@@ -400,6 +401,8 @@ class NetworkMapTab(QWidget):
         self.tribe_button.setPopupMode(QToolButton.InstantPopup)
         self.tribe_menu = QMenu(self.tribe_button)
         self.tribe_menu.aboutToShow.connect(self.fill_tribe_menu)
+        self.switch_tribe_menu = QMenu("Switch Tribe", self)  # In the Tribe menu
+        self.tribe_switcher = SwitchMenu(self.switch_tribe_menu, self.window)
         self.tribe_button.setMenu(self.tribe_menu)
         self.key_button = QPushButton("Key")
         self.key_button.setToolTip("What the map's colors, outlines and line styles mean.")
@@ -947,12 +950,17 @@ class NetworkMapTab(QWidget):
             return
         problem = ""
         if last.startswith("tribe:"):
+            server_id, _, number = last[6:].rpartition(":")  # tribe:<server ID>:<map ID> (tribe:<map ID> before)
             try:
-                map_id = int(last[6:])
+                map_id = int(number)
             except ValueError:
                 return
             what = "The tribe map open last time"
-            if self.tribe.ensure() is None:
+            key = self.tribe_key()
+            if server_id and key is not None and key.server_id != server_id:
+                problem = (f"it's in the tribe {tribe_name(server_id) or 'that was in use then'}, not the one in "
+                           "use now (switch with Tools > Switch Tribe)")
+            elif self.tribe.ensure() is None:
                 problem = ("this is the tribe server: restart NOMAD as administrator (File > Restart as "
                            "Administrator) to use its maps"
                            if is_tribe_server() and getattr(self.window, "admin", False) is not True
@@ -982,7 +990,8 @@ class NetworkMapTab(QWidget):
         """The map open, for the settings: "tribe:<id>" for a tribe map, a file's path, or "" for none (or the one
         that couldn't be reopened, while no other has been)."""
         if self.tribe_map_id is not None:
-            return f"tribe:{self.tribe_map_id}"
+            maps = self.tribe.maps
+            return f"tribe:{maps.server_id}:{self.tribe_map_id}" if maps is not None else f"tribe:{self.tribe_map_id}"
         if self.map_path:
             return str(self.map_path)
         return self.unopened if self.network_map is None else ""
@@ -995,6 +1004,8 @@ class NetworkMapTab(QWidget):
         if isinstance(settings, QSettings) and value != getattr(self, "remembered", None):
             self.remembered = value
             settings.setValue("netmap/last_map", value)
+            if self.tribe_map_id is not None and self.tribe.maps is not None:  # Opened again on switching back to it
+                settings.setValue(f"netmap/tribe_map/{self.tribe.maps.server_id}", self.tribe_map_id)
 
     def switches(self):
         """Whether Monitor and Watch are on, as saved in the settings."""
@@ -1087,12 +1098,12 @@ class NetworkMapTab(QWidget):
         stored = settings.value("netmap/credentials", "", str)
         if stored:
             try:
-                self.library = credlib.Library.from_json(json.loads(unprotect(stored)))
+                self.library = credlib.Library.from_json(json.loads(unprotect(stored)), self.tribe_server_id())
                 return
             except (CredentialError, ValueError, TypeError) as error:
                 log.warning("Couldn't read the saved SNMP credentials: %s", error)
         default = settings.value("snmp/community", "public", str) or "public"
-        self.library = credlib.Library([credlib.Entry(default)])
+        self.library = credlib.Library([credlib.Entry(default)], server_id=self.tribe_server_id())
         legacy = settings.value("netmap/communities", "", str)
         if legacy:
             try:
@@ -1102,6 +1113,7 @@ class NetworkMapTab(QWidget):
                 return
             if data.get("communities") or data.get("v3_users"):
                 self.library = credlib.Library.from_legacy(data)
+                self.library.server_id = self.tribe_server_id()
             self.v3_first = bool(data.get("v3_first", True))
 
     def save_library(self, settings=None):
@@ -1492,6 +1504,7 @@ class NetworkMapTab(QWidget):
             network_map.status_log = self.network_map.status_log  # The same network's monitoring history
             network_map.record_id = self.network_map.record_id  # (kept in this record now)
             network_map.ipam_network = self.network_map.ipam_network  # And the same IPAM network
+            network_map.from_tribe = dict(self.network_map.from_tribe)  # And the tribe it came from, if one
         if self.tribe_map_id is None:  # The record its credentials are kept by, and how it's crawled, go with it
             network_map.record_id = network_map.record_id or self.new_record_id
             network_map.crawl = self.crawl_values()
@@ -5210,11 +5223,11 @@ class NetworkMapTab(QWidget):
             menu.addAction("Keep a Copy on This Computer Only", self.leave_tribe_map)
             menu.addAction("Delete Tribe Map...", self.delete_tribe_map)
         menu.addSeparator()
+        menu.addMenu(self.switch_tribe_menu)
         key = self.tribe_key()
         if key is not None and key.role == ADMIN:
             menu.addAction("This computer is the tribe server").setEnabled(False)
-        else:
-            menu.addAction("Connect to the Tribe with Another Key File...", self.join_tribe)
+        menu.addAction("Connect to Another Tribe with a Key File...", self.join_tribe)
 
     def tribe_key(self):
         """The key for the tribe's server: its own admin key on the server (as administrator), or the saved one."""
@@ -5233,16 +5246,76 @@ class NetworkMapTab(QWidget):
         return self.tribe.maps.pending_count() if self.tribe.maps is not None else 0
 
     def tribe_key_changed(self, forget=False):
-        """The tribe key was saved, changed or forgotten (here or on the IP Addresses page)."""
+        """The tribe key was saved, changed or forgotten (here or on the IP Addresses page), or another of this
+        computer's tribes was switched to. Switching closes the tribe map open (it stays in its tribe's copy) and opens
+        the one last open in the tribe switched to, with Monitor and Watch as they were; leaving keeps it as a file."""
         map_id = self.tribe_map_id
+        old = self.tribe.maps.server_id if self.tribe.maps is not None else ""
+        key = self.tribe_key()
+        switched = bool(old) and key is not None and key.server_id != old and not forget
         if map_id is not None and self.network_map is not None:
             self.flush_save()
+            self.mark_from_tribe()
+        if switched and map_id is not None:
+            self.remember_tribe_switches(old)  # For when it's switched back to
+            self.new_map(quiet=True)  # Lets go of the tribe map (and its watch lease) while its tribe is still open
+            map_id = None
         self.tribe.reset(forget=forget)
-        maps = self.tribe.ensure() if self.tribe_key() is not None else None
-        if map_id is not None and (maps is None or maps.map_info(map_id) is None):
+        if self.library.server_id != (key.server_id if key is not None else ""):  # Its tribe part is each tribe's
+            self.library = self.library.for_tribe(key.server_id if key is not None else "")
+            self.save_library()
+        maps = self.tribe.ensure() if key is not None else None
+        if switched and maps is not None and self.network_map is None:
+            last = self.last_tribe_map(maps.server_id)
+            if last is not None and self.open_tribe_map(last, quiet=True):
+                resume = self.tribe_switches(maps.server_id)  # Monitored and watched as it was in that tribe
+                self.monitor_check.setChecked(resume["netmap/monitor"])
+                self.watch_check.setChecked(resume["netmap/watch"])
+        elif map_id is not None and (maps is None or maps.map_info(map_id) is None):
             self.leave_tribe_map("This computer no longer uses that tribe, so the tribe map that was open is kept as "
                                  "a file on this computer.")
         self.update_tribe_label()
+
+    def tribe_server_id(self):
+        """The server ID of the tribe in use ("" for none)."""
+        try:
+            key = self.tribe_key()
+        except Exception as error:  # A key that can't be read: as if there were none
+            log.warning("Couldn't read the tribe key: %s", error)
+            return ""
+        return key.server_id if key is not None else ""
+
+    def mark_from_tribe(self):
+        """The tribe map open is about to become a file on this computer (or a copy saved): note which tribe it came
+        from in it, so sharing it with another tribe asks first."""
+        maps = self.tribe.maps
+        if self.tribe_map_id is None or maps is None or self.network_map is None:
+            return
+        self.network_map.from_tribe = {"server_id": maps.server_id, "name": tribe_name(maps.server_id) or
+                                       ", ".join(maps.client.key.hosts)}
+
+    def remember_tribe_switches(self, server_id):
+        """Note whether the tribe map open is monitored and watched, for when its tribe is switched back to."""
+        settings = getattr(self.window, "settings", None)
+        if isinstance(settings, QSettings) and server_id:
+            for key, value in self.switches().items():
+                settings.setValue(f"netmap/tribe_switches/{server_id}/{key.split('/')[-1]}", value)
+
+    def tribe_switches(self, server_id):
+        settings = getattr(self.window, "settings", None)
+        return {key: isinstance(settings, QSettings) and
+                settings.value(f"netmap/tribe_switches/{server_id}/{key.split('/')[-1]}", False, bool)
+                for key in self.switches()}
+
+    def last_tribe_map(self, server_id):
+        """The map last open in a tribe (for when it's switched back to), or None."""
+        settings = getattr(self.window, "settings", None)
+        if not isinstance(settings, QSettings) or not server_id:
+            return None
+        try:
+            return int(settings.value(f"netmap/tribe_map/{server_id}", "", str))
+        except ValueError:
+            return None
 
     def flush_save(self):
         """Save a move waiting on the timer now (before the map open changes)."""
@@ -5302,6 +5375,16 @@ class NetworkMapTab(QWidget):
         maps, integration = self.tribe.ensure(), hub(self.window)
         if maps is None or self.network_map is None:
             return
+        origin = self.network_map.from_tribe or {}
+        if origin.get("server_id") and origin["server_id"] != maps.server_id:
+            here = tribe_name(maps.server_id) or "the tribe in use"
+            if QMessageBox.warning(self, "Share with Another Tribe",
+                                   f"This map came from the tribe {origin.get('name') or 'used before'}. Sharing it "
+                                   f"with {here} gives everyone in {here} that tribe's devices, links, hosts and "
+                                   f"addresses.\n\nShare it with {here} anyway?",
+                                   QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+                return
+            log.info("Sharing a map from the tribe %s with the tribe %s", origin["server_id"], maps.server_id)
         default = Path(self.map_path).stem if self.map_path else store.default_name(self.network_map)[:-len(
             store.EXTENSION)]
         if integration is None:  # A page on its own: no IPAM to tie it to
@@ -5351,6 +5434,7 @@ class NetworkMapTab(QWidget):
     def leave_tribe_map(self, message=None):
         """Carry on with the map as a file on this computer only."""
         self.flush_save()
+        self.mark_from_tribe()
         self.network_map.positions = self.view.positions()
         # Its credentials stay with it, as this computer's for this map, and how it's crawled goes in its file
         record = self.network_map.record_id or uuid.uuid4().hex
@@ -5501,6 +5585,7 @@ class NetworkMapTab(QWidget):
         path, _ = QFileDialog.getSaveFileName(self, "Save Network Map", start, MAP_FILTER)
         if not path:
             return
+        self.mark_from_tribe()
         self.network_map.positions = self.view.positions()
         try:
             saved = store.save(self.network_map, path)

@@ -77,6 +77,7 @@ class JoinTribeDialog(StepsDialog):
         self.saved = False
         self.offline = False
         self.update_needed = None  # The tribe server is older than this NOMAD (a ServerUpdate)
+        self.server_name = None  # The server's computer name, which the tribe is shown by here (None: not reached)
         self.thread = None
         self.ipam = self.tribe = None  # What's followed once the key is saved
         self.anyway_button = self.add_button(accent_button("Save Key Anyway"))
@@ -117,6 +118,7 @@ class JoinTribeDialog(StepsDialog):
     def on_checked(self, status):
         self.thread_finished()
         name = status.get("name") or ", ".join(self.key.hosts)
+        self.server_name = status.get("name") or None
         self.set_state(CHECK, DONE, f"Accepted by {name}")
         self.update_needed = server_update(status)
         if self.update_needed is not None:
@@ -164,7 +166,7 @@ class JoinTribeDialog(StepsDialog):
     def save(self):
         self.set_state(SAVE, WORKING)
         try:
-            save_key(self.key)
+            save_key(self.key, name=self.server_name)  # Added to this computer's tribes, and the one used now
         except Exception as error:  # A file that can't be written, or Windows couldn't encrypt it
             log.warning("Couldn't save the tribe key: %s", error)
             self.fail(SAVE, f"Couldn't save it: {getattr(error, 'strerror', None) or error}")

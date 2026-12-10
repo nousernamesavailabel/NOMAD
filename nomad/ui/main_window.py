@@ -4,11 +4,11 @@ import os
 import time
 
 from PyQt5.QtCore import QSettings, Qt, QTimer, pyqtSignal
-from PyQt5.QtWidgets import QAction, QActionGroup, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox, \
+from PyQt5.QtWidgets import QAction, QActionGroup, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, \
     QProgressBar, QPushButton, QVBoxLayout, QWidget
 
 from .. import __version__
-from ..ipam.client import current_key
+from ..ipam.client import ADMIN, current_key, remove_tribe_copies
 from ..ipconfig import flush_dns
 from ..profiles import ProfileStore
 from ..snapshot import NetworkSnapshot, load_snapshot
@@ -289,8 +289,11 @@ class MainWindow(QMainWindow):
         log_button = QPushButton("View Log")
         log_button.setFlat(True)
         log_button.clicked.connect(self.show_log)
+        from .tribe_switch import TribeButton
+        self.tribe_button = TribeButton(self)  # The tribe in use, once this computer is in more than one
         self.statusBar().addPermanentWidget(self.busy_label)
         self.statusBar().addPermanentWidget(self.busy_bar)
+        self.statusBar().addPermanentWidget(self.tribe_button)
         self.statusBar().addPermanentWidget(log_button)
         self.update_busy_indicator()
 
@@ -419,6 +422,11 @@ class MainWindow(QMainWindow):
         tools_menu.addSeparator()
         tools_menu.addAction("Services && Fire&wall...", self.show_services)
         tools_menu.addAction("&Tribe Management...", self.show_tribe_management)
+        from .tribe_switch import SwitchMenu
+        self.switch_tribe_menu = QMenu("S&witch Tribe", self)  # Made here, so its wrapper can't outlive it
+        tools_menu.addMenu(self.switch_tribe_menu)
+        self.switch_tribe_menu.setToolTip("Use another of this computer's tribes: its IPAM networks, maps and configs")
+        self.tribe_switcher = SwitchMenu(self.switch_tribe_menu, self)
         tools_menu.addAction("&Map Watcher Service...", self.show_map_watcher)
         tools_menu.addAction("F&low Collector Service...", self.show_flow_collector)
         tools_menu.addAction("S&yslog Collector Service...", self.show_syslog_collector)
@@ -804,17 +812,24 @@ class MainWindow(QMainWindow):
             self.netmap_tab.tribe_key_changed()
         if origin is not self.ipam_tab and self.ipam_tab.local_store is not None:  # Opened: else it's read later
             self.ipam_tab.connect_team()
+            self.ipam_tab.fill_networks()  # The tribe's networks shown now are another tribe's (or none)
         if origin is not self.editor_tab:
             self.editor_tab.tribe_key_changed()
         self.tribe_banner.check()
+        self.tribe_button.refresh()
 
     def confirm_leave_tribe(self, parent):
         """Ask, then stop using the tribe on this computer, showing the steps (Tools > Tribe Management is the one
         place to leave). Returns whether it left."""
         from .tribe_leave_dialog import disconnect_from_tribe
+        leaving = self.tribe_key()
         left = disconnect_from_tribe(parent, self)
         if left:
+            self.editor_tab.tribe_key_changed()  # Back to this computer's config archive
+            if leaving is not None and leaving.role != ADMIN:
+                remove_tribe_copies(leaving.server_id)  # Emptied already: the files go too
             self.tribe_banner.check()
+            self.tribe_button.refresh()
         return left
 
     def show_services(self):

@@ -14,6 +14,12 @@ takes it off, as edits (apply_edits) sent on top of the server's secrets as they
 meanwhile aren't undone. The library remembers which tribe maps this computer put each one on (tribe_added), so
 switching ALL_TRIBE back off only takes it off those, and which tribe maps an ALL_TRIBE one has been given to
 (tribe_done), so new tribe maps get it, and someone taking it off one isn't undone.
+
+A computer in several tribes uses one at a time, and tribe map IDs mean nothing outside their tribe: ALL_TRIBE,
+tribe_added and tribe_done are kept for each tribe (by its server ID), and the library is read for the tribe in use
+(Library.from_json's server_id), the other tribes' kept as they are (Entry.other_tribes). So a credential used on every
+map of one tribe isn't given to another's maps when it's switched to. What NOMAD kept before it knew several tribes
+(or with none in use) is kept under UNCLAIMED, and taken by the first tribe it's read for.
 """
 from dataclasses import dataclass, field
 
@@ -23,6 +29,7 @@ from .crawl import credentials_from_json, credentials_to_json
 ALL, ALL_TRIBE, CHOSEN = "all", "all_tribe", "chosen"
 USES = (ALL, ALL_TRIBE, CHOSEN)
 LOCAL, TRIBE = "local:", "tribe:"
+UNCLAIMED = "*"  # The tribe part of a library saved before NOMAD knew several tribes, or with none in use
 
 
 def key_of(credential):
@@ -82,6 +89,8 @@ class Entry:
     local: list = field(default_factory=list)  # CHOSEN: the record IDs of the maps on this computer it's used on
     tribe_added: list = field(default_factory=list)  # Tribe map IDs this computer put it on
     tribe_done: list = field(default_factory=list)  # ALL_TRIBE: tribe map IDs it has been given to (or found on)
+    # The other tribes' part, as saved: server ID -> {"all": ALL_TRIBE there, "added": tribe_added, "done": tribe_done}
+    other_tribes: dict = field(default_factory=dict)
 
     @property
     def key(self):
@@ -90,21 +99,48 @@ class Entry:
     def used_on_local(self, record_id):
         return self.use in (ALL, ALL_TRIBE) or (bool(record_id) and record_id in self.local)
 
-    def to_json(self):
-        return {"credential": credential_to_json(self.credential), "use": self.use, "local": list(self.local),
-                "tribe_added": sorted(self.tribe_added), "tribe_done": sorted(self.tribe_done)}
+    def to_json(self, server_id=""):
+        """Saved form, the tribe part for server_id (the tribe in use) beside the other tribes'."""
+        tribes = dict(self.other_tribes)
+        tribes[server_id or UNCLAIMED] = {"all": self.use == ALL_TRIBE, "added": sorted(self.tribe_added),
+                                          "done": sorted(self.tribe_done)}
+        return {"credential": credential_to_json(self.credential), "use": ALL if self.use == ALL_TRIBE else self.use,
+                "local": list(self.local), "tribes": tribes}
 
     @classmethod
-    def from_json(cls, data):
+    def from_json(cls, data, server_id=""):
+        """An entry as the tribe server_id (the tribe in use, "" for none) sees it."""
         use = data.get("use")
-        return cls(credential_from_json(data.get("credential")), use if use in USES else ALL,
-                   [str(item) for item in data.get("local") or []],
-                   [int(item) for item in data.get("tribe_added") or []],
-                   [int(item) for item in data.get("tribe_done") or []])
+        use = use if use in USES else ALL
+        tribes = data.get("tribes")
+        if not isinstance(tribes, dict):  # Saved before NOMAD knew several tribes
+            tribes = {UNCLAIMED: {"all": use == ALL_TRIBE, "added": data.get("tribe_added") or [],
+                                  "done": data.get("tribe_done") or []}}
+        tribes = {str(name): part for name, part in tribes.items() if isinstance(part, dict)}
+        here = server_id or UNCLAIMED
+        mine = tribes.pop(here, None)
+        if mine is None and here != UNCLAIMED:
+            mine = tribes.pop(UNCLAIMED, None)  # The first tribe it's read for takes it
+        mine = mine or {}
+        local_use = ALL if use == ALL_TRIBE else use
+        return cls(credential_from_json(data.get("credential")), ALL_TRIBE if mine.get("all") else local_use,
+                   [str(item) for item in data.get("local") or []], _ids(mine.get("added")), _ids(mine.get("done")),
+                   tribes)
+
+
+def _ids(items):
+    ids = []
+    for item in items or []:
+        try:
+            ids.append(int(item))
+        except (TypeError, ValueError):
+            continue
+    return ids
 
 
 class Library:
-    def __init__(self, entries=(), overrides=None, default_overrides=()):
+    def __init__(self, entries=(), overrides=None, default_overrides=(), server_id=""):
+        self.server_id = server_id  # The tribe in use, whose part of each entry is read (see the module's notes)
         self.entries = list(entries)
         self.overrides = dict(overrides or {})  # Record ID -> [(subnet, credential)]: a map's per-subnet ones
         # Per-subnet credentials from before each map had its own: used for maps without their own
@@ -113,24 +149,29 @@ class Library:
     # ----------------------------------------------------------------- Saved form
 
     def to_json(self):
-        return {"entries": [entry.to_json() for entry in self.entries],
+        return {"entries": [entry.to_json(self.server_id) for entry in self.entries],
                 "overrides": {record: [[subnet, credential_to_json(item)] for subnet, item in items]
                               for record, items in self.overrides.items()},
                 "default_overrides": [[subnet, credential_to_json(item)] for subnet, item in self.default_overrides]}
 
     @classmethod
-    def from_json(cls, data):
+    def from_json(cls, data, server_id=""):
+        """The library as the tribe server_id (the tribe in use, "" for none) sees it."""
         data = data if isinstance(data, dict) else {}
         entries, seen = [], set()
         for item in data.get("entries") or []:
             if isinstance(item, dict):
-                entry = Entry.from_json(item)
+                entry = Entry.from_json(item, server_id)
                 if entry.key not in seen and (is_v3(entry.credential) and entry.credential.user
                                               or not is_v3(entry.credential) and entry.credential):
                     seen.add(entry.key)
                     entries.append(entry)
         overrides = {str(record): _overrides(items) for record, items in (data.get("overrides") or {}).items()}
-        return cls(entries, overrides, _overrides(data.get("default_overrides")))
+        return cls(entries, overrides, _overrides(data.get("default_overrides")), server_id)
+
+    def for_tribe(self, server_id):
+        """The same library as another tribe sees it (switching tribes)."""
+        return Library.from_json(self.to_json(), server_id)
 
     @classmethod
     def from_legacy(cls, data):
@@ -372,7 +413,8 @@ def plan(library, before, rows, tribe_secrets, here):
         known = library.find(row.origin) if row.origin is not None else None
         entry = Entry(row.credential, row.use.use, row.use.records(),
                       list(known.tribe_added) if known is not None else [],
-                      list(known.tribe_done) if known is not None else [])
+                      list(known.tribe_done) if known is not None else [],
+                      dict(known.other_tribes) if known is not None else {})
         initial = on(row.origin) if row.origin is not None else set()
         unchanged = old is not None and key == row.origin and old[1] == row.use
         if unchanged:

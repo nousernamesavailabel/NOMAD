@@ -22,7 +22,6 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ..ipam.client import LOCK_API, VIEWER_API
-from ..system import log_dir
 from . import shared
 from .credlib import apply_edits
 
@@ -50,8 +49,11 @@ TABLES = ("maps", "base", "pending", "secrets", "stale_secrets", "secret_edits",
           "monitoring")  # Emptied when the copy starts again
 
 
-def copy_path():
-    return log_dir() / COPY_FILE  # %LOCALAPPDATA%: a cache of the server's maps, so it needn't roam
+def copy_path(server_id=""):
+    """The copy of a tribe's maps (%LOCALAPPDATA%: a cache of the server's, so it needn't roam), each tribe's in a
+    file of its own."""
+    from ..ipam.client import tribe_copy_path
+    return tribe_copy_path(COPY_FILE, server_id)
 
 
 class TribeMaps:
@@ -61,7 +63,7 @@ class TribeMaps:
         False for a copy that never fetches them (the NOMAD Dashboard's, whose viewer key may not)."""
         self.server_id, self.client = server_id, client
         self.with_secrets = with_secrets
-        self.path = Path(path or copy_path())
+        self.path = Path(path or copy_path(server_id))
         self.db = sqlite3.connect(str(self.path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
