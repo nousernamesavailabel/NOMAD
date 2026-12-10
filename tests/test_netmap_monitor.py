@@ -54,3 +54,32 @@ def test_history_is_saved_with_the_map():
     network_map = NetworkMap()
     network_map.status_log = [["2026-09-30T14:02:11", "rtr1", "rtr1", DOWN, "rtr1 is down"]]
     assert NetworkMap.from_json(network_map.to_json()).status_log == network_map.status_log
+
+
+def test_a_stale_watcher_copy_doesnt_hide_this_computers_monitoring():
+    """Offline from the tribe, a tribe map has only the Map Watcher's last copy (every device "Not checked since"):
+    with Monitor on, the map shows this computer's own checks instead."""
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt5.QtWidgets import QApplication
+    from nomad.netmap.model import SWITCH, Device
+    from nomad.ui import netmap_monitor
+    app = QApplication.instance() or QApplication([])  # noqa: F841
+    network_map = NetworkMap(devices={"s1": Device("s1", "S1", "10.0.0.2", kind=SWITCH),
+                                      "s2": Device("s2", "S2", "10.0.0.3", kind=SWITCH)})
+    page_monitor = netmap_monitor.NetworkMonitor(pinger=lambda address: 1)
+    page_monitor.set_map(network_map)
+    stale = {key: monitor.DeviceStatus(DOWN, None, 500.0, 0, 500.0, source="the Map Watcher on PC1", stale_at=500.0)
+             for key in ("s1", "s2")}
+    page_monitor.set_watcher(stale, "the Map Watcher on PC1")
+    assert page_monitor.status("s1").stale_at  # Not monitoring here: the old copy is all there is (grayed)
+    page_monitor.timer.start(60000)  # Running, without a poll of its own
+    page_monitor.on_results({"s1": 3, "s2": 4}, {}, {})
+    assert page_monitor.status("s1").status == UP and not page_monitor.status("s1").stale_at
+    assert page_monitor.status_text("s2") == "Up"
+    assert page_monitor.watcher_status("s1").stale_at  # The details pane still has the Watcher's to show
+    assert "shows this computer's monitoring" in page_monitor.summary_label.text()
+    current = {key: monitor.DeviceStatus(DOWN, None, 900.0, 0, 900.0, exact=False) for key in ("s1", "s2")}
+    page_monitor.set_watcher(current, "the Map Watcher on PC1")
+    assert page_monitor.status("s1") is current["s1"]  # A current Watcher is shown again, as before
+    page_monitor.shutdown()

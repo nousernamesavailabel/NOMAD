@@ -217,12 +217,15 @@ class NetworkMonitor(QObject):
         """The DeviceStatus of a monitored device as shown (the Map Watcher's when it monitors the device, as the
         NOMAD Dashboard has it; else this computer's while it monitors), or None if neither monitors it. While this
         computer has seen it go down or come back and the Watcher hasn't yet, this computer's: the map says so at
-        once instead of a minute or two later."""
+        once instead of a minute or two later. While the Watcher's is stale (it stopped checking, or the tribe it comes
+        from can't be reached, so only an old copy is known), this computer's whenever it monitors the device."""
         watcher = self.watcher.get(key)
         if watcher is None:
             return self.own_status(key)
         own = self.own_status(key) if self.running else None
-        return own if own is not None and self.ahead_of_watcher(own, watcher) else watcher
+        if own is not None and (watcher.stale_at or self.ahead_of_watcher(own, watcher)):
+            return own
+        return watcher
 
     def ahead_of_watcher(self, own, watcher, now=None):
         """This computer saw the device change (up to down, or back) after the Watcher's last change of it, recently
@@ -476,8 +479,11 @@ class NetworkMonitor(QObject):
         stopped = max((state.stale_at for state in self.watcher.values()), default=0.0)
         if not stopped:
             return ""
-        return (f" It hasn't checked since {monitor_record.clock_text(stopped)}: is the Map Watcher service "
-                "running? The devices are grayed, as they were then.")
+        text = (f" It hasn't checked since {monitor_record.clock_text(stopped)}: is the Map Watcher service "
+                "running (and for a tribe map, can this computer reach the tribe server)?")
+        if self.running:
+            return text + " The map shows this computer's monitoring until the Watcher's is current again."
+        return text + " The devices are grayed, as they were then."
 
     def update_summary(self):
         if not self.running and self.watcher:
@@ -495,12 +501,14 @@ class NetworkMonitor(QObject):
             text = (f"Monitoring {len(self.targets)} devices every {monitor.duration_text(self.interval)}: "
                     f"{self.summary()}{checked}. A device is down after missing {monitor.FAILS_FOR_DOWN} checks "
                     f"in a row.{routers}")
-            if self.watcher:
+            stopped = self.watcher_stopped_text()
+            if stopped:
+                text += stopped
+            elif self.watcher:
                 text += (f" The map shows {self.watcher_source or 'the Map Watcher'}'s monitoring of the devices it "
                          "monitors, the same as the NOMAD Dashboard, except for a device this computer has seen go "
                          "down or come back first: that shows at once, until the Watcher catches up. The details "
-                         "pane shows both."
-                         f"{self.watcher_stopped_text()}")
+                         "pane shows both.")
         self.summary_label.setText(text)
 
     def log(self, text, when=None):

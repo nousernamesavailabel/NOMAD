@@ -61,6 +61,23 @@ def test_splash_picture_and_steps(app):
     splash.deleteLater()
 
 
+def test_setup_guide_offer_closes_the_splash_first(app, monkeypatch):
+    # The offer's timer can fire inside splash.finish(), which then waits on the guide: the splash mustn't stay over it
+    from types import SimpleNamespace
+
+    from nomad.ui import setup_guide
+    from nomad.ui.main_window import MainWindow
+    splash = StartupSplash()
+    splash.show()
+    seen = []
+    monkeypatch.setattr(setup_guide, "offer_setup_guide", lambda window: seen.append(splash.isVisible()))
+    MainWindow.offer_setup_guide(SimpleNamespace(splash=splash))
+    assert seen == [False]
+    MainWindow.offer_setup_guide(SimpleNamespace(splash=None))  # Splash already finished: nothing to close
+    assert seen == [False, False]
+    splash.deleteLater()
+
+
 def test_relaunch_arguments_drop_the_last_copys_flags():
     arguments = ["map.nomadmap", RESTARTED_FLAG, ELEVATED_FOR_FLAG + "LAB\\jo"]
     assert relaunch_arguments(arguments) == ["map.nomadmap"]

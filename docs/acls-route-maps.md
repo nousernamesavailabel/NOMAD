@@ -226,3 +226,13 @@ Peer groups are covered too. **Soft Clear Ticked** sends the ticked ones over SS
 ### Library
 
 A prefix list, or a route map with the prefix lists and ACLs it matches, is saved and merged into devices the same way as ACLs. Entries already there are left alone.
+
+An ACL, prefix list or route map in the Library can be changed without putting it on a device first:
+
+1. Select it on the **Library** tab.
+2. Click **Edit...** to change its name, its name in the Library and its rules or entries. A prefix list's description can be changed too. Rules and entries keep their numbers. A new or moved one gets a free number between the ones around it, or you can type one in.
+3. Click **Save**.
+
+The object groups and time ranges an ACL names, and the prefix lists and ACLs a route map matches, stay with it.
+
+**Duplicate...** opens the same window on a copy named with -COPY on the end. Change what you need and click **Save Copy**. The copy is a new Library entry and the original stays as it was.

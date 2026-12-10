@@ -1032,4 +1032,8 @@ class MainWindow(QMainWindow):
     def offer_setup_guide(self):
         """The first time NOMAD starts with nothing set up, open the Setup Guide (once only)."""
         from .setup_guide import offer_setup_guide
+        # This timer can fire inside splash.finish(), which waits for the window to show with events running; the
+        # guide's exec_() would then hold finish() up, leaving the splash (always on top) over the guide
+        if self.splash is not None:
+            self.splash.close()
         offer_setup_guide(self)

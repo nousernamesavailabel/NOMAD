@@ -1617,6 +1617,14 @@ class AclStore:
         self.save()
         return entry
 
+    def change_library(self, entry, name, config, item=None):
+        """Save an entry edited in the library: its name, its text (and what it keeps)."""
+        entry.name, entry.config, entry.saved = name, config, now_text()
+        if item is not None:
+            entry.item = item
+        self.save()
+        return entry
+
     def remove_from_library(self, entry_id):
         self.library = [item for item in self.library if item.id != entry_id]
         self.save()

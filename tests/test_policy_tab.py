@@ -15,7 +15,7 @@ from nomad.netmap import acl, macssh, routepolicy  # noqa: E402
 from nomad.netmap.acl import V4  # noqa: E402
 from nomad.netmap.routepolicy import BGP, ROUTE_MAP, MapEntry, PrefixEntry  # noqa: E402
 from nomad.terminal.sessions import Session, SessionStore  # noqa: E402
-from nomad.ui import acl_tab, policy_dialogs  # noqa: E402
+from nomad.ui import acl_tab, library_dialogs, policy_dialogs  # noqa: E402
 
 RUNNING = """Building configuration...
 hostname sw1
@@ -232,6 +232,115 @@ def test_new_prefix_list_and_route_map_library(page, monkeypatch):
     assert made.name == "CUSTOMERS-2" and [entry.want_seq for entry in made.entries] == [5, 10]
     dialog.deleteLater()
 
+
+def test_library_edit_and_duplicate(page, monkeypatch):
+    read(page)
+    show(page, acl_tab.KIND_PLIST, (V4, "CUSTOMERS"))
+    monkeypatch.setattr(acl_tab.QInputDialog, "getText", lambda *args, **kwargs: ("CUSTOMERS", True))
+    page.plist_editor.save_to_library()
+    page.fill_library()
+    page.library_table.selectRow(0)
+    original = page.store.library[0]
+    assert page.library_edit_button.isEnabled() and page.library_duplicate_button.isEnabled()
+    seen = []
+
+    def edit(dialog):  # Rename it, add an entry between 5 and 10, take the last out
+        seen.append((dialog.name_input.text(), dialog.library_input.text(), dialog.copying))
+        dialog.name_input.setText("PARTNERS")
+        assert dialog.library_input.text() == "PARTNERS"  # Named alike: kept alike
+        dialog.description_input.setText("Partner routes")
+        dialog.item.entries.insert(1, PrefixEntry(action="permit", prefix="10.30.0.0/16"))
+        dialog.fill()
+        assert [dialog.table.item(row, 0).text() for row in range(3)] == ["5", "7", "10"]
+        dialog.select_rows([2])
+        dialog.delete_entries()
+        dialog.accept()
+        return 1
+
+    monkeypatch.setattr(library_dialogs.LibraryItemDialog, "exec_", edit)
+    page.edit_library()
+    assert seen == [("CUSTOMERS", "CUSTOMERS", False)]
+    assert len(page.store.library) == 1 and page.store.library[0] is original
+    assert original.name == "PARTNERS" and original.item == "prefix-list ipv4 PARTNERS"
+    assert original.config.splitlines() == ["ip prefix-list PARTNERS description Partner routes",
+                                            "ip prefix-list PARTNERS seq 5 permit 10.20.0.0/16 le 24",
+                                            "ip prefix-list PARTNERS seq 10 permit 10.30.0.0/16"]  # 10 freed
+    assert page.library_entry() is original
+
+    def copy(dialog):
+        seen.append((dialog.name_input.text(), dialog.library_input.text(), dialog.copying))
+        dialog.library_input.setText("PARTNERS")
+        assert "has PARTNERS already" in dialog.problem()
+        dialog.library_input.setText("PARTNERS copy")
+        dialog.select_rows([1])
+        dialog.move_up()  # Moved: it gives up its number for a free one before 5
+        dialog.accept()
+        return 1
+
+    monkeypatch.setattr(library_dialogs.LibraryItemDialog, "exec_", copy)
+    page.duplicate_library()
+    assert seen[-1] == ("PARTNERS-COPY", "PARTNERS-COPY", True)
+    assert [entry.name for entry in page.store.library] == ["PARTNERS", "PARTNERS copy"]
+    made = page.store.library[1]
+    assert made.item == "prefix-list ipv4 PARTNERS-COPY" and page.library_entry() is made
+    assert [line.split(" seq ")[1] for line in made.config.splitlines()[1:]] == ["2 permit 10.30.0.0/16",
+                                                                               "5 permit 10.20.0.0/16 le 24"]
+    assert len(original.config.splitlines()) == 3 and "COPY" not in original.config  # The first left as it was
+    # A route map: the prefix list it matches stays with it
+    show(page, acl_tab.KIND_RMAP, "FROM-ISP")
+    monkeypatch.setattr(acl_tab.QInputDialog, "getText", lambda *args, **kwargs: ("ISP", True))
+    page.rmap_editor.save_to_library()
+    page.fill_library()
+    isp = page.store.library[-1]
+    page.select_library(isp.id)
+    assert page.library_edit_button.isEnabled() and page.library_duplicate_button.isEnabled()
+
+    def edit_map(dialog):
+        assert isinstance(dialog, library_dialogs.LibraryMapDialog) and dialog.copying
+        assert [dialog.table.item(row, 0).text() for row in range(2)] == ["10", "20"]
+        dialog.select_rows([0])
+        dialog.duplicate_entries()  # A copy after 10: a free number between
+        assert dialog.table.item(1, 0).text() == "15"
+        dialog.entries[1] = MapEntry(action="permit", sets=["metric 50"])
+        dialog.select_rows([2])
+        dialog.delete_entries()
+        dialog.accept()
+        return 1
+
+    monkeypatch.setattr(library_dialogs.LibraryItemDialog, "exec_", edit_map)
+    page.duplicate_library()
+    made = page.store.library[-1]
+    assert made.name == "FROM-ISP-COPY" and made.item == "route-map FROM-ISP-COPY"
+    lines = made.config.splitlines()
+    assert "ip prefix-list CUSTOMERS seq 5 permit 10.20.0.0/16 le 24" in lines
+    assert "route-map FROM-ISP-COPY permit 20" in lines and " set metric 50" in lines  # 20 freed
+    assert not any("deny 20" in line for line in lines) and "FROM-ISP-COPY" not in isp.config
+    # An ACL: renamed, its rule given a number; a number for another kind of ACL refused
+    show(page, acl_tab.KIND_ACL, (V4, "MGMT"))
+    monkeypatch.setattr(acl_tab.QInputDialog, "getText", lambda *args, **kwargs: ("Management", True))
+    page.save_to_library()
+    page.fill_library()
+    mgmt = next(entry for entry in page.store.library if entry.name == "Management")
+    page.select_library(mgmt.id)
+
+    def edit_acl(dialog):
+        assert isinstance(dialog, library_dialogs.LibraryAclDialog) and not dialog.copying
+        assert dialog.table.isColumnHidden(3) is False and dialog.table.isColumnHidden(2)  # Standard
+        dialog.name_input.setText("150")
+        assert "extended ACL's number" in dialog.problem()
+        dialog.name_input.setText("MGMT-VTY")
+        assert dialog.library_input.text() == "Management"  # Named apart: left alone
+        dialog.set_number(0, 20)
+        dialog.fill()
+        assert dialog.table.item(0, 0).text() == "20"
+        dialog.accept()
+        return 1
+
+    monkeypatch.setattr(library_dialogs.LibraryItemDialog, "exec_", edit_acl)
+    page.edit_library()
+    assert mgmt.name == "Management" and mgmt.item == ""
+    assert mgmt.config.splitlines() == ["ip access-list standard MGMT-VTY", " 20 permit 10.0.10.0 0.0.0.255"]
+    assert mgmt.acl().name == "MGMT-VTY"
 
 def test_entry_dialogs(app):
     plist = routepolicy.PrefixList("L")

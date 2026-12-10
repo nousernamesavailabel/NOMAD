@@ -4,6 +4,13 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.23.0] - 2026-12-09
+
+- **Added:** ACLs, prefix lists and route maps in the ACLs & Route Maps Library can be changed there. **Edit...** opens one to rename it and add, change, delete or reorder its rules or entries. **Duplicate...** makes a copy under a new name and opens it for changes before it's saved.
+- **Fixed:** with Monitor ticked on a tribe map, the devices no longer all say "Not checked since..." while the tribe server can't be reached. The map shows this computer's own checks until the Map Watcher's are current again.
+- **Fixed:** the Setup Guide no longer opens behind NOMAD's splash screen the first time NOMAD starts.
+- **Fixed:** importing a NOMAD backup no longer fails with "Invalid text scale" when the text size had been changed on the computer it came from. Backups you already have import as they are.
+
 ## [2.22.1] - 2026-12-09
 
 - **Added:** the Editor has **Find...** and **Replace...** buttons beside Save As. Before, the find and replace bar opened only with Ctrl+F and Ctrl+H.

@@ -6,6 +6,16 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.23.0] - 2026-12-09
+
+### Added
+- **ACLs & Route Maps > Library: Edit... and Duplicate...** for every ACL, prefix list and route map kept there. **Edit...** opens it in its own window (`nomad/ui/library_dialogs.py`: `LibraryAclDialog`, `LibraryPrefixDialog`, `LibraryMapDialog` on a shared `LibraryItemDialog`): its name, the Library's name for it, a prefix list's description, and its rules or entries, with Add, Edit, Duplicate, Delete, Move Up and Move Down and the same checks as the page. Rules and entries keep the numbers they were saved with; a number can be typed in, and a moved or new one gets a free number between the ones around it. A numbered ACL can only be renamed to a number of its own kind. What it names stays with it: an ACL's object groups and time ranges, a route map's prefix lists and ACLs. **Duplicate...** opens the same window on a copy named NAME-COPY and saves it as a new Library entry, so the original is left as it was. `AclStore.change_library` saves an edited entry.
+
+### Fixed
+- **Network Map: Monitor shows this computer's checks when the Map Watcher's are stale.** A tribe map that can't reach its tribe server has only the last copy of the Map Watcher's monitoring it fetched, and once that copy was old every device said "Not checked since..." even with Monitor ticked and the devices answering ping from this computer. `NetworkMonitor.status` now shows this computer's status for any device whose Watcher status is stale (`stale_at`) while Monitor is on, and the Watcher's again once it is current. The details pane still shows the Watcher's old status beside it, and the Monitor tab says why, asking whether the service is running or the tribe server can be reached (`watcher_stopped_text`).
+- **Setup Guide: the splash no longer stays on top of it.** The guide's start-up timer could fire inside `splash.finish()`, which runs events while it waits for the main window to show, and the guide's `exec_()` then held `finish()` up with the always-on-top splash still over the guide. `MainWindow.offer_setup_guide` now closes the splash first.
+- **NOMAD backups with a changed text size can be imported again.** The registry gives `view/text_scale` back as text ("1.25"), so backups saved it that way and importing them (File > Import NOMAD Terminal Settings and Sessions..., or the Setup Guide) failed with "Invalid terminal backup: Invalid text scale". `write_backup` now saves it as a number and `read_backup` takes either (`backup.text_scale`), so backups already made import.
+
 ## [2.22.1] - 2026-12-09
 
 ### Added

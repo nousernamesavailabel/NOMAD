@@ -29,6 +29,19 @@ def terminal_key(key):
     return key.startswith(("terminal/", "scp/", "rdp/")) or key == "view/text_scale"
 
 
+def text_scale(value):
+    """The text size as a number. Windows' settings store gives it back as text ("1.25"), so backups written before
+    this was turned into a number have it that way."""
+    if type(value) is str:
+        try:
+            value = float(value)
+        except ValueError:
+            raise ValueError("Invalid text scale") from None
+    if type(value) not in (float, int) or not math.isfinite(value) or value <= 0:
+        raise ValueError("Invalid text scale")
+    return float(value)
+
+
 def write_backup(path, password, store, commands, highlights, settings):
     store = getattr(store, "source", store)
     if len(password) < 8:
@@ -49,6 +62,11 @@ def write_backup(path, password, store, commands, highlights, settings):
     for key in settings.allKeys():
         if terminal_key(key):
             value = settings.value(key)
+            if key == "view/text_scale":
+                try:
+                    value = text_scale(value)
+                except ValueError:
+                    continue  # A text size that can't be read isn't worth failing the backup over
             preferences[key] = ({"bytes": base64.b64encode(bytes(value)).decode("ascii")}
                                 if isinstance(value, QByteArray) else value)
     data = {"sessions": sessions, "folders": sorted(SessionFolderStore(store, TERMINAL_PROTOCOLS).all_folders()),
@@ -151,8 +169,8 @@ def read_backup(path, password):
                 raise ValueError("Invalid setting")
             if key.endswith("/splitter") and not isinstance(data["settings"][key], QByteArray):
                 raise ValueError("Invalid splitter state")
-            if key == "view/text_scale" and (type(value) not in (float, int) or not math.isfinite(value) or value <= 0):
-                raise ValueError("Invalid text scale")
+            if key == "view/text_scale":
+                data["settings"][key] = text_scale(value)
         return data
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         raise BackupError(f"Invalid terminal backup: {error}") from None

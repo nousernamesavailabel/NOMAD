@@ -84,6 +84,8 @@ def test_wrong_password_and_damaged_backup(tmp_path):
     lambda data: data['settings'].update({'ipam/server': 'unexpected'}),
     lambda data: data.update(commands={}),
     lambda data: data['settings'].update({'view/text_scale': 'invalid'}),
+    lambda data: data['settings'].update({'view/text_scale': '-1'}),
+    lambda data: data['settings'].update({'view/text_scale': 'nan'}),
 ])
 def test_malformed_payload_rejected(tmp_path, change):
     source = stores(tmp_path)
@@ -99,6 +101,29 @@ def test_malformed_payload_rejected(tmp_path, change):
     path.write_bytes(MAGIC + salt + nonce + AESGCM(key).encrypt(nonce, json.dumps(data).encode(), MAGIC))
     with pytest.raises(BackupError):
         read_backup(path, 'backup-password')
+
+
+def test_text_scale_read_back_as_text_is_backed_up_as_a_number(tmp_path):
+    # Windows' settings store (the registry) gives the text size back as "1.25", not 1.25
+    source = stores(tmp_path)
+    source[3].setValue('view/text_scale', '1.25')
+    path = tmp_path / 'backup.nomad'
+    write_backup(path, 'backup-password', *source)
+    assert read_backup(path, 'backup-password')['settings']['view/text_scale'] == 1.25
+
+
+def test_older_backup_with_text_scale_as_text_still_imports(tmp_path):
+    source = stores(tmp_path)
+    path = tmp_path / 'backup.nomad'
+    write_backup(path, 'backup-password', *source)
+    raw = path.read_bytes()
+    offset = len(MAGIC)
+    salt, nonce = raw[offset:offset + 16], raw[offset + 16:offset + 28]
+    key = derive_key('backup-password', salt)
+    data = json.loads(AESGCM(key).decrypt(nonce, raw[offset + 28:], MAGIC))
+    data['settings']['view/text_scale'] = '1.1'  # As backups written before the fix have it
+    path.write_bytes(MAGIC + salt + nonce + AESGCM(key).encrypt(nonce, json.dumps(data).encode(), MAGIC))
+    assert read_backup(path, 'backup-password')['settings']['view/text_scale'] == 1.1
 
 
 def test_credential_failure_does_not_replace_existing_configuration(tmp_path):

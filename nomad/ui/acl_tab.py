@@ -53,6 +53,7 @@ from .acl_dialogs import AddressPicker, ApplyDialog, DevicePicker, ImportDialog,
 from .busy import label_spinner
 from .common import StoppableThread, local_address_toward, read_only_table, release_thread, set_hint
 from .name_lookup import resolve_now
+from .library_dialogs import library_dialog
 from .policy_dialogs import NewPolicyDialog
 from .policy_editors import PrefixListEditor, RouteMapEditor, SeqTable
 from .session_send import SessionSender
@@ -769,6 +770,16 @@ class AclTab(QWidget):
         self.import_button = QPushButton("Import Text...")
         self.import_button.clicked.connect(self.import_text)
         row.addWidget(self.import_button)
+        self.library_edit_button = QPushButton("Edit...")
+        self.library_edit_button.setToolTip("Change an ACL, prefix list or route map kept here: its name and its "
+                                            "rules or entries")
+        self.library_edit_button.clicked.connect(self.edit_library)
+        row.addWidget(self.library_edit_button)
+        self.library_duplicate_button = QPushButton("Duplicate...")
+        self.library_duplicate_button.setToolTip("Make a copy of an ACL, prefix list or route map kept here, under "
+                                                 "a new name, and change it before it's saved")
+        self.library_duplicate_button.clicked.connect(self.duplicate_library)
+        row.addWidget(self.library_duplicate_button)
         self.notes_button = QPushButton("Notes...")
         self.notes_button.clicked.connect(self.edit_library_notes)
         row.addWidget(self.notes_button)
@@ -2639,6 +2650,48 @@ class AclTab(QWidget):
         self.fill_library()
         set_hint(self.status_label, f"Added {len(source.acls)} ACL(s) to the library.", "success")
 
+    def edit_library(self, *_, copying=False):
+        """Change the ACL, prefix list or route map the selected library entry keeps (copying: a copy of it, saved
+        as a new entry), in its own window."""
+        entry = self.library_entry()
+        dialog_class, found = library_dialog(entry)
+        if dialog_class is None:
+            return
+        if copying:
+            name = f"{found.name}-COPY"
+            taken = {item.name for item in self.store.library}
+            number = 2
+            while name in taken:
+                name, number = f"{found.name}-COPY{number}", number + 1
+            found = found.copy(name=name)
+            library_name = name
+        else:
+            taken = {item.name for item in self.store.library if item.id != entry.id}
+            library_name = entry.name
+        dialog = dialog_class(self, found, library_name, entry.device(), taken, self.address_choices(), copying)
+        if dialog.exec_() != QDialog.Accepted:
+            return
+        config, item = dialog.saved_config(), dialog.saved_item()
+        if copying:
+            kept = self.store.add_to_library(dialog.library_name(), config, entry.notes, item)
+        else:
+            kept = self.store.change_library(entry, dialog.library_name(), config, item)
+        self.fill_library()
+        self.select_library(kept.id)
+        set_hint(self.status_label, (f"Saved a copy of {entry.name} as {kept.name}." if copying else
+                                     f"Saved {kept.name}.") + " Use it on a device to send it.", "success")
+
+    def duplicate_library(self):
+        self.edit_library(copying=True)
+
+    def select_library(self, entry_id):
+        table = self.library_table
+        for row in range(table.rowCount()):
+            if table.item(row, 0).data(Qt.UserRole) == entry_id:
+                table.selectRow(row)
+                table.scrollToItem(table.item(row, 0))
+                return
+
     def edit_library_notes(self):
         entry = self.library_entry()
         if entry is None:
@@ -2886,6 +2939,10 @@ class AclTab(QWidget):
         for button in (self.use_here_button, self.put_on_button, self.notes_button, self.library_export_button,
                        self.library_delete_button):
             button.setEnabled(entry is not None)
+        if hasattr(self, "library_table"):
+            editable = library_dialog(entry)[0] is not None
+            for button in (self.library_edit_button, self.library_duplicate_button):
+                button.setEnabled(editable)
         history = self.history_entry()
         self.undo_ssh_button.setEnabled(history is not None and not busy and bool(history.undo))
         self.undo_session_button.setEnabled(history is not None)
