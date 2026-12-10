@@ -253,6 +253,11 @@ def test_changing_several_addresses_and_subnets(store):
     assert (kept.status, kept.name, kept.mac, kept.description, kept.fields) == (RESERVED, "sw1", "aa-bb", "old",
                                                                                  {"Rack": "R1"})
     assert store.address(network.id, "10.0.0.6").status == RESERVED  # A free one is recorded
+    apply_to_addresses(store, network.id, [ipaddress.ip_address("10.0.0.5"), ipaddress.ip_address("10.0.0.6")],
+                       {"name": "printer"})
+    renamed = store.address(network.id, "10.0.0.5")
+    assert (renamed.status, renamed.name, renamed.mac, renamed.description) == (RESERVED, "printer", "aa-bb", "old")
+    assert store.address(network.id, "10.0.0.6").name == "printer"
 
     changed, failed = apply_to_subnets(store, [first, second], {"detail": ("Telephony Rng", "68900"),
                                                                 "loopbacks": True})

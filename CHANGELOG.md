@@ -6,6 +6,11 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.23.1] - 2026-12-10
+
+### Added
+- **IP Addresses: Edit Selected can set the name.** The window for changing several addresses at once (select a range with Shift+click, then right-click > **Edit Selected (N)...**) now has **Name:** beside Status, Description and Detail. Tick **Set to:** to give every selected address that name (empty clears it); left unticked, names stay as they are (`BulkAddressDialog`, `apply_to_addresses`).
+
 ## [2.23.0] - 2026-12-10
 
 ### Added

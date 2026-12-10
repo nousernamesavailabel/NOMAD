@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.23.1] - 2026-12-10
+
+- **Added:** **Edit Selected** on the IP Addresses page can now change the name of every selected address, as well as the status, description and a detail.
+
 ## [2.23.0] - 2026-12-10
 
 - **Added:** ACLs, prefix lists and route maps in the ACLs & Route Maps Library can be changed there. **Edit...** opens one to rename it and add, change, delete or reorder its rules or entries. **Duplicate...** makes a copy under a new name and opens it for changes before it's saved.

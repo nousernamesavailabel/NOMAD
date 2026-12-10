@@ -298,15 +298,15 @@ LEAVE = "leave"
 
 
 class BulkAddressDialog(QDialog):
-    """Set the status, description or a detail of several addresses at once (free ones are recorded)."""
+    """Set the status, name, description or a detail of several addresses at once (free ones are recorded)."""
 
     def __init__(self, parent, count):
         super().__init__(parent)
         self.setWindowTitle(f"Edit {count} Addresses")
         self.setMinimumWidth(460)
         layout = QVBoxLayout(self)
-        note = QLabel(f"Change the {count} selected addresses. Only what you change here is changed; names and MAC "
-                      "addresses stay as they are. Free addresses among them are recorded.")
+        note = QLabel(f"Change the {count} selected addresses. Only what you change here is changed; MAC addresses "
+                      "stay as they are. Free addresses among them are recorded.")
         note.setWordWrap(True)
         layout.addWidget(note)
         form = QFormLayout()
@@ -315,6 +315,15 @@ class BulkAddressDialog(QDialog):
         for status, label in STATUSES.items():
             self.status_combo.addItem(label, status)
         form.addRow("Status:", self.status_combo)
+        self.name_check = QCheckBox("Set to:")
+        self.name_input = QLineEdit()
+        self.name_input.setPlaceholderText("Empty clears the name")
+        self.name_input.setEnabled(False)
+        self.name_check.toggled.connect(self.name_input.setEnabled)
+        name_row = QHBoxLayout()
+        name_row.addWidget(self.name_check)
+        name_row.addWidget(self.name_input, 1)
+        form.addRow("Name:", name_row)
         self.description_check = QCheckBox("Set to:")
         self.description_input = QLineEdit()
         self.description_input.setEnabled(False)
@@ -338,10 +347,12 @@ class BulkAddressDialog(QDialog):
         layout.addWidget(buttons)
 
     def values(self):
-        """{"status": ..., "description": ..., "detail": (name, value)}: only what's to change."""
+        """{"status": ..., "name": ..., "description": ..., "detail": (name, value)}: only what's to change."""
         values = {}
         if self.status_combo.currentData() != LEAVE:
             values["status"] = self.status_combo.currentData()
+        if self.name_check.isChecked():
+            values["name"] = self.name_input.text().strip()
         if self.description_check.isChecked():
             values["description"] = self.description_input.text().strip()
         if self.detail_name.text().strip():
@@ -364,8 +375,9 @@ def apply_to_addresses(store, network_id, addresses, values):
             else:
                 fields.pop(name, None)
         description = values.get("description", record.description if record else "")
+        name = values.get("name", record.name if record else "")
         try:
-            store.set_address(network_id, str(address), status, record.name if record else "",
+            store.set_address(network_id, str(address), status, name,
                               record.mac if record else "", description, fields)
             changed += 1
         except IpamError as error:
