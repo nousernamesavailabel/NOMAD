@@ -22,6 +22,13 @@ def server(tmp_path):
     thread.join(10)
 
 
+def test_a_second_server_cant_share_the_port(server, tmp_path):
+    # On Windows, SO_REUSEADDR let a second server listen beside a hung one, which kept getting the connections
+    with pytest.raises(OSError, match="Couldn't listen on port"):
+        IpamServer(tmp_path / "second", host="127.0.0.1", port=server.port)
+    assert TeamClient(key_for(server)).status()  # The first still answers
+
+
 def key_for(server, role=TEAM):
     if role == ADMIN:
         key = admin_key(server.directory)

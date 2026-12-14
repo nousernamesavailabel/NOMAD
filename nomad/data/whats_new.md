@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.23.3] - 2026-12-14
+
+- **Fixed:** Restarting the tribe server clears a hung one. A second copy can no longer listen on the same port and leave laptops seeing the tribe server as offline.
+
 ## [2.23.2] - 2026-12-14
 
 - **Changed:** In **Monitor from a Router**, a device leaves the top list once its probe is on the router, and the list is emptied when the window closes.

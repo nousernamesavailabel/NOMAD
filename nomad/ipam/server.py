@@ -1075,10 +1075,19 @@ class _TlsServer(http.server.ThreadingHTTPServer):
     finishes its handshake, a laptop going to sleep or a port scan, stops the server taking anyone else, and Windows
     then refuses every connection, until the service is ended: it can't even stop.)"""
     daemon_threads = True
+    # Not SO_REUSEADDR (http.server's default): on Windows it lets a second server listen on the port alongside one
+    # still running, and Windows can go on handing connections to the old one even when it hangs, so restarting the
+    # service didn't help. SO_EXCLUSIVEADDRUSE makes a second server fail to start instead, with the port in use.
+    allow_reuse_address = sys.platform != "win32"
 
     def __init__(self, address, handler, context):
         self.context = context
         super().__init__(address, handler)
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):  # Windows: nobody else may take the port alongside
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def get_request(self):
         connection, address = self.socket.accept()

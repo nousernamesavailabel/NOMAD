@@ -6,6 +6,11 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.23.3] - 2026-12-14
+
+### Fixed
+- **Restarting the tribe server now clears a hung one.** The tribe server took its port (8443) with Python's default `SO_REUSEADDR`, which on Windows lets a second server listen on the same port while the first is still running. A hung server could therefore keep receiving the connections after the service was restarted: laptops could open a TCP connection to it (tcping worked), but the TLS handshake timed out and NOMAD said the tribe server was offline. The server now takes the port with `SO_EXCLUSIVEADDRUSE`, as the Syslog and Flow Collectors already did, so a second copy fails to start with "Couldn't listen on port" instead of sharing it. The web dashboard (port 8444) uses the same server and gets the same fix (`_TlsServer.server_bind`).
+
 ## [2.23.2] - 2026-12-14
 
 ### Changed
