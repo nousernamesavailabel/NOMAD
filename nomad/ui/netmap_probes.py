@@ -174,6 +174,7 @@ class ProbeDialog(QDialog):
         self.setWindowTitle("Monitor from a Router")
         self.resize(1000, 640)
         self.thread = None
+        self.outcome = None  # How the last send went: {"adding", "done", "failed", "warnings"}
         self.saved_logins = None
         self.items = {}  # Add table row -> device key
         self.choices = {}  # Add table row -> [(router key, VRF, why)]
@@ -293,9 +294,14 @@ class ProbeDialog(QDialog):
         settings.setValue("netmap/probe_save", self.save_check.isChecked())
         self.login_row.save_settings(settings, "netmap/probes")
 
-    def closeEvent(self, event):
+    def done(self, result):
+        """Closing (Close, the title bar's X or Escape): the list of devices to add starts empty next time. A send
+        still going carries on, and its probes show in the bottom table."""
         self.save_settings()
-        super().closeEvent(event)
+        self.clear_rows()
+        if self.thread is None:
+            self.status_label.clear()
+        super().done(result)
 
     # ----------------------------------------------------------------- Devices to add
 
@@ -456,9 +462,23 @@ class ProbeDialog(QDialog):
     def clear_list(self):
         if self.thread is not None:
             return
+        self.clear_rows()
+
+    def clear_rows(self):
         self.add_table.setRowCount(0)
         self.items, self.choices = {}, {}
         self.update_buttons()
+
+    def remove_row(self, row):
+        """Take one device off the list; the rows below it move up."""
+        self.add_table.removeRow(row)
+        self.items = {(index - 1 if index > row else index): key for index, key in self.items.items() if index != row}
+        self.choices = {(index - 1 if index > row else index): value for index, value in self.choices.items()
+                        if index != row}
+        self.update_buttons()
+
+    def row_of(self, key):
+        return next((row for row, device in self.items.items() if device == key), None)
 
     def planned(self):
         """[Job] for the list's rows, grouped by router; or None after saying what's wrong."""
@@ -609,6 +629,7 @@ class ProbeDialog(QDialog):
         thread.note.connect(self.on_note)
         thread.finished.connect(self.on_finished)
         self.thread = thread
+        self.outcome = {"adding": adding, "done": 0, "failed": 0, "warnings": []}
         self.page.check_threads.append(thread)
         count = sum(len(job.items) for job in jobs)
         what = "Adding" if adding else "Taking away"
@@ -618,9 +639,18 @@ class ProbeDialog(QDialog):
         thread.start()
 
     def on_item_done(self, item, ok, text):
-        if item.row >= 0 and self.items.get(item.row) == item.device:
-            warning = "no answer" in text
-            self.set_row_status(item.row, text, "error" if not ok else "warning" if warning else "success")
+        """A device's probe went on its router: its row leaves the list (it's in the bottom table now). One that
+        didn't stays, saying why, to change and send again."""
+        outcome = self.outcome
+        outcome["done" if ok else "failed"] += 1
+        if ok and "no answer" in text:
+            outcome["warnings"].append(f"{item.label}: {text}")
+        row = self.row_of(item.device) if item.row >= 0 else None  # (Rows move up as others are taken off)
+        if row is not None:
+            if ok:
+                self.remove_row(row)
+            else:
+                self.set_row_status(row, text, "error")
         set_hint(self.status_label, f"{item.label}: {text}", "info" if ok else "error")
 
     def on_note(self, text):
@@ -633,6 +663,23 @@ class ProbeDialog(QDialog):
             self.page.check_threads.remove(thread)
         self.update_buttons()
         self.look_again()
+        self.show_outcome()
+
+    def show_outcome(self):
+        """After adding: how many went on, any whose test ping got no answer, and any left in the list."""
+        outcome = self.outcome
+        if not outcome or not outcome["adding"] or not (outcome["done"] or outcome["failed"]):
+            return
+        done, failed, warnings = outcome["done"], outcome["failed"], outcome["warnings"]
+        parts = []
+        if done:
+            parts.append(f"{done} probe{'s' if done != 1 else ''} on {'their routers' if done != 1 else 'its router'}"
+                         " (in the table below).")
+        if failed:
+            parts.append(f"{failed} didn't go on" + (f": {'they stay' if failed != 1 else 'it stays'} in the list "
+                                                     "above, saying why." if self.items else "."))
+        parts.extend(warnings)
+        set_hint(self.status_label, " ".join(parts), "error" if failed else "warning" if warnings else "success")
 
     # ----------------------------------------------------------------- Probes on the routers
 

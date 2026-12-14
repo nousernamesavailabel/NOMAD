@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.23.2] - 2026-12-14
+
+- **Changed:** In **Monitor from a Router**, a device leaves the top list once its probe is on the router, and the list is emptied when the window closes.
+
 ## [2.23.1] - 2026-12-10
 
 - **Added:** **Edit Selected** on the IP Addresses page can now change the name of every selected address, as well as the status, description and a detail.

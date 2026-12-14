@@ -588,6 +588,26 @@ def test_monitor_from_a_router_on_the_page(app, tmp_path, monkeypatch):
         dialog.add_table.cellWidget(row, 2).setCurrentIndex(0)
         dialog.add_table.cellWidget(row, 1).setText("10.20.5.300")
         assert dialog.planned() is None and "isn't an IPv4 address or a host name" in dialog.status_label.text()
-        dialog.close()
+        dialog.add_table.cellWidget(row, 1).setText("10.20.5.11")
+        # A probe that went on leaves the list; one that didn't stays, saying why. Rows below move up.
+        first, second = sorted(dialog.items)
+        first_key, second_key = dialog.items[first], dialog.items[second]
+        second_router = dialog.add_table.cellWidget(second, 2)
+        dialog.outcome = {"adding": True, "done": 0, "failed": 0, "warnings": []}
+        dialog.on_item_done(netmap_probes.Item(first, first_key, first_key, "10.0.0.9"), True, "Added IP SLA 1 on r1")
+        assert dialog.items == {0: second_key} and dialog.add_table.rowCount() == 1
+        assert dialog.add_table.cellWidget(0, 2) is second_router and dialog.choice(0) is not None
+        dialog.on_item_done(netmap_probes.Item(second, second_key, second_key, "10.0.0.9"), False, "Failed: refused")
+        assert dialog.items == {0: second_key}
+        assert dialog.add_table.item(0, netmap_probes.STATUS_COLUMN).text() == "Failed: refused"
+        dialog.show_outcome()
+        assert "1 probe on its router" in dialog.status_label.text()
+        assert "1 didn't go on" in dialog.status_label.text()
+        dialog.close()  # Closing empties the list for next time
+        assert not dialog.items and dialog.add_table.rowCount() == 0 and not dialog.status_label.text()
+        page.show_probes(["r3"])
+        assert list(dialog.items.values()) == ["r3"]
+        dialog.reject()  # Escape too
+        assert not dialog.items and dialog.add_table.rowCount() == 0
     finally:
         page.shutdown()

@@ -6,6 +6,11 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.23.2] - 2026-12-14
+
+### Changed
+- **Monitor from a Router: the list of devices to add tidies itself.** A device whose probe goes on its router (or whose router already had one to use) leaves the top table, as the probe now shows in the bottom one; a device whose probe didn't go on stays, saying why. When the send finishes, the status line says how many went on, how many didn't, and any whose test ping got no answer. Closing the window (Close, the X or Escape) empties the top table, so it opens fresh next time (`ProbeDialog.done`, `remove_row`, `show_outcome`).
+
 ## [2.23.1] - 2026-12-10
 
 ### Added
