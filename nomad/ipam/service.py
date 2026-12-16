@@ -30,6 +30,10 @@ NETWORK_SERVICE = r"NT AUTHORITY\NetworkService"
 START_WAIT_SECONDS = 20
 KILL_WAIT_SECONDS = 10  # After ending a service's process that wouldn't stop, for Windows to see it stopped
 COPY_TRIES = 40  # 250 ms apart: the exe can stay locked a moment after its process ends
+# A stopped service's process can run on a while after Windows says it stopped: the packaged exe is two processes
+# (PyInstaller's launcher and the Python it starts), and the launcher then deletes the files it unpacked
+EXIT_WAIT_SECONDS = 30
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 NOT_INSTALLED, STOPPED, STARTING, RUNNING, STOPPING = "Not installed", "Stopped", "Starting", "Running", "Stopping"
 SYSTEM_SID, ADMINISTRATORS_SID, NETWORK_SERVICE_SID, USERS_SID = "S-1-5-18", "S-1-5-32-544", "S-1-5-20", "S-1-5-32-545"
 TRUSTED_INSTALLER_SID = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
@@ -161,16 +165,98 @@ def _command(argument=SERVICE_ARGUMENT):
 
 
 def _copy_exe(source, target):
+    end_service_processes(target)
     for attempt in range(COPY_TRIES):
         try:
             shutil.copy2(source, target)
             return
         except PermissionError as error:
             if attempt == COPY_TRIES - 1:
-                raise ServiceError(f"Couldn't update {target}: {error.strerror or error}. A NOMAD service (or "
-                                   "NOMAD itself, started from there) is still running it: stop it, or end that "
-                                   "NOMAD.exe in Task Manager (Details tab), and try again.") from None
+                raise ServiceError(f"Couldn't update {target}: {error.strerror or error}. "
+                                   f"{_holders_text(exe_processes(target))}") from None
             time.sleep(0.25)
+
+
+def _holders_text(processes):
+    """Who still runs the exe, for the error: services' processes (session 0) and NOMAD opened from there."""
+    services = [str(pid) for pid, session in processes if session == 0]
+    opened = [str(pid) for pid, session in processes if session != 0]
+    parts = []
+    if services:
+        parts.append(f"A NOMAD service's process ({', '.join(services)}) is still running it, after its service "
+                     "stopped")
+    if opened:
+        parts.append(f"NOMAD started from there is open ({', '.join(opened)})")
+    if not parts:
+        return ("Something still had it open (an antivirus scan, or a NOMAD.exe that just ended): try again in a "
+                "moment.")
+    return f"{'; '.join(parts)}: close it, or end that NOMAD.exe in Task Manager (Details tab, by its PID), and try " \
+           "again."
+
+
+def _image_path(pid):
+    """The full path of a process's exe, or "" if it can't be read."""
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                    ctypes.POINTER(wintypes.DWORD)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return ""
+    try:
+        size = wintypes.DWORD(32768)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        return buffer.value if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)) else ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _session_id(pid):
+    """The Windows session a process runs in (0: services), or None if it can't be read."""
+    import ctypes
+    from ctypes import wintypes
+    session = wintypes.DWORD()
+    if ctypes.WinDLL("kernel32").ProcessIdToSessionId(wintypes.DWORD(pid), ctypes.byref(session)):
+        return session.value
+    return None
+
+
+def exe_processes(target):
+    """[(pid, session)] of every process running this exe (session 0: a service's)."""
+    from ..connections import process_table
+    target = Path(target)
+    wanted = os.path.normcase(str(target.resolve()))
+    found = []
+    for pid, (_, name) in process_table().items():
+        if name.lower() != target.name.lower():
+            continue
+        path = _image_path(pid)
+        if path and os.path.normcase(path) == wanted:
+            found.append((pid, _session_id(pid)))
+    return found
+
+
+def end_service_processes(target):
+    """Before replacing the exe: wait for the processes of the services just stopped (the ones running it in session
+    0) to end, and end any still running after EXIT_WAIT_SECONDS. NOMAD opened by someone signed in is left alone."""
+    deadline = time.monotonic() + EXIT_WAIT_SECONDS
+    while True:
+        left = [pid for pid, session in exe_processes(target) if session == 0]
+        if not left:
+            return
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.5)
+    for pid in left:
+        log.warning("A NOMAD service process (%s) still runs %s after its service stopped: ending it", pid, target)
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, creationflags=_hidden())
+    deadline = time.monotonic() + KILL_WAIT_SECONDS
+    while time.monotonic() < deadline and any(session == 0 for _, session in exe_processes(target)):
+        time.sleep(0.25)
 
 
 def shared_exe_specs():
@@ -387,7 +473,8 @@ def stop(spec=IPAM, force=False):
     pid = service_pid(spec)
     if pid:
         log.warning("The %s service didn't stop: ending its process (%s)", spec.display_name, pid)
-        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, creationflags=_hidden())
+        # /T: the packaged exe's Python runs in a child of the process Windows started
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, creationflags=_hidden())
     deadline = time.monotonic() + KILL_WAIT_SECONDS
     while time.monotonic() < deadline and status(spec) not in (STOPPED, NOT_INSTALLED):
         time.sleep(0.25)

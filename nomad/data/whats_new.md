@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.23.4] - 2026-12-15
+
+- **Fixed:** Updating a service (most often the Flow Collector) no longer fails because NOMAD.exe in Program Files is "used by another process". NOMAD now waits for the stopped services to finish exiting before it replaces the exe.
+
 ## [2.23.3] - 2026-12-14
 
 - **Fixed:** Restarting the tribe server clears a hung one. A second copy can no longer listen on the same port and leave laptops seeing the tribe server as offline.

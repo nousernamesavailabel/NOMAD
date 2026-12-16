@@ -127,6 +127,15 @@ def _read_table(function, family, table_class, row_class):
 
 def process_names():
     """{pid: executable name} for every running process (names are visible without administrator rights)."""
+    names = dict(SYSTEM_PROCESSES)
+    for pid, (_, name) in process_table().items():
+        names.setdefault(pid, name)
+    return names
+
+
+def process_table():
+    """{pid: (parent pid, executable name)} for every running process, from a Toolhelp snapshot ({} if Windows
+    won't give one)."""
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
@@ -136,17 +145,17 @@ def process_names():
     TH32CS_SNAPPROCESS = 0x2
     snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
     if not snapshot or snapshot == wintypes.HANDLE(-1).value:
-        return dict(SYSTEM_PROCESSES)
-    names = dict(SYSTEM_PROCESSES)
+        return {}
+    table = {}
     try:
         entry = PROCESSENTRY32W(dwSize=ctypes.sizeof(PROCESSENTRY32W))
         more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
         while more:
-            names.setdefault(entry.th32ProcessID, entry.szExeFile)
+            table.setdefault(entry.th32ProcessID, (entry.th32ParentProcessID, entry.szExeFile))
             more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
     finally:
         kernel32.CloseHandle(snapshot)
-    return names
+    return table
 
 
 def list_connections():

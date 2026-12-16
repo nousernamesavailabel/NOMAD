@@ -6,6 +6,11 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.23.4] - 2026-12-15
+
+### Fixed
+- **Updating a service no longer fails with "Couldn't update C:\Program Files\NOMAD\NOMAD.exe".** Updating a service stops every NOMAD service that runs the shared NOMAD.exe in Program Files and then copies the new exe over it. The copy started as soon as Windows reported the services stopped, but their processes could still be running. The packaged exe runs as two processes, PyInstaller's launcher and the Python child it starts. After the Python child reports the stop, it still has to shut down, and then the launcher deletes the files it unpacked. Both keep the exe locked, often for longer than the 10 seconds the copy retried for (the Flow Collector did this almost every time). Before copying, NOMAD now waits up to 30 seconds for any service process (session 0) still running that exe to end, and ends any that are left, with their children (`end_service_processes`, `exe_processes`). A NOMAD opened from Program Files by someone signed in is never ended. Ending a service that won't stop now ends its child process too (`taskkill /T`): before, only the launcher was ended and the Python child kept running. If the copy still fails, the message gives the PID of each process still holding the exe and says whether it's a service's process or a NOMAD someone opened (`_holders_text`).
+
 ## [2.23.3] - 2026-12-14
 
 ### Fixed

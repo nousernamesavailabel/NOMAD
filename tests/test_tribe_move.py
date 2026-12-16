@@ -208,7 +208,7 @@ def test_a_service_that_wont_stop_is_ended(monkeypatch):
     monkeypatch.setattr(service.subprocess, "run", lambda arguments, **options: killed.append(arguments))
     monkeypatch.setattr(service.time, "sleep", lambda seconds: None)
     service.stop(force=True)
-    assert killed == [["taskkill", "/F", "/PID", "4242"]]
+    assert killed == [["taskkill", "/F", "/T", "/PID", "4242"]]  # /T: the packaged exe's Python is a child
     monkeypatch.setattr(service, "status", lambda spec=service.IPAM: service.STOPPING)
     monkeypatch.setattr(service, "KILL_WAIT_SECONDS", 0)
     with pytest.raises(service.ServiceError, match="won't stop.*process 4242"):
@@ -246,6 +246,40 @@ def test_installing_one_service_stops_the_other_running_the_same_exe(monkeypatch
     service.register(service.IPAM)
     assert calls == [("stop", service.IPAM.name, True), ("stop", watcher.name, True), ("copy",),
                      ("start", watcher.name)]  # The IPAM server itself is started by install()
+
+
+def test_replacing_the_exe_waits_for_stopped_services_processes_then_ends_them(tmp_path, monkeypatch):
+    from nomad.ipam import service
+    # A service's process lingers after Windows says it stopped (the Flow Collector's often did); a NOMAD opened from
+    # Program Files by someone signed in (session 1) is never ended
+    sightings = iter([[(10, 0), (11, 0), (20, 1)], [(11, 0), (20, 1)]])
+    monkeypatch.setattr(service, "exe_processes", lambda target: next(sightings, [(20, 1)]))
+    monkeypatch.setattr(service.time, "sleep", lambda seconds: None)
+    killed = []
+    monkeypatch.setattr(service.subprocess, "run", lambda arguments, **options: killed.append(arguments))
+    service.end_service_processes(tmp_path / "NOMAD.exe")
+    assert killed == []  # They ended by themselves while it waited
+    sightings = iter([[(11, 0), (20, 1)]] * 3)
+    monkeypatch.setattr(service, "EXIT_WAIT_SECONDS", 0)
+    service.end_service_processes(tmp_path / "NOMAD.exe")
+    assert killed == [["taskkill", "/F", "/T", "/PID", "11"]]
+
+
+def test_the_locked_exe_error_says_which_processes_hold_it():
+    from nomad.ipam import service
+    text = service._holders_text([(11, 0), (20, 1)])
+    assert "service's process (11)" in text and "open (20)" in text and "Task Manager" in text
+    assert "try again in a moment" in service._holders_text([])
+
+
+def test_finding_the_processes_running_an_exe():
+    pytest.importorskip("win32api")
+    import os
+    from nomad.ipam import service
+    own = service._image_path(os.getpid())
+    assert own
+    assert os.getpid() in [pid for pid, _ in service.exe_processes(own)]
+    assert service._session_id(os.getpid()) is not None
 
 
 def test_a_client_that_never_finishes_its_handshake_doesnt_stop_the_others(tmp_path, monkeypatch):
