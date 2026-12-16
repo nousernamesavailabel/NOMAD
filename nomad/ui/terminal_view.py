@@ -318,6 +318,20 @@ class TerminalView(QWidget):
             QApplication.clipboard().setText(text)
         return bool(text)
 
+    def select_all(self):
+        """Select and copy everything: the scrollback and the screen, down to the last line with text on it (the
+        empty rows under the prompt are left out). True if there was text to copy."""
+        last = self.model.line_count - 1
+        while last >= 0 and not self.model.line_text(last):
+            last -= 1
+        if last < 0:
+            return False
+        self.selection = (Position(0, 0), Position(last, self.model.columns - 1))
+        self.selecting = False
+        self.copy_selection()
+        self.update()
+        return True
+
     def clear_selection(self):
         if self.selection is not None:
             self.selection = None
@@ -438,6 +452,9 @@ class TerminalView(QWidget):
             return
         if ctrl and shift and key == Qt.Key_F:
             self.find_requested.emit()
+            return
+        if ctrl and shift and not alt and key == Qt.Key_A:
+            self.select_all()  # Ctrl+A stays the device's (start of line in IOS and bash, screen's prefix)
             return
         if ctrl and not shift and not alt and Qt.Key_1 <= key <= Qt.Key_9 and self.hotkey is not None and \
                 self.hotkey(key - Qt.Key_1):
@@ -824,6 +841,7 @@ class SessionView(PromptAnswers, QWidget):
             actions[break_action] = self.send_break
         actions[menu.addAction(("Stop Logging" if self.log_file is not None else "Log to File")
                                + f"\t{LOG_KEYS}")] = self.toggle_logging
+        actions[menu.addAction("Select All\tCtrl+Shift+A")] = self.view.select_all
         actions[menu.addAction("Find...")] = self.show_find
         actions[menu.addAction("Clear Scrollback")] = self.clear_scrollback
         if self.outbox:

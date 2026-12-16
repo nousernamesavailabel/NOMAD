@@ -38,6 +38,7 @@ SHORTCUT_SECTIONS = [
         ("Hold Ctrl", "Show number overlays above visible command buttons, and S / Shift+S above Log Session / Save Config", "Terminal; release Ctrl to hide"),
         ("Ctrl+Shift+F", "Find in terminal output", "Terminal text"),
         ("Ctrl+Shift+C / Ctrl+Shift+V", "Copy selection / paste", "Terminal text"),
+        ("Ctrl+Shift+A", "Select all the output (scrollback included) and copy it", "Terminal text; Ctrl+A goes to the remote host"),
         ("Shift+PageUp / Shift+PageDown", "Scroll terminal output", "Terminal text"),
         ("Ctrl+S", "Log Session: start logging to a file, or stop logging", "Terminal session; replaces the shell's Ctrl+S (XOFF)"),
         ("Ctrl+Shift+S", "Save Config: save the running configuration (cancels one being saved)", "Connected terminal session"),

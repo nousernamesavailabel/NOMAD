@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.23.5] - 2026-12-15
+
+- **Added:** Select All in terminal sessions: press Ctrl+Shift+A, or right-click the session's tab and choose Select All. Everything in the scrollback is selected and copied to the clipboard.
+
 ## [2.23.4] - 2026-12-15
 
 - **Fixed:** Updating a service (most often the Flow Collector) no longer fails because NOMAD.exe in Program Files is "used by another process". NOMAD now waits for the stopped services to finish exiting before it replaces the exe.

@@ -11,8 +11,9 @@ class TerminalTab(SessionPage):
     protocols = set(TERMINAL_PROTOCOLS)
     tiling = True
     placeholder_text = ("Double-click a saved session to open it, or type an address in Quick connect.\n\n"
-                        "Select text to copy it; right-click to paste. Ctrl+Shift+F finds text, Shift+PgUp "
-                        "scrolls back, and Ctrl+mouse wheel changes the text size.\n\n"
+                        "Select text to copy it; right-click to paste. Ctrl+Shift+A selects and copies all the "
+                        "output, Ctrl+Shift+F finds text, Shift+PgUp scrolls back, and Ctrl+mouse wheel changes "
+                        "the text size.\n\n"
                         "For more room: « hides the session list, and F11 (Focus) hides everything but "
                         "the sessions. Layout shows several sessions at once: side by side, stacked or in a "
                         "grid.")

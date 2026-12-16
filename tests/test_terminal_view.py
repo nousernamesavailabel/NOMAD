@@ -95,6 +95,43 @@ def test_clear_scrollback_drops_a_selection_there(app):
     view.shutdown()
 
 
+def test_ctrl_shift_a_selects_and_copies_everything(app):
+    view = make_view(app, 1000)
+    print_lines(view, 0, 60)  # More than the screen holds, so some is in the scrollback
+    view.on_data(b"R1#")
+    sent = []
+    view.view.key_input.connect(sent.append)
+    QTest.keyClick(view.view, Qt.Key_A, Qt.ControlModifier | Qt.ShiftModifier)
+    expected = "\n".join(f"{number:04d} line" for number in range(60)) + "\nR1#"
+    assert QApplication.clipboard().text() == expected  # No empty rows from under the prompt
+    assert view.view.selected_text() == expected
+    assert sent == []  # Not sent to the device as Ctrl+A
+    QTest.keyClick(view.view, Qt.Key_A, Qt.ControlModifier)
+    assert sent == ["\x01"]  # Ctrl+A on its own still goes to the device
+    view.shutdown()
+
+
+def test_select_all_on_an_empty_terminal(app):
+    view = make_view(app, 1000)
+    QApplication.clipboard().setText("before")
+    assert view.view.select_all() is False
+    assert view.view.selection is None
+    assert QApplication.clipboard().text() == "before"
+    view.shutdown()
+
+
+def test_select_all_is_in_the_tab_menu(app):
+    from PyQt5.QtWidgets import QMenu
+    view = make_view(app, 1000)
+    print_lines(view, 0, 5)
+    menu, actions = QMenu(), {}
+    view.add_tab_actions(menu, actions)
+    select_all = next(action for action in actions if action.text().startswith("Select All"))
+    actions[select_all]()
+    assert QApplication.clipboard().text() == "\n".join(f"{number:04d} line" for number in range(5))
+    view.shutdown()
+
+
 class StuckTransport:
     """Connects slowly (no answer yet, or waiting on a password), then reports whether it was closed."""
     enter = "\r"

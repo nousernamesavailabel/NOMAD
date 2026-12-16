@@ -6,6 +6,11 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.23.5] - 2026-12-15
+
+### Added
+- **Select All in terminal sessions.** Press **Ctrl+Shift+A** in a session, or right-click its tab and choose **Select All**, to select everything in the scrollback and on the screen and copy it to the clipboard. The selection stops at the last line with text on it, so the empty rows under the prompt are left out. As with selecting by mouse, the text is copied straight away, and the highlight stays on its text as new output arrives. Ctrl+A on its own still goes to the device (start of line in IOS and bash, the prefix key in screen) (`TerminalView.select_all`).
+
 ## [2.23.4] - 2026-12-15
 
 ### Fixed
