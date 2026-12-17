@@ -4,6 +4,11 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.24.0] - 2026-12-17
+
+- **Added:** Login commands: NOMAD can type commands such as terminal monitor into terminal sessions each time they connect or reconnect, once the device shows its prompt. Set the default in View > Terminal Login Commands..., or give a session its own (or none) when editing it.
+- **Fixed:** The terminal session editor fits on the screen: its settings scroll, and Save and Cancel are always in view.
+
 ## [2.23.5] - 2026-12-15
 
 - **Added:** Select All in terminal sessions: press Ctrl+Shift+A, or right-click the session's tab and choose Select All. Everything in the scrollback is selected and copied to the clipboard.

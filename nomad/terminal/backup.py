@@ -73,6 +73,7 @@ def write_backup(path, password, store, commands, highlights, settings):
             "rdp_folders": sorted(SessionFolderStore(store, {RDP}, "rdp_folders").all_folders()),
             "recent": [entry.to_dict() for entry in store.recent],
             "credentials": credentials, "default_credential": store.credentials.default_id,
+            "login_commands": store.login_commands,
             "commands": [dataclasses.asdict(button) for button in commands.buttons],
             "highlights": [dataclasses.asdict(rule) for rule in highlights.rules],
             "highlight_enabled": highlights.enabled, "settings": preferences,
@@ -144,6 +145,9 @@ def read_backup(path, password):
         data.setdefault("default_credential", "")
         if type(data["default_credential"]) is not str:
             raise ValueError("Invalid default credential")
+        data.setdefault("login_commands", "")  # Backups from before login commands existed
+        if type(data["login_commands"]) is not str:
+            raise ValueError("Invalid login commands")
         data["commands"] = [_record(CommandButton, item) for item in data["commands"]]
         data["highlights"] = [_record(HighlightRule, item) for item in data["highlights"]]
         for item in data["recent"]:
@@ -203,6 +207,7 @@ def restore_backup(data, store, commands, highlights, settings):
     previous = (store.sessions, store.folders, store.rdp_folders, store.recent, dict(store.vault_settings), commands.buttons,
                 highlights.rules, highlights.enabled, highlights.highlighter)
     previous_credentials = (store.credentials.items, store.credentials.default_id)
+    previous_login_commands = store.login_commands
     preferences = {key: settings.value(key) for key in settings.allKeys() if terminal_key(key)}
     try:
         store.sessions, store.folders, store.recent = sessions, set(data["folders"]), data["recent"]
@@ -214,6 +219,7 @@ def restore_backup(data, store, commands, highlights, settings):
         for session in store.sessions:
             store.credentials.apply(session)  # Links to credentials the backup doesn't have are dropped
         store.vault_settings["lock_after"] = data["lock_after"]
+        store.login_commands = data.get("login_commands", "")
         commands.buttons = data["commands"]
         highlights.rules, highlights.enabled = data["highlights"], data["highlight_enabled"]
         highlights.highlighter = Highlighter(highlights.rules)
@@ -232,6 +238,7 @@ def restore_backup(data, store, commands, highlights, settings):
         (store.sessions, store.folders, store.rdp_folders, store.recent, vault_settings, commands.buttons,
          highlights.rules, highlights.enabled, highlights.highlighter) = previous
         store.credentials.items, store.credentials.default_id = previous_credentials
+        store.login_commands = previous_login_commands
         store.vault_settings.clear()
         store.vault_settings.update(vault_settings)
         for key in settings.allKeys():

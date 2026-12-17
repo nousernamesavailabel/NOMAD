@@ -583,3 +583,90 @@ def test_switching_highlighting_off(page):
     assert one.view.highlighter is None
     page.highlights.set_enabled(True)
     assert one.view.highlighter is not None
+
+
+# ----------------------------------------------------------------- Login commands
+
+def test_login_commands_wait_for_the_prompt_then_go_one_at_a_time(page):
+    page.store.login_commands = "terminal monitor\nterminal length 0"
+    one = connect(page, "one")
+    one.start_login_commands()
+    one.on_data(b"Username: ")
+    one.check_login_prompt()
+    assert one.transport.sent == b""  # Never typed into a login prompt
+    one.type_text("admin\r")
+    one.on_data(b"admin\r\nPassword: ")
+    one.check_login_prompt()
+    assert one.transport.sent == b"admin\r"
+    one.on_data(b"\r\n\r\n#############\r\n# Banner  >\r\n#############\r\nsw1#")
+    assert one.login_timer.isActive()  # Waits for the device to go quiet
+    one.check_login_prompt()
+    assert one.transport.sent == b"admin\rterminal monitor\r"
+    assert one.login_timeout.isActive() and "Login command 2 of 2" in one.status_label.text()
+    one.check_login_prompt()  # The prompt hasn't come back yet: the screen still shows the first command's line
+    one.on_data(b"terminal monitor")
+    one.check_login_prompt()
+    assert one.transport.sent == b"admin\rterminal monitor\r"
+    one.on_data(b"\r\nsw1#")
+    one.check_login_prompt()
+    assert one.transport.sent == b"admin\rterminal monitor\rterminal length 0\r"
+    assert not one.login_pending and not one.login_timeout.isActive()
+    assert "Login command" not in one.status_label.text()
+
+
+def test_login_commands_follow_the_session_choice(page):
+    page.store.login_commands = "terminal monitor"
+    one = connect(page, "one")
+    one.session.login_commands_mode = "own"
+    one.session.login_commands = "show clock\n\n"
+    assert one.login_command_list() == ["show clock"]
+    one.session.login_commands_mode = "none"
+    one.start_login_commands()
+    assert not one.login_pending and not one.login_timer.isActive()
+    one.session.login_commands_mode = "default"
+    assert one.login_command_list() == ["terminal monitor"]
+
+
+def test_login_commands_are_sent_again_after_reconnecting(page):
+    page.store.login_commands = "terminal monitor"
+    one = connect(page, "one")
+    one.on_connected("Telnet to one", "")
+    one.on_data(b"sw1#")
+    one.check_login_prompt()
+    assert one.transport.sent == b"terminal monitor\r"
+    one.auto_reconnect = True
+    one.on_closed("Connection closed by the device.")
+    assert not one.login_pending and one.reconnect_timer.isActive()
+    one.reconnect_timer.stop()
+    one.transport = connect(page, "spare").transport  # What connect_session would have made
+    one.on_connected("Telnet to one", "")
+    one.on_data(b"\r\nsw1#")
+    one.check_login_prompt()
+    assert one.transport.sent == b"terminal monitor\r"
+
+
+def test_a_drop_or_a_skip_stops_the_login_commands(page):
+    page.store.login_commands = "terminal monitor\nterminal length 0"
+    one = connect(page, "one")
+    one.start_login_commands()
+    one.skip_login_commands()
+    assert not one.login_pending and not one.login_timer.isActive()
+    one.start_login_commands()
+    one.on_data(b"sw1#")
+    one.check_login_prompt()
+    one.on_closed("Connection closed.")
+    assert not one.login_pending and not one.login_timeout.isActive()
+
+
+def test_the_rest_is_dropped_when_the_prompt_does_not_come_back(page):
+    page.store.login_commands = "enable\nterminal monitor\nterminal length 0"
+    one = connect(page, "one")
+    one.start_login_commands()
+    one.on_data(b"sw1>")
+    one.check_login_prompt()
+    one.on_data(b"enable\r\nPassword: ")
+    one.check_login_prompt()
+    assert one.transport.sent == b"enable\r"
+    one.login_timed_out()
+    assert not one.login_pending
+    assert "the last 2 login commands weren't sent" in " ".join(screen_lines(one))

@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QInputDialog
 from ..terminal.model import LogCleaner, Position, TerminalModel, encode_key, encode_paste
 from ..terminal.config_capture import CONFIG_PROFILES, ConfigCapture, write_config
 from ..terminal.highlight import COLORS as KEYWORD_COLORS
+from ..terminal.login_commands import commands_for, looks_like_prompt
 from ..terminal.sessions import SERIAL, decode_escapes
 from ..terminal.transports import ConnectionFailed, make_transport
 from .common import StoppableThread, hotkey_hint, release_thread, set_hint_enabled
@@ -60,6 +61,8 @@ REPAINT_MILLISECONDS = 15
 RECONNECT_SECONDS = 10
 RECONNECT_LIMIT = 180  # Tries (half an hour) before giving up: long enough for a big chassis to reload
 EXIT_COMMANDS = {"exit", "logout", "quit", "logoff", "bye"}  # Closing with one isn't a drop to reconnect
+LOGIN_QUIET_MS = 300  # Output this still means the device is waiting at what's on screen
+LOGIN_STEP_SECONDS = 30  # Waiting this long for the prompt to come back after a login command stops the rest
 WHEEL_LINES = 3
 
 
@@ -592,6 +595,15 @@ class SessionView(PromptAnswers, QWidget):
         self.idle_timer = QTimer(self)
         self.idle_timer.setSingleShot(True)
         self.idle_timer.timeout.connect(self.send_anti_idle)
+        self.login_pending = []  # Login commands still to send on this connection, each once the prompt shows
+        self.login_total = 0
+        self.login_answered = True  # The device has sent something since the last login command (its prompt then)
+        self.login_timer = QTimer(self)  # Restarted by output: fires once the device has gone quiet
+        self.login_timer.setSingleShot(True)
+        self.login_timer.timeout.connect(self.check_login_prompt)
+        self.login_timeout = QTimer(self)
+        self.login_timeout.setSingleShot(True)
+        self.login_timeout.timeout.connect(self.login_timed_out)
         self.question.connect(self.answer, Qt.QueuedConnection)
 
         layout = QVBoxLayout(self)
@@ -734,7 +746,67 @@ class SessionView(PromptAnswers, QWidget):
         if self.session.log_to_file and self.log_file is None:
             self.start_logging()
         log.info("Connected: %s", description)
+        self.start_login_commands()
         self.view.setFocus()
+
+    # ----------------------------------------------------------------- Login commands (see terminal.login_commands)
+
+    def login_command_list(self):
+        default = getattr(self.store, "login_commands", "") if self.store is not None else ""
+        return commands_for(self.session, default if isinstance(default, str) else "")
+
+    def start_login_commands(self):
+        """After connecting: send the session's login commands, the first once the device shows its prompt."""
+        self.stop_login_commands()
+        self.login_pending = self.login_command_list()
+        self.login_total = len(self.login_pending)
+        self.login_answered = True
+        if self.login_pending:
+            self.login_timer.start(LOGIN_QUIET_MS)  # The prompt may already be showing
+        self.update_status()
+
+    def stop_login_commands(self):
+        self.login_timer.stop()
+        self.login_timeout.stop()
+        if self.login_pending or self.login_total:
+            self.login_pending, self.login_total = [], 0
+            self.update_status()
+
+    def skip_login_commands(self):
+        if self.login_pending:
+            self.stop_login_commands()
+            self.note("Skipped the login commands.", NOTE_COLOR)
+
+    def at_prompt(self):
+        cursor = self.model.cursor_position()
+        line = self.model.line(cursor.line)
+        text = "".join(line[column].data or " " for column in range(self.model.columns))
+        return looks_like_prompt(text, cursor.column)
+
+    def check_login_prompt(self):
+        """The device has gone quiet: if it's showing a prompt, send the next login command."""
+        if not self.login_pending or self.state != CONNECTED or self.transport is None:
+            return
+        if not self.login_answered or self.config_capture is not None or self.outbox or not self.at_prompt():
+            return  # Still logging in (Username:), busy, or the prompt on screen is the old one: output looks again
+        command = self.login_pending.pop(0)
+        self.login_timeout.stop()
+        self.login_answered = False
+        if not self.send_text(command + self.view.enter):
+            self.stop_login_commands()
+            return
+        if self.login_pending:
+            self.login_timeout.start(LOGIN_STEP_SECONDS * 1000)
+        else:
+            self.login_total = 0
+        self.update_status()
+
+    def login_timed_out(self):
+        if self.login_pending:
+            left = len(self.login_pending)
+            self.stop_login_commands()
+            what = "the last login command wasn't" if left == 1 else f"the last {left} login commands weren't"
+            self.note(f"The prompt didn't come back, so {what} sent.", WARNING_COLOR)
 
     def on_failed(self, message):
         self.note(message, ERROR_COLOR)
@@ -813,7 +885,7 @@ class SessionView(PromptAnswers, QWidget):
 
     def shutdown(self):
         """Close the connection and the log (the view is going away)."""
-        for timer in (self.reconnect_timer, self.outbox_timer, self.idle_timer):
+        for timer in (self.reconnect_timer, self.outbox_timer, self.idle_timer, self.login_timer, self.login_timeout):
             timer.stop()
         self.close_transport()
         self.stop_logging()
@@ -846,6 +918,16 @@ class SessionView(PromptAnswers, QWidget):
         actions[menu.addAction("Clear Scrollback")] = self.clear_scrollback
         if self.outbox:
             actions[menu.addAction(f"Stop Sending ({len(self.outbox)} lines left)")] = self.stop_sending
+        if self.login_pending:
+            actions[menu.addAction(f"Skip Login Commands ({len(self.login_pending)} left)")] = \
+                self.skip_login_commands
+        else:
+            send_login = menu.addAction("Send Login Commands")
+            commands = self.login_command_list()
+            send_login.setEnabled(self.state == CONNECTED and bool(commands))
+            send_login.setToolTip("Send them again now: " + ", ".join(commands) if commands else
+                                  "This session has no login commands (Edit Session > Login commands)")
+            actions[send_login] = self.start_login_commands
         if self.reconnect_timer.isActive():
             actions[menu.addAction("Stop Reconnecting")] = self.stop_reconnecting
         auto = menu.addAction("Reconnect Automatically")
@@ -870,6 +952,7 @@ class SessionView(PromptAnswers, QWidget):
                             DISCONNECTED: detail or "Not connected."}[state]
         if state != CONNECTED:
             self.stop_sending()
+            self.stop_login_commands()
         self.restart_idle_timer()
         self.update_status()
         self.state_changed.emit(self)
@@ -878,6 +961,10 @@ class SessionView(PromptAnswers, QWidget):
         parts = [self.status_text, f"{self.model.columns}×{self.model.rows}"]
         if self.outbox:
             parts.append(f"Sending line {self.outbox_total - len(self.outbox) + 1} of {self.outbox_total}")
+        if self.login_pending:
+            sent = self.login_total - len(self.login_pending)
+            parts.append("Login commands wait for the prompt" if not sent else
+                         f"Login command {sent + 1} of {self.login_total}")
         self.status_label.setText("   ·   ".join(parts))
         self.status_label.setToolTip(self.status_text)
 
@@ -890,6 +977,9 @@ class SessionView(PromptAnswers, QWidget):
 
     def on_data(self, data):
         text = self.model.feed(data)
+        if self.login_pending:
+            self.login_answered = True
+            self.login_timer.start(LOGIN_QUIET_MS)
         if self.config_capture is not None:
             self.config_capture.feed(text)
             self.config_timer.stop()

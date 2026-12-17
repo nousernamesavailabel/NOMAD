@@ -66,6 +66,27 @@ Credentials are encrypted like saved passwords, and travel in NOMAD backups.
 - **Log Session...**, beside Save Config..., saves a plain-text session log. The button changes to **Stop Logging** while recording, and **Ctrl+S** does the same.
 - The saved session's **Logging** option starts logging automatically in its folder when you connect.
 
+## Login commands
+
+Login commands are typed into a session by NOMAD every time it connects, including after it reconnects automatically. Use them for commands you always run first, such as `terminal monitor` or `terminal length 0`.
+
+NOMAD waits for the device's prompt (such as `sw1#`, `sw1>` or `user@host:~$`) before it sends anything. On Telnet or a console, that means the commands go after you've logged in, never into the Username or Password prompt. Each command after the first waits for the prompt to come back. If it doesn't come back within 30 seconds, the rest are skipped and the session says so.
+
+To set the commands every session sends:
+
+1. Click **View** > **Terminal Login Commands...**, or right-click a session's tab and click **Default Login Commands...**.
+2. Type one command per line.
+3. Click **Save**.
+
+To give one session different commands, or none:
+
+1. Edit the session.
+2. Under **Sending and Staying Connected**, change **Login commands** to **Send its own commands** or **Send nothing**.
+3. If you chose its own commands, type them in the box below, one per line.
+4. Click **Save**.
+
+Quick connections use the default commands. While a session is waiting to send them, the status line says so, and right-clicking its tab offers **Skip Login Commands**. Once it's connected, **Send Login Commands** on the same menu sends them again.
+
 ## Save a device's config
 
 **Save Config...** saves the complete running configuration to your workstation as a timestamped `.cfg` file, or a name you choose.

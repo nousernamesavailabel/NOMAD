@@ -59,7 +59,13 @@ class TerminalTab(SessionPage):
         return [("Open in SCP", lambda: self.window.scp_tab.open_session(session))]
 
     def page_tab_actions(self, parent):
-        return [("Keyword Highlighting...", lambda: self.edit_highlighting(parent))]
+        return [("Keyword Highlighting...", lambda: self.edit_highlighting(parent)),
+                ("Default Login Commands...", lambda: self.edit_login_commands(parent))]
+
+    def edit_login_commands(self, parent):
+        """The commands sessions send after connecting (also View > Terminal Login Commands)."""
+        from .login_commands_dialog import edit_default_login_commands
+        edit_default_login_commands(parent, self.store)
 
     def edit_highlighting(self, parent):
         """The words and colors highlighted in sessions (also View > Terminal Keyword Highlighting)."""

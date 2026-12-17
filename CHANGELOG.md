@@ -6,6 +6,14 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.24.0] - 2026-12-17
+
+### Added
+- **Login commands for terminal sessions.** NOMAD can type commands such as `terminal monitor` into a session every time it connects, including after it reconnects automatically. The default list is set in **View** > **Terminal Login Commands...** (also **Default Login Commands...** on a session tab's right-click menu) and is used by every session and quick connection. In the session editor, **Login commands** chooses the default, the session's own commands, or none; the box below it shows the default's commands, or takes the session's own. Nothing is sent until the device shows a prompt: the line the cursor is on must look like one (it starts like a name and ends in `#`, `>`, `$` or `%`, so `Username:`, `Password:` and banner lines don't count) with nothing typed after it, and the device must have been quiet for 300 ms. On Telnet or a console the commands therefore go after the person logs in. Each command after the first waits for new output and the prompt again; after 30 seconds without it, the rest are skipped with a note. The status line shows when they're waiting, and the tab menu has **Skip Login Commands** while they are and **Send Login Commands** to send them again. The default is kept in sessions.json and in terminal backups, and each session's choice travels in shared session files (`terminal/login_commands.py`, `SessionView.check_login_prompt`, `ui/login_commands_dialog.py`).
+
+### Fixed
+- **Save and Cancel are always in view in the terminal session editor.** With the new Login commands row, the editor became taller than many screens, and Save and Cancel ended up below the bottom of the screen (an SSH session with larger text could already do this). The editor now opens no taller than 90% of the screen it opens on; the settings scroll inside it, and the error line, Save and Cancel stay below them. Telnet, raw TCP and SSH sessions also no longer keep empty room for the taller serial settings (`SessionDialog.fit_to_screen`).
+
 ## [2.23.5] - 2026-12-15
 
 ### Added

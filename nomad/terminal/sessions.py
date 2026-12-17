@@ -69,6 +69,10 @@ class Session:
     auto_reconnect: bool = False  # When the connection drops (such as a device reloading), until it's back
     anti_idle: int = 0  # Seconds without typing before sending anti_idle_text; 0 turns it off
     anti_idle_text: str = " \\b"  # Space, backspace: nothing to see at a prompt. See decode_escapes
+    # Typed after every connection, once the prompt shows (see login_commands): "default" (the store's list), "own"
+    # (login_commands, one per line) or "none"
+    login_commands_mode: str = "default"
+    login_commands: str = ""
     notes: str = ""
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     rdp_fullscreen: bool = True
@@ -349,12 +353,14 @@ class SessionStore:
         self.vault_settings = {}  # Master password salt and check value (no secrets), kept by the Vault
         self.vault = Vault(self.vault_settings, self.save)
         self.credentials = CredentialBook(self)
+        self.login_commands = ""  # The default login commands, one per line (see login_commands)
         self.listeners = []  # Called after every save, so each page showing the sessions can refresh
         self.load()
 
     def load(self):
         self.sessions, self.folders, self.recent = [], set(), []
         self.rdp_folders = set()
+        self.login_commands = ""
         self.vault_settings.clear()
         self.credentials.items, self.credentials.default_id = [], ""
         if not os.path.exists(self.path):
@@ -373,6 +379,8 @@ class SessionStore:
         self.rdp_folders.discard("")
         self.recent = [RecentEntry.from_dict(item) for item in data.get("recent", [])
                        if isinstance(item, dict)][:RECENT_LIMIT]
+        if isinstance(data.get("login_commands"), str):
+            self.login_commands = data["login_commands"]
         if isinstance(data.get("vault"), dict):
             self.vault_settings.update(data["vault"])
         self.credentials.items = [credential_from_dict(item) for item in data.get("credentials", [])
@@ -389,6 +397,8 @@ class SessionStore:
         data = {"version": FORMAT_VERSION, "folders": sorted(terminal_folders), "rdp_folders": sorted(rdp_folders),
                 "sessions": [dataclasses.asdict(session) for session in self.sessions],
                 "recent": [entry.to_dict() for entry in self.recent]}
+        if self.login_commands.strip():
+            data["login_commands"] = self.login_commands
         if self.vault_settings:
             data["vault"] = dict(self.vault_settings)
         if self.credentials.items:

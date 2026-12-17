@@ -372,6 +372,7 @@ class MainWindow(QMainWindow):
         self.highlight_action.setCheckable(True)
         view_menu.addAction("Terminal &Keyword Highlighting...",
                             lambda: HighlightDialog(self, self.terminal_tab.highlights).exec_())
+        view_menu.addAction("Terminal L&ogin Commands...", lambda: self.terminal_tab.edit_login_commands(self))
         view_menu.aboutToShow.connect(self.update_terminal_actions)
         bar_menu = view_menu.addMenu("Network Map &Top Bar")
         bar_group = QActionGroup(self)

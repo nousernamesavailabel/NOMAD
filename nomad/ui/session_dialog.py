@@ -1,16 +1,23 @@
 """Session editor: everything about how to connect to a device, for any of the protocols."""
-from PyQt5.QtWidgets import QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox, \
-    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout, QWidget
+from PyQt5.QtCore import Qt
+from PyQt5.QtWidgets import QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, \
+    QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox, \
+    QStackedWidget, QVBoxLayout, QWidget
 
 from ..terminal.credentials import CredentialError
+from ..terminal.login_commands import LOGIN_DEFAULT, LOGIN_NONE, LOGIN_OWN
 from ..terminal.sessions import AUTH_KEY, AUTH_PASSWORD, BAUD_RATES, DEFAULT_PORTS, ENCODINGS, FLOW_CONTROLS, \
     LINE_ENDINGS, PARITIES, TERMINAL_PROTOCOLS, RAW, SERIAL, SSH, TELNET, validate_session
 from ..terminal.transports import serial_ports
 from .common import set_hint
+from .login_commands_dialog import command_editor, edit_default_login_commands, tidy
 from .credential_dialogs import AUTH_CHOICES, SAVED_PLACEHOLDER, CredentialPicker, default_credential_id, \
     secret_to_store
 
 TERMINAL_TYPES = ["xterm-256color", "xterm", "vt100", "vt220", "linux"]
+SCREEN_SHARE = 0.9  # At most this much of the screen's height: the rest of the settings scroll, Save stays in view
+LOGIN_CHOICES = [(LOGIN_DEFAULT, "Send the default commands"), (LOGIN_OWN, "Send its own commands"),
+                 (LOGIN_NONE, "Send nothing")]
 
 
 class SerialPortCombo(QComboBox):
@@ -60,7 +67,18 @@ class SessionDialog(QDialog):
         self.store = store  # For the master password, if one is set
         self.setWindowTitle(title)
         self.setMinimumWidth(560)
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        # The settings scroll when the screen is too short for them (SSH's are tall, more so with larger text);
+        # the error line and Save / Cancel stay below, always in view
+        self.body = QWidget()
+        layout = QVBoxLayout(self.body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.scroll = QScrollArea()
+        self.scroll.setWidget(self.body)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        outer.addWidget(self.scroll, 1)
 
         general = QFormLayout()
         self.name_input = QLineEdit(session.name)
@@ -150,9 +168,26 @@ class SessionDialog(QDialog):
         self.reconnect_check.setToolTip("Such as a device reloading: NOMAD keeps trying every 10 seconds until "
                                         "it's back (for up to half an hour). Not after you type exit or "
                                         "logout, or disconnect it yourself.")
+        self.login_mode_combo = QComboBox()
+        for value, label in LOGIN_CHOICES:
+            self.login_mode_combo.addItem(label, value)
+        self.login_mode_combo.setCurrentIndex(max(0, self.login_mode_combo.findData(session.login_commands_mode)))
+        self.login_mode_combo.setToolTip("Typed after every connection and reconnection, once the device shows its "
+                                         "prompt (on Telnet or a console, after you've logged in), one at a time.")
+        self.login_default_button = QPushButton("Edit Default...")
+        self.login_default_button.setToolTip("The commands every session using the default sends")
+        self.login_default_button.setEnabled(store is not None)
+        login_row = QHBoxLayout()
+        login_row.addWidget(self.login_mode_combo, 1)
+        login_row.addWidget(self.login_default_button)
+        self.own_login_commands = session.login_commands
+        self.login_commands_input = command_editor()
+        self.login_commands_input.setMaximumHeight(self.login_commands_input.fontMetrics().lineSpacing() * 5 + 12)
         sending_form.addRow("Line delay:", self.line_delay_input)
         sending_form.addRow("Anti-idle:", anti_idle_row)
         sending_form.addRow("", self.reconnect_check)
+        sending_form.addRow("Login commands:", login_row)
+        sending_form.addRow("", self.login_commands_input)
         layout.addWidget(sending)
 
         self.notes_input = QLineEdit(session.notes)
@@ -161,16 +196,22 @@ class SessionDialog(QDialog):
         notes.addRow("Notes:", self.notes_input)
         layout.addLayout(notes)
 
+        layout.addStretch(1)
+
         self.error_label = QLabel()
         self.error_label.setWordWrap(True)
-        layout.addWidget(self.error_label)
-        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self.save)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        outer.addWidget(self.error_label)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        self.buttons.accepted.connect(self.save)
+        self.buttons.rejected.connect(self.reject)
+        outer.addWidget(self.buttons)
 
         self.protocol_combo.currentTextChanged.connect(self.on_protocol_changed)
         log_browse.clicked.connect(self.browse_log_folder)
+        self.login_mode = None
+        self.login_mode_combo.currentIndexChanged.connect(self.update_login_commands)
+        self.login_default_button.clicked.connect(self.edit_default_login_commands)
+        self.update_login_commands()
         self.previous_protocol = session.protocol
         self.on_protocol_changed(session.protocol)
 
@@ -339,13 +380,35 @@ class SessionDialog(QDialog):
 
     def on_protocol_changed(self, protocol):
         self.pages.setCurrentIndex(1 if protocol == SERIAL else 0)
+        # Only the page showing counts toward the height: Telnet doesn't keep room for the serial settings
+        for index in range(self.pages.count()):
+            policy = QSizePolicy.Preferred if index == self.pages.currentIndex() else QSizePolicy.Ignored
+            self.pages.widget(index).setSizePolicy(policy, policy)
         self.ssh_group.setVisible(protocol == SSH)
         self.raw_group.setVisible(protocol == RAW)
         old_default = DEFAULT_PORTS.get(self.previous_protocol)
         if protocol in DEFAULT_PORTS and (self.port_input.value() == old_default or old_default is None):
             self.port_input.setValue(DEFAULT_PORTS[protocol])
         self.previous_protocol = protocol
-        self.adjustSize()
+        self.fit_to_screen()
+
+    def fit_to_screen(self):
+        """As tall as the settings need, but no taller than most of the screen (they scroll beyond that)."""
+        self.body.adjustSize()
+        margins = self.layout().contentsMargins()
+        spacing = self.layout().spacing()
+        needed = (self.body.sizeHint().height() + self.error_label.sizeHint().height()
+                  + self.buttons.sizeHint().height() + margins.top() + margins.bottom() + 2 * spacing)
+        parent = self.parentWidget()
+        screen = None
+        if parent is not None:  # The dialog opens over it, so that's the screen it has to fit
+            screen = QApplication.screenAt(parent.mapToGlobal(parent.rect().center()))
+        screen = screen or QApplication.primaryScreen()
+        if screen is not None:
+            needed = min(needed, int(screen.availableGeometry().height() * SCREEN_SHARE))
+        width = max(self.minimumWidth(), self.body.sizeHint().width() + margins.left() + margins.right()
+                    + self.scroll.verticalScrollBar().sizeHint().width())
+        self.resize(width, needed)
 
     def update_credential_fields(self, *_):
         """A saved credential shows its user name and how it logs in, which can't be changed here."""
@@ -394,6 +457,31 @@ class SessionDialog(QDialog):
         if path:
             self.key_input.setText(path.replace("/", "\\"))
 
+    def default_login_commands(self):
+        return getattr(self.store, "login_commands", "") if self.store is not None else ""
+
+    def update_login_commands(self, *_):
+        """Own commands can be typed; the default's are shown (Edit Default... changes them); none hides the box."""
+        if self.login_mode == LOGIN_OWN:
+            self.own_login_commands = self.login_commands_input.toPlainText()
+        mode = self.login_mode_combo.currentData()
+        self.login_mode = mode
+        if mode == LOGIN_OWN:
+            # Starting from the default's, the first time, is usually the quickest way to the session's own
+            self.login_commands_input.setPlainText(self.own_login_commands or self.default_login_commands())
+            self.login_commands_input.setPlaceholderText("One command per line, such as terminal monitor")
+        else:
+            self.login_commands_input.setPlainText(self.default_login_commands())
+            self.login_commands_input.setPlaceholderText(
+                "No default login commands yet: Edit Default... adds some")
+        self.login_commands_input.setReadOnly(mode != LOGIN_OWN)
+        self.login_commands_input.setEnabled(mode == LOGIN_OWN)
+        self.login_commands_input.setVisible(mode != LOGIN_NONE)
+
+    def edit_default_login_commands(self):
+        if edit_default_login_commands(self, self.store) and self.login_mode != LOGIN_OWN:
+            self.update_login_commands()
+
     def browse_log_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Log Folder", self.log_folder_input.text())
         if folder:
@@ -414,6 +502,9 @@ class SessionDialog(QDialog):
         session.anti_idle = self.anti_idle_input.value()
         session.anti_idle_text = self.anti_idle_text_input.text()
         session.auto_reconnect = self.reconnect_check.isChecked()
+        session.login_commands_mode = self.login_mode_combo.currentData()
+        own = self.login_commands_input.toPlainText() if self.login_mode == LOGIN_OWN else self.own_login_commands
+        session.login_commands = tidy(own)
         session.notes = self.notes_input.text().strip()
         if session.protocol == SERIAL:
             session.serial_port = self.serial_port()

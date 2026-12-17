@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 from .. import __version__
 from ..system import replace_file
+from .login_commands import LOGIN_MODES
 from .sessions import AUTH_AGENT, AUTH_KEY, AUTH_PASSWORD, CREDENTIAL_PROTOCOLS, ENCODINGS, FILE_PROTOCOLS, \
     FLOW_CONTROLS, LINE_ENDINGS, PARITIES, PROTOCOLS, RDP, Session, normalize_folder, validate_session
 
@@ -29,13 +30,13 @@ SHARE_FIELDS = (
     "name", "protocol", "host", "port", "folder", "auth", "keepalive", "file_protocol", "scp_sudo",
     "serial_port", "baud_rate", "data_bits", "parity", "stop_bits", "flow_control",
     "terminal_type", "encoding", "backspace_sends_delete", "local_echo", "line_ending", "scrollback",
-    "line_delay", "auto_reconnect", "anti_idle", "anti_idle_text", "notes",
+    "line_delay", "auto_reconnect", "anti_idle", "anti_idle_text", "login_commands_mode", "login_commands", "notes",
     "rdp_fullscreen", "rdp_multimon", "rdp_width", "rdp_height", "rdp_clipboard", "rdp_audio", "rdp_admin",
 )
 CHOICES = {"auth": (AUTH_PASSWORD, AUTH_KEY, AUTH_AGENT), "file_protocol": tuple(FILE_PROTOCOLS),
            "parity": tuple(PARITIES), "flow_control": tuple(FLOW_CONTROLS), "encoding": tuple(ENCODINGS),
-           "line_ending": tuple(LINE_ENDINGS)}
-MULTILINE = {"notes", "anti_idle_text"}  # Text that may hold line breaks (anti-idle text is typed with escapes)
+           "line_ending": tuple(LINE_ENDINGS), "login_commands_mode": LOGIN_MODES}
+MULTILINE = {"notes", "anti_idle_text", "login_commands"}  # Text that may hold line breaks (anti-idle: escapes)
 NOT_NEGATIVE = {"keepalive", "scrollback", "line_delay", "anti_idle"}
 
 # What to do with a shared session that's already saved here (same folder, name, host and protocol)
@@ -110,7 +111,7 @@ def _clean_text(value, name):
     """A string field's value, or None if it can't be used."""
     if not isinstance(value, str):
         return None
-    limit = MAX_NOTES if name == "notes" else MAX_TEXT
+    limit = MAX_NOTES if name in ("notes", "login_commands") else MAX_TEXT
     if len(value) > limit:
         return None
     allowed = "\r\n\t" if name in MULTILINE else ""
