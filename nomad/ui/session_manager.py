@@ -1,22 +1,26 @@
 """The saved-session sidebar: quick connect, a filter, the session tree (folders, Recent), editing, importing and the
 master password button. Shared by the Terminal page (every protocol) and the SCP page (SSH only), which use the same
 session store."""
-import re
+import json
 import time
 
 from PyQt5.QtCore import Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QBrush, QColor, QFont, QKeySequence
-from PyQt5.QtWidgets import QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, \
-    QLineEdit, QMenu, QMessageBox, QShortcut, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QAbstractItemView, QAction, QActionGroup, QComboBox, QDialog, QFileDialog, QHBoxLayout, \
+    QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QShortcut, QToolButton, QTreeWidget, \
+    QTreeWidgetItem, QVBoxLayout, QWidget
 
 from ..terminal.securecrt import IMPORT_FOLDER as SECURECRT_FOLDER, SecureCrtError, WrongPassphrase, \
     import_securecrt, read_securecrt_export
-from ..terminal.sessions import BAUD_RATES, CREDENTIAL_PROTOCOLS, PROTOCOLS, RDP, SERIAL, SSH, Session, \
-    import_putty, normalize_folder, parse_quick_connect
+from ..terminal.sessions import BAUD_RATES, CREDENTIAL_PROTOCOLS, FLOW_CONTROLS, LINE_ENDINGS, PARITIES, PROTOCOLS, \
+    RDP, SERIAL, SERIAL_LINE_DEFAULTS, SSH, Session, import_putty, normalize_folder, parse_quick_connect, \
+    quick_serial_session, serial_line_summary
 from .common import set_hint
 from .folder_picker import FolderPickerDialog
 from .credential_dialogs import OWN_LOGIN, CredentialsDialog
-from .session_dialog import SerialPortCombo, SessionDialog
+from .session_dialog import SerialPortCombo, SessionDialog, list_serial_ports
+from .serial_quick_dialog import SerialQuickDialog
+from .terminal_view import DISCONNECTED
 from .ansible_import_dialog import import_ansible_inventory
 from .session_share_dialogs import REMOTE_DESKTOP, TERMINAL, export_sessions_to_share, import_shared_sessions
 from .vault_dialog import SecurityDialog, ensure_unlocked
@@ -26,6 +30,7 @@ SESSION_ROLE = Qt.UserRole
 FOLDER_ROLE = Qt.UserRole + 1
 RECENT_ROLE = Qt.UserRole + 2  # A recent connection's entry id
 RECENT_KEY = "/recent"  # The Recent group, in the collapsed set (no folder path starts with "/")
+PORT_CHECK_MS = 2000  # How often the quick connect row looks for a console cable while Serial is picked (~10 ms each)
 
 
 class SessionTree(QTreeWidget):
@@ -156,11 +161,37 @@ class SessionManager(QWidget):
         self.quick_baud.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.quick_baud.setMinimumContentsLength(6)
         self.quick_baud.setToolTip("Speed (baud). Most switch and router consoles use 9600.")
+        # Data bits, parity, stop bits and flow control, shown the way consoles' settings are written ("8N1")
+        self.quick_line = dict(SERIAL_LINE_DEFAULTS)
+        self.quick_line_button = QPushButton()
+        self.quick_line_button.setMenu(self.build_line_menu())
+        self.set_quick_line(self.quick_line)
+        # Connect: at the end of the line for a typed address; on the serial line under it with Serial picked
+        self.quick_button = QToolButton()  # Slimmer than a push button: the address box needs the room
+        self.quick_button.setText("Connect")
+        self.quick_button.setToolTip("Connect to what quick connect says (Enter does the same)")
+        self.serial_button = QPushButton("Connect")
+        self.serial_button.setToolTip("Open the COM port with this speed and these line settings (Enter does the "
+                                      "same)")
         quick_row.addWidget(self.quick_protocol)
         quick_row.addWidget(self.quick_input, 1)
         quick_row.addWidget(self.quick_serial, 1)
-        quick_row.addWidget(self.quick_baud)
+        quick_row.addWidget(self.quick_button)
         manager_layout.addLayout(quick_row)
+        # Under it with Serial picked: the speed, the line settings and Connect
+        self.quick_serial_options = QWidget()
+        options_layout = QHBoxLayout(self.quick_serial_options)
+        options_layout.setContentsMargins(0, 0, 0, 0)
+        options_layout.setSpacing(2)
+        options_layout.addWidget(self.quick_baud)
+        options_layout.addWidget(self.quick_line_button)
+        options_layout.addStretch(1)
+        options_layout.addWidget(self.serial_button)
+        manager_layout.addWidget(self.quick_serial_options)
+        # While Serial is picked, notice a console cable being plugged in or pulled out
+        self.port_timer = QTimer(self)
+        self.port_timer.setInterval(PORT_CHECK_MS)
+        self.port_timer.timeout.connect(self.check_ports)
         self.quick_status = QLabel()
         self.quick_status.setWordWrap(True)
         self.quick_status.setVisible(False)
@@ -208,6 +239,8 @@ class SessionManager(QWidget):
         self.quick_serial.lineEdit().returnPressed.connect(self.quick_connect)
         self.quick_serial.currentTextChanged.connect(lambda: self.quick_status.setVisible(False))
         self.quick_baud.lineEdit().returnPressed.connect(self.quick_connect)
+        self.quick_button.clicked.connect(self.on_quick_button)
+        self.serial_button.clicked.connect(self.on_quick_button)
         self.quick_protocol.currentTextChanged.connect(self.update_quick_row)
         self.update_quick_row()
         self.filter_input.textChanged.connect(lambda: self.fill_tree())
@@ -229,31 +262,131 @@ class SessionManager(QWidget):
         self.fill_tree()
 
     def update_quick_row(self):
-        """Serial quick connect picks a COM port and speed from lists; everything else is typed."""
+        """Serial quick connect picks a COM port, speed and line settings from lists; everything else is typed."""
         serial = self.quick_protocol.currentText() == SERIAL
         self.quick_input.setVisible(not serial)
+        self.quick_button.setVisible(not serial and not self.launch_only)  # The RDP page has its own Quick launch
         self.quick_serial.setVisible(serial)
-        self.quick_baud.setVisible(serial)
+        self.quick_serial_options.setVisible(serial)
         self.quick_status.setVisible(False)
         if serial:
             self.quick_serial.fill()  # A cable may have been plugged in since
+            self.show_port_hint()
+            self.port_timer.start()
+        else:
+            self.port_timer.stop()
 
-    def quick_text(self):
-        """What quick connect connects to: the typed text, or "COM3:9600" from the serial lists. Raises ValueError
-        with a message for the user."""
+    def show_quick_hint(self, text, kind="info"):
+        set_hint(self.quick_status, text, kind)
+        self.quick_status.setVisible(True)
+
+    def show_port_hint(self):
+        """With no COM ports at all, say what to do: the placeholder alone is easy to miss."""
+        if not self.quick_serial.devices:
+            self.show_quick_hint("No COM ports found. Plug in the console cable: NOMAD picks it as soon as it "
+                                 "appears.", "warning")
+
+    def port_label(self, device):
+        index = self.quick_serial.findData(device)
+        return self.quick_serial.itemText(index) if index >= 0 else device
+
+    def check_ports(self):
+        """Every few seconds while Serial is picked: pick a console cable that was just plugged in, and say if the
+        chosen one was pulled out. Leaves the list alone while it's open or nothing changed."""
+        combo = self.quick_serial
+        if not combo.isVisible() or combo.view().isVisible():
+            return
+        ports = list_serial_ports()
+        devices = {device for device, _ in ports}
+        if devices == combo.devices:
+            return
+        known, current = combo.devices, combo.port()
+        added = sorted(devices - known, key=lambda device: (len(device), device))
+        combo.fill(added[0] if added else current, ports)
+        if added:
+            self.show_quick_hint(f"Found {self.port_label(added[0])}: picked it. Press Connect when ready.", "success")
+        elif current in known and current not in devices:
+            self.show_quick_hint(f"{current} was unplugged." if devices else
+                                 f"{current} was unplugged. Plug the console cable back in: NOMAD picks it as soon "
+                                 "as it appears.", "warning")
+        else:
+            self.show_port_hint()
+
+    def build_line_menu(self):
+        """The line settings button's menu: a submenu each for data bits, parity, stop bits, flow control and what
+        Enter sends, local echo, and a way back to 8N1. Made in Python and kept, with each choice's (field, value)
+        as its data."""
+        menu = QMenu(self)
+        self.line_actions = []
+        choices = [("Data Bits", "data_bits", [(str(bits), bits) for bits in (8, 7, 6, 5)]),
+                   ("Parity", "parity", [(parity, parity) for parity in PARITIES]),
+                   ("Stop Bits", "stop_bits", [("1", 1), ("1.5", 1.5), ("2", 2)]),
+                   ("Flow Control", "flow_control", [(flow, flow) for flow in FLOW_CONTROLS]),
+                   ("Enter Sends", "line_ending", [(ending, ending) for ending in LINE_ENDINGS])]
+        for title, field, values in choices:
+            submenu = QMenu(title, menu)
+            menu.addMenu(submenu)
+            group = QActionGroup(submenu)
+            for label, value in values:
+                action = QAction(label, submenu)
+                action.setCheckable(True)
+                action.setData((field, value))
+                group.addAction(action)
+                submenu.addAction(action)
+                action.triggered.connect(self.pick_line_setting)
+                self.line_actions.append(action)
+        echo = QAction("Show What I Type", menu)
+        echo.setCheckable(True)
+        echo.setToolTip("For devices that don't echo what you type")
+        echo.setData(("local_echo", None))
+        echo.triggered.connect(self.pick_line_setting)
+        menu.addAction(echo)
+        self.line_actions.append(echo)
+        menu.addSeparator()
+        reset = QAction("Back to 8N1, No Flow Control", menu)
+        reset.triggered.connect(self.reset_line_settings)
+        menu.addAction(reset)
+        self.line_actions.append(reset)
+        menu.aboutToShow.connect(self.tick_line_menu)
+        self.line_menu = menu
+        return menu
+
+    def tick_line_menu(self):
+        for action in self.line_actions:
+            data = action.data()
+            if data:
+                field, value = data
+                action.setChecked(bool(self.quick_line[field]) if value is None else
+                                  float(self.quick_line[field]) == float(value) if field == "stop_bits" else
+                                  self.quick_line[field] == value)
+
+    def pick_line_setting(self, checked=False):
+        field, value = self.sender().data()
+        self.set_quick_line({**self.quick_line, field: checked if value is None else value})
+
+    def reset_line_settings(self):
+        self.set_quick_line({**self.quick_line, **{field: value for field, value in SERIAL_LINE_DEFAULTS.items()
+                                                   if field not in ("line_ending", "local_echo")}})
+
+    def set_quick_line(self, line):
+        self.quick_line = {**SERIAL_LINE_DEFAULTS, **{field: value for field, value in (line or {}).items()
+                                                      if field in SERIAL_LINE_DEFAULTS}}
+        summary = serial_line_summary(self.quick_line)
+        line = self.quick_line
+        stop = float(line["stop_bits"])
+        self.quick_line_button.setText(summary)
+        self.quick_line_button.setToolTip(
+            f"Line settings: {line['data_bits']} data bits, {line['parity'].lower()} parity, "
+            f"{int(stop) if stop.is_integer() else stop} stop bit{'' if stop == 1 else 's'}, "
+            f"{'no' if line['flow_control'] == 'None' else line['flow_control']} flow control; Enter sends "
+            f"{line['line_ending']}{'; shows what you type' if line['local_echo'] else ''}. Most consoles use 8N1.")
+
+    def quick_session(self):
+        """The Session quick connect would open (not saved). Raises ValueError with a message for the user."""
         if self.quick_protocol.currentText() != SERIAL:
-            return self.quick_input.text()
-        text = self.quick_serial.currentText().strip()
-        if re.fullmatch(r"COM\d+[:\s]+\d+", text, re.IGNORECASE):
-            return text  # Typed with its own speed ("COM3:115200")
-        port = self.quick_serial.port()
-        if not re.fullmatch(r"COM\d+", port, re.IGNORECASE):
-            raise ValueError("Pick a COM port, or type one such as COM3." if not port else
-                             f"'{port}' isn't a COM port. Type one such as COM3.")
-        baud = self.quick_baud.currentText().strip() or "9600"
-        if not baud.isdigit() or int(baud) <= 0:
-            raise ValueError(f"'{baud}' isn't a speed. Pick one such as 9600.")
-        return f"{port}:{baud}"
+            return parse_quick_connect(self.quick_input.text(), self.quick_protocol.currentText())
+        return quick_serial_session(self.quick_serial.port_with_speed(), self.quick_baud.currentText(),
+                                    self.quick_line)
 
     def shows_protocol(self, protocol):
         return self.protocols is None or protocol in self.protocols
@@ -278,6 +411,7 @@ class SessionManager(QWidget):
         settings.setValue(f"{prefix}/quick_protocol", self.quick_protocol.currentText())
         settings.setValue(f"{prefix}/quick_serial", self.quick_serial.port())
         settings.setValue(f"{prefix}/quick_baud", self.quick_baud.currentText())
+        settings.setValue(f"{prefix}/quick_line", json.dumps(self.quick_line))
         settings.setValue(f"{prefix}/collapsed", "\n".join(sorted(folder for folder in self.collapsed if folder)))
 
     def restore_settings(self, settings):
@@ -285,6 +419,11 @@ class SessionManager(QWidget):
         self.quick_input.setText(settings.value(f"{prefix}/quick", "", str))
         self.quick_baud.setCurrentText(settings.value(f"{prefix}/quick_baud", "9600", str) or "9600")
         last_port = settings.value(f"{prefix}/quick_serial", "", str)
+        try:
+            line = json.loads(settings.value(f"{prefix}/quick_line", "", str) or "{}")
+        except ValueError:
+            line = {}
+        self.set_quick_line(line if isinstance(line, dict) else {})
         self.quick_protocol.setCurrentText(settings.value(f"{prefix}/quick_protocol", SSH, str))
         if last_port and self.quick_serial.isVisibleTo(self):
             self.quick_serial.fill(last_port)  # The last port used, if it's still there (or as typed)
@@ -306,6 +445,8 @@ class SessionManager(QWidget):
         sessions in (a pop-out window's, or a pane's), instead of the page's."""
         menu.clear()
         menu.addAction("Quick Connect...", lambda: self.quick_connect_dialog(into))
+        if self.shows_protocol(SERIAL):
+            menu.addAction("Serial Console...", lambda: self.serial_connect_dialog(into))
         if into is None:
             menu.addAction("New Session...", lambda: self.new_session(""))
         recent = self.visible_recent()
@@ -335,16 +476,29 @@ class SessionManager(QWidget):
         menu.addSeparator()
 
     def quick_connect_dialog(self, into=None):
-        examples = "admin@10.0.0.1, telnet 10.0.0.5, COM3:115200" if self.quick_protocol.count() > 1 else             "admin@10.0.0.1, admin@host:2222"
-        try:
-            current = self.quick_text()
-        except ValueError:
-            current = ""
-        text, ok = QInputDialog.getText(into or self, "Quick Connect", f"Connect to ({examples}):", text=current)
+        if self.quick_protocol.currentText() == SERIAL:
+            self.serial_connect_dialog(into)
+            return
+        examples = "admin@10.0.0.1, telnet 10.0.0.5, COM3:115200" if self.quick_protocol.count() > 1 else \
+            "admin@10.0.0.1, admin@host:2222"
+        text, ok = QInputDialog.getText(into or self, "Quick Connect", f"Connect to ({examples}):",
+                                        text=self.quick_input.text())
         if ok and text.strip():
-            if self.quick_protocol.currentText() != SERIAL:
-                self.quick_input.setText(text.strip())
+            self.quick_input.setText(text.strip())
             self.quick_connect(into, text.strip())
+
+    def serial_connect_dialog(self, into=None):
+        """Quick connect to a console cable from a menu: port, speed and line settings, with a Connect button.
+        What's chosen becomes the quick connect row's too."""
+        dialog = SerialQuickDialog(into or self, self.quick_serial.port(), self.quick_baud.currentText(),
+                                   self.quick_line)
+        if dialog.exec_() != QDialog.Accepted:
+            return
+        port, baud, line = dialog.values()
+        self.quick_serial.fill(port)
+        self.quick_baud.setCurrentText(baud)
+        self.set_quick_line(line)
+        self.open_quick_session(dialog.session, into)
 
     def lock_now(self):
         self.store.vault.lock()
@@ -416,21 +570,49 @@ class SessionManager(QWidget):
         if changed:
             self.fill_tree()
 
+    def on_quick_button(self):
+        self.quick_connect()
+
     def quick_connect(self, into=None, text=None):
         """Connect to text, or to what the quick connect bar says."""
         try:
-            session = parse_quick_connect(self.quick_text() if text is None else text,
-                                          self.quick_protocol.currentText())
+            session = self.quick_session() if text is None else \
+                parse_quick_connect(text, self.quick_protocol.currentText())
+            if session.protocol == SERIAL and text is not None:
+                for field, value in self.quick_line.items():  # "COM3:115200" typed: the line settings still count
+                    setattr(session, field, value)
             if not self.shows(session):
                 raise ValueError(f"This page only opens {' and '.join(sorted(self.protocols))} sessions.")
         except ValueError as error:
             if into is not None:  # From a menu, perhaps in a pop-out window: the sidebar may not be in sight
                 QMessageBox.warning(into, "Quick Connect", str(error))
                 return
-            set_hint(self.quick_status, str(error), "error")
-            self.quick_status.setVisible(True)
+            self.show_quick_hint(str(error), "error")
             return
+        self.open_quick_session(session, into)
+
+    def open_quick_session(self, session, into=None):
+        """Open a quick connection. A COM port can only be open once, so if it's already open (or opening) in a tab,
+        go to that tab instead of failing with "in use by another program"."""
+        if session.protocol == SERIAL:
+            view = self.open_serial_view(session.serial_port)
+            if view is not None and hasattr(self.page, "show_open_view"):
+                self.page.show_open_view(view)
+                if into is None:
+                    self.show_quick_hint(f"{session.serial_port} is already open, so NOMAD switched to its tab. To "
+                                         "open it with other settings, disconnect that tab first.")
+                return
         self.page.open_session(session, saved=True, into=into)
+
+    def open_serial_view(self, port):
+        """The session tab connected (or connecting) to COM port port, if there is one."""
+        views = self.page.all_views() if hasattr(self.page, "all_views") else []
+        for view in views:
+            session = getattr(view, "session", None)
+            if (session is not None and session.protocol == SERIAL and getattr(view, "state", DISCONNECTED) !=
+                    DISCONNECTED and session.serial_port.strip().upper() == port.strip().upper()):
+                return view
+        return None
 
     # ----------------------------------------------------------------- The session tree
 

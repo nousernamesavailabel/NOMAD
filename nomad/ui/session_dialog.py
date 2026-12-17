@@ -1,4 +1,6 @@
 """Session editor: everything about how to connect to a device, for any of the protocols."""
+import re
+
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, \
     QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox, \
@@ -20,24 +22,41 @@ LOGIN_CHOICES = [(LOGIN_DEFAULT, "Send the default commands"), (LOGIN_OWN, "Send
                  (LOGIN_NONE, "Send nothing")]
 
 
+def list_serial_ports():
+    """[(device, description)] for this computer's COM ports, or [] if they can't be listed (a name can still be
+    typed)."""
+    try:
+        return serial_ports()
+    except Exception:
+        return []
+
+
 class SerialPortCombo(QComboBox):
     """The COM ports on this computer, with their descriptions ("COM3  (USB Serial Port)"). Editable, so a port that
-    isn't plugged in yet can still be typed, and it looks again each time it's opened (after plugging in a cable)."""
+    isn't plugged in yet can still be typed, and it looks again each time it's opened (after plugging in a cable).
+    devices: the set of ports it lists."""
 
     def __init__(self, current="", parent=None):
         super().__init__(parent)
         self.setEditable(True)
         self.setInsertPolicy(QComboBox.NoInsert)
+        self.devices = set()
+        self.currentIndexChanged.connect(self.show_start)
         self.fill(current)
 
-    def fill(self, current=None):
+    def show_start(self):
+        """Keep the port's name in view when the box is too narrow for its description too."""
+        self.lineEdit().setCursorPosition(0)
+
+    def fill(self, current=None, ports=None):
+        """List the ports (looking them up unless given), keeping current (or what's chosen now) chosen."""
         current = self.port() if current is None else current
+        ports = list_serial_ports() if ports is None else ports
+        self.devices = {device for device, _ in ports}
         self.clear()
-        try:
-            ports = serial_ports()
-        except Exception:  # Listing ports is a convenience; the name can still be typed
-            ports = []
         for device, description in ports:
+            # Windows ends most descriptions with the port again ("USB Serial Port (COM3)"): once is enough
+            description = re.sub(rf"\s*\({re.escape(device)}\)$", "", description or "", flags=re.IGNORECASE)
             self.addItem(f"{device}  ({description})" if description and description != device else device, device)
         self.lineEdit().setPlaceholderText("COM port" if ports else "No COM ports found; type one")
         index = self.findData(current) if current else (0 if ports else -1)
@@ -45,6 +64,7 @@ class SerialPortCombo(QComboBox):
             self.setCurrentIndex(index)
         else:
             self.setEditText(current or "")
+        self.show_start()
 
     def showPopup(self):
         self.fill()
@@ -58,6 +78,11 @@ class SerialPortCombo(QComboBox):
         if index >= 0 and self.itemData(index):
             return self.itemData(index)
         return text.split()[0] if text else ""
+
+    def port_with_speed(self):
+        """The port, or what was typed if it gives its own speed too ("COM3:115200" or "COM3 115200")."""
+        typed = self.currentText().strip()
+        return typed if re.fullmatch(r"COM\d+[:\s]+\S+", typed, re.IGNORECASE) else self.port()
 
 
 class SessionDialog(QDialog):

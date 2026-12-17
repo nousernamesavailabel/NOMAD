@@ -689,6 +689,41 @@ def parse_quick_connect(text, default_protocol=SSH):
                    line_ending="CR+LF" if protocol == RAW else "CR")
 
 
+# How a quick serial connection talks to the console unless changed: what nearly every switch and router uses (8N1)
+SERIAL_LINE_DEFAULTS = {"data_bits": 8, "parity": "None", "stop_bits": 1, "flow_control": "None", "line_ending": "CR",
+                        "local_echo": False}
+FLOW_SHORT = {"XON/XOFF": "XON", "RTS/CTS": "RTS", "DSR/DTR": "DTR"}
+
+
+def serial_line_summary(line):
+    """"8N1", or "8N1 RTS" with flow control: how consoles' settings are usually written."""
+    line = {**SERIAL_LINE_DEFAULTS, **(line or {})}
+    stop = float(line["stop_bits"])
+    text = f"{line['data_bits']}{(line['parity'] or 'N')[0]}{int(stop) if stop.is_integer() else stop}"
+    flow = FLOW_SHORT.get(line["flow_control"])
+    return f"{text} {flow}" if flow else text
+
+
+def quick_serial_session(port, baud="9600", line=None):
+    """A quick serial Session (not saved) for port ("COM3", or "COM3:115200" with its own speed) at baud, with line
+    settings over SERIAL_LINE_DEFAULTS. Raises ValueError with a message for the user."""
+    port = (port or "").strip()
+    if not port:
+        raise ValueError("Pick a COM port, or type one such as COM3.")
+    match = re.fullmatch(r"(?:serial(?:://|\s+))?(COM\d+)(?:[:\s]+(\S+))?", port, re.IGNORECASE)
+    if not match:
+        raise ValueError(f"'{port}' isn't a COM port. Type one such as COM3.")
+    speed = (match.group(2) or str(baud or "")).strip() or "9600"
+    if not speed.isdigit() or int(speed) <= 0:
+        raise ValueError(f"'{speed}' isn't a speed. Pick one such as 9600.")
+    name = match.group(1).upper()
+    session = Session(name=name, protocol=SERIAL, serial_port=name, baud_rate=int(speed))
+    for field, value in {**SERIAL_LINE_DEFAULTS, **(line or {})}.items():
+        if field in SERIAL_LINE_DEFAULTS:
+            setattr(session, field, value)
+    return session
+
+
 # ----------------------------------------------------------------- Importing from PuTTY
 
 PUTTY_KEY = r"Software\SimonTatham\PuTTY\Sessions"

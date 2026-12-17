@@ -228,6 +228,18 @@ class SessionPage(QWidget):
             views += window.tabs.views()
         return views
 
+    def show_open_view(self, view):
+        """Bring an open session's tab into view, in this page or the pop-out window it's in."""
+        for tabs in [self.tabs] + [window.tabs for window in self.windows]:
+            if view in tabs.views():
+                tabs.show_view(view)
+                if tabs is self.tabs:
+                    self.window.navigator.setCurrentWidget(self)
+                else:
+                    tabs.window().raise_()
+                    tabs.window().activateWindow()
+                return
+
     def confirm_close(self):
         """Before the app closes: ask if sessions are still connected. Returns False to keep the app open."""
         connected = [view for view in self.all_views() if view.state != DISCONNECTED]

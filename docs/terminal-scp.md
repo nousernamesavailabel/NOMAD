@@ -22,7 +22,7 @@ Everything for talking to devices and servers, sharing the same saved sessions a
 
 - **Sessions** are saved in folders. Import them from PuTTY, a SecureCRT export or an [Ansible inventory](#import-sessions-from-an-ansible-inventory), or [share them](#share-sessions-with-other-people) with other NOMAD users without your logins.
 - **Quick connect** takes `admin@10.0.0.1`, `telnet 10.0.0.5`, `raw 10.0.0.9:9100` or `COM3:115200`.
-- With **Serial** picked beside quick connect, the text box becomes a list of this computer's COM ports and a speed list. Pick a port and press Enter. The list looks for ports again each time you open it, so a USB console cable plugged in afterward shows up.
+- Press **Connect** beside quick connect, or press Enter. With **Serial** picked, quick connect lists this computer's COM ports instead, with the speed, line settings and Connect on a line under it (see [Serial](#serial)).
 - **Recent** at the top of the list keeps your last 10 connections.
 - **Layout** tiles sessions side by side, stacked, or in a 2 × 2 or 3 × 2 grid. Drag tabs between panes and windows.
 - **Pop out** any tab into its own window (right-click the tab).
@@ -127,6 +127,18 @@ You can add a spare key the same way. To stop a key from unlocking NOMAD, select
 ## Serial
 
 Serial sessions list the COM ports present, and can send a break (for Cisco ROMMON).
+
+To connect to a console cable without saving a session:
+
+1. Pick **Serial** in the list beside quick connect.
+2. Plug in the console cable. NOMAD watches for new COM ports while Serial is picked, picks the new one, and says which it found. You can also pick a port from the list or type one, such as `COM3`.
+3. Pick the speed under it. Most switch and router consoles use 9600.
+4. The button beside the speed shows the line settings, such as **8N1** (8 data bits, no parity, 1 stop bit). Most consoles use 8N1, so you can leave it. Click it to change the data bits, parity, stop bits, flow control or what Enter sends, or to show what you type for a device that doesn't echo.
+5. Press **Connect**.
+
+NOMAD says when the chosen port is unplugged, and when it can't find any COM ports. A COM port can only be open once. If the port is already open in a NOMAD tab, Connect switches to that tab. To open it with other settings, disconnect that tab first.
+
+When the session list is hidden, the **Sessions** menu beside the tabs has **Serial Console...**. It opens a window with the same settings and a Connect button.
 
 ## Keys
 

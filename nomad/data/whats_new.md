@@ -7,6 +7,7 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 ## [2.24.0] - 2026-12-17
 
 - **Added:** Login commands: NOMAD can type commands such as terminal monitor into terminal sessions each time they connect or reconnect, once the device shows its prompt. Set the default in View > Terminal Login Commands..., or give a session its own (or none) when editing it.
+- **Added:** Quick connect has a **Connect** button. With **Serial** picked, it also has line settings (such as 8N1), picks a console cable as soon as it's plugged in, and switches to the tab if the port is already open. When the session list is hidden, use **Sessions** > **Serial Console...**.
 - **Fixed:** The terminal session editor fits on the screen: its settings scroll, and Save and Cancel are always in view.
 
 ## [2.23.5] - 2026-12-15

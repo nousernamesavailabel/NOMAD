@@ -132,3 +132,18 @@ def test_move_sessions_and_folders(tmp_path):
     reloaded = SessionStore(path)
     assert {session.name for session in reloaded.sessions} == {"core", "loose"}  # other_core and loose
     assert {"Imported", "Imported/Switches", "Site A", "New/Deep"} <= reloaded.all_folders()
+
+
+def test_quick_serial_session_and_line_summary():
+    from nomad.terminal.sessions import quick_serial_session, serial_line_summary
+    session = quick_serial_session("com4", "38400", {"data_bits": 7, "parity": "Even", "stop_bits": 2, "bogus": 1})
+    assert (session.serial_port, session.baud_rate, session.data_bits, session.parity, session.stop_bits) == \
+        ("COM4", 38400, 7, "Even", 2)
+    assert quick_serial_session("COM4:115200", "9600").baud_rate == 115200  # Its own speed wins
+    assert quick_serial_session("COM4", "").baud_rate == 9600
+    for port, baud, message in [("", "9600", "Pick a COM port"), ("ttyUSB0", "9600", "isn't a COM port"),
+                                ("COM4", "fast", "isn't a speed"), ("COM4", "0", "isn't a speed")]:
+        with pytest.raises(ValueError, match=message):
+            quick_serial_session(port, baud)
+    assert serial_line_summary(None) == "8N1"
+    assert serial_line_summary({"stop_bits": 1.5, "flow_control": "XON/XOFF"}) == "8N1.5 XON"
