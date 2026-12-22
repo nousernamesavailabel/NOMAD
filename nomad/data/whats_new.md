@@ -4,6 +4,13 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.24.1] - 2026-12-22
+
+- **Changed:** A VLAN's gateway is now only the one IPAM records for a subnet the VLAN carries (on the VLANs page), never an address on an interface named Vlan301 or similar. A VLAN with none recorded has no gateway, and Carry VLAN no longer says anything about one. The map's VLANs tab shows the recorded Gateway and the VLAN Interfaces separately.
+- **Changed:** When Carry VLAN finds no way, it now names what's in the way on the nearest one: access ports in another VLAN, routers or firewalls in the middle, or no link at all.
+- **Fixed:** Carry VLAN's Plan no longer says "No way" every time because of an old reading of a switch further along: when the map shows no way, Plan reads the switches on the nearest way and plans again.
+- **Fixed:** On high-resolution and scaled screens, the terminal cursor no longer drifts away from the text you type, and clicks and selections land on the right characters.
+
 ## [2.24.0] - 2026-12-17
 
 - **Added:** Login commands: NOMAD can type commands such as terminal monitor into terminal sessions each time they connect or reconnect, once the device shows its prompt. Set the default in View > Terminal Login Commands..., or give a session its own (or none) when editing it.

@@ -7,7 +7,9 @@ VLAN gets it (on a VTP client, from the domain's VTP server), and a trunk that d
 ports are never turned into trunks: a link with one in another VLAN can't carry it.
 
 Links that would close a loop once the VLAN is on the way (redundant links) are offered, with what spanning tree
-does on them, and only changed when chosen. Whether the VLAN's gateway is reachable from B is checked, never set up.
+does on them, and only changed when chosen. The VLAN's gateway is only the one recorded (netmap.vlans.GatewayRecords:
+the VLAN list and IPAM), never guessed from interface names; with one recorded, the way starts from it and whether B
+reaches it is checked (never set up). A VLAN with none recorded needs nothing at layer 3: nothing is said of one.
 Qt-free, so it can be tested without a network.
 """
 import heapq
@@ -16,8 +18,8 @@ from dataclasses import dataclass, field
 from ..configtext import separated
 from .collect import BLOCKING
 from .model import FIREWALL, KIND_NAMES, ROUTER, SNMP, SWITCH, port_key, port_sort_key
-from .vlans import ACCESS, ERROR, INFO, MAX_VLAN, TRUNK, WARNING, Finding, allowed, domain_of, gateways, port_info, \
-    vlan_names
+from .vlans import ACCESS, ERROR, INFO, MAX_VLAN, TRUNK, WARNING, Finding, allowed, domain_of, gateway_text, \
+    port_info, recorded_gateways, vlan_interfaces, vlan_names
 
 ENDPOINT_KINDS = {SWITCH, ROUTER, FIREWALL}  # A router or firewall can be where the way starts, never on it
 CARRIES = "carries"  # The port already carries the VLAN
@@ -26,6 +28,8 @@ BLOCKED = "blocked"  # An access port in another VLAN, or a router or firewall p
 UNKNOWN = "unknown"  # Its VLANs weren't read (no SNMP, added by hand, or the port isn't in what was read)
 UNKNOWN_COST = 10  # Crossing a port that wasn't read: only when there's no other way
 STP_BLOCKED_COST = 20  # A port spanning tree blocks in the VLAN's instance (MST): avoided when there's another way
+CROSSING_COST = 1000  # Crossing what stops the VLAN, only to say what's in the way (search(crossing=True))
+MAX_BLOCKERS = 4  # The most of what's in the way a "No way" problem names
 EXTENDED_VLANS = 1006  # From here up, VTP version 1 and 2 servers and clients can't have them
 STP_NAMES = {"pvst": "PVST+", "rapid-pvst": "Rapid-PVST+", "mst": "MST", "mistp": "MISTP", "mistp-pvst": "MISTP-PVST+"}
 PER_VLAN_STP = {"pvst", "rapid-pvst"}
@@ -126,6 +130,7 @@ class Plan:
     gateway: Finding = None  # Whether B can reach the VLAN's gateway
     already: bool = False  # B already had the VLAN reaching it
     by_hand: bool = False  # The route was set by hand
+    nearest: list = field(default_factory=list)  # No way found: the nearest way's route, with something in the way
 
     @property
     def ok(self):
@@ -196,8 +201,8 @@ def has_vlan(device, vlan):
 def subinterface_for(device, port, vlan):
     """Whether a router or firewall has a subinterface (or VLAN interface on that port) for the VLAN on a port."""
     wanted = port_key(port)
-    for number, gateway in gateways(device):
-        if number == vlan and port_key(gateway.port.partition(".")[0]) == wanted:
+    for number, interface in vlan_interfaces(device):
+        if number == vlan and port_key(interface.port.partition(".")[0]) == wanted:
             return True
     return False
 
@@ -264,7 +269,7 @@ def components(graph, vlan):
     seen, found = set(), []
     starts = [key for key, device in graph.devices.items()
               if (device.kind == SWITCH and has_vlan(device, vlan))
-              or any(number == vlan for number, _ in gateways(device))]
+              or any(number == vlan for number, _ in vlan_interfaces(device))]
     for start in starts:
         if start in seen:
             continue
@@ -281,50 +286,64 @@ def components(graph, vlan):
     return found
 
 
-def gateway_devices(graph, vlan):
-    """{device key: [Gateway]} for the VLAN's gateways on the map."""
+def gateway_devices(graph, vlan, records=None, b=None):
+    """{device key: [VlanInterface]} for the VLAN's recorded gateways (records: GatewayRecords) on the map's
+    devices, in B's VTP domain. {} when none is recorded or on the map."""
+    device = graph.devices.get(b)
+    domain = domain_of(device) if device is not None else None
     found = {}
-    for key, device in graph.devices.items():
-        for number, gateway in gateways(device):
-            if number == vlan:
-                found.setdefault(key, []).append(gateway)
+    for gateway in recorded_gateways(graph.map, records, vlan, domain):
+        if gateway.device in graph.devices:
+            found.setdefault(gateway.device, []).append(gateway)
     return found
 
 
 def in_use(graph, island, vlan):
-    """Whether an island really has the VLAN in use (a hop carrying it, an access port in it, or a gateway), rather
-    than a switch that only lists it (as every VTP client in the domain does)."""
+    """Whether an island really has the VLAN in use (a hop carrying it, or an access port in it), rather than a
+    switch that only lists it (as every VTP client in the domain does) or only has an address in it."""
     if len(island) > 1:
         return True
-    key = next(iter(island))
-    device = graph.devices[key]
-    if any(number == vlan for number, _ in gateways(device)):
-        return True
+    device = graph.devices[next(iter(island))]
     return any(info.get("mode") != TRUNK and (info.get("vlan") == vlan or info.get("voice") == vlan)
                for info in device.port_vlans.values())
 
 
-def sources_for(graph, vlan):
-    """Where the VLAN already is, for finding A: the island with its gateway, else the islands where it's in use,
-    else every switch that has it. Returns (set of device keys, a Finding saying which, or None)."""
+def source_tiers(graph, vlan, records=None, b=None):
+    """Where the way may start, best first: [(set of device keys, why, for a note when it's not the first)]. The
+    islands with the VLAN's recorded gateway, then the islands where it's in use, then every switch that has it: a
+    way from the first that has one is taken (plan, nearest_way)."""
     islands = components(graph, vlan)
-    gateway_keys = set(gateway_devices(graph, vlan))
+    tiers = []
+    gateway_keys = set(gateway_devices(graph, vlan, records, b))
     with_gateway = [island for island in islands if island & gateway_keys]
     if with_gateway:
-        return set().union(*with_gateway), None
+        tiers.append((set().union(*with_gateway), f"VLAN {vlan}'s gateway"))
     used = [island for island in islands if in_use(graph, island, vlan)]
     if used:
-        return set().union(*used), None
+        tiers.append((set().union(*used), f"where VLAN {vlan} is in use"))
     listed = set().union(*islands) if islands else set()
-    if listed:
-        return listed, Finding(INFO, f"VLAN {vlan} isn't in use on any link or port yet: starting from the switches "
-                                     "that have it.")
-    return set(), None
+    if listed and not any(listed <= sources for sources, _ in tiers):
+        tiers.append((listed, f"the switches that have VLAN {vlan}"))
+    return tiers
 
 
-def search(graph, vlan, sources, target, stp=None, avoid=frozenset()):
+def search_tiers(graph, vlan, tiers, target, stp=None):
+    """The way from the first tier (source_tiers) that has one to target: (route, hops, index of the tier), or
+    None."""
+    for index, (sources, _) in enumerate(tiers):
+        if target in sources:
+            return [target], [], index
+        found = search(graph, vlan, sources, target, stp)
+        if found is not None:
+            return (*found, index)
+    return None
+
+
+def search(graph, vlan, sources, target, stp=None, avoid=frozenset(), crossing=False):
     """The way from any of sources to target needing the fewest changes (then fewest hops), as (route, hops), or
-    None. Routers and firewalls can only be where it starts. avoid: devices it mustn't go through."""
+    None. Routers and firewalls can only be where it starts. avoid: devices it mustn't go through. crossing: let it
+    cross what stops the VLAN (access ports in another VLAN, routers and firewalls in the middle) at a high cost, to
+    say what's in the way when there's no way (blockers)."""
     best = {}
     queue = []
     order = 0
@@ -343,7 +362,7 @@ def search(graph, vlan, sources, target, stp=None, avoid=frozenset()):
         if key == target:
             break
         device = graph.devices[key]
-        if device.kind != SWITCH and key not in sources:
+        if device.kind != SWITCH and key not in sources and not crossing:
             continue  # A router or firewall is an end, never on the way
         for hop in sorted(graph.hops_of(key), key=lambda item: port_sort_key(item.port_on(key))):
             other = hop.other(key)
@@ -351,9 +370,13 @@ def search(graph, vlan, sources, target, stp=None, avoid=frozenset()):
                 continue
             step = hop_cost(graph, hop, vlan, stp)
             if step is None:
-                continue
+                if not crossing:
+                    continue
+                step = crossing_cost(graph, hop, vlan, sources, stp)
             if graph.devices[other].kind != SWITCH and other != target:
-                continue
+                if not crossing:
+                    continue
+                step += CROSSING_COST
             total = (cost + step + device_cost(graph, other, vlan), hops + 1)
             if total < best.get(other, (float("inf"), 0)):
                 best[other] = total
@@ -368,6 +391,92 @@ def search(graph, vlan, sources, target, stp=None, avoid=frozenset()):
         route.append(key)
         hops.append(hop)
     return route[::-1], hops[::-1]
+
+
+def in_middle(graph, key, sources):
+    """Whether a router or firewall would be in the middle of a way (not where it starts): search(crossing=True)
+    counts it once, as it goes into it."""
+    return graph.devices[key].kind != SWITCH and key not in sources
+
+
+def crossing_cost(graph, hop, vlan, sources, stp=None):
+    """search(crossing=True): what crossing a hop that can't carry the VLAN costs. An end that stops it costs
+    CROSSING_COST (once for the hop, however many ends do), but not the port of a router or firewall in the middle:
+    that's counted once for the device, so one router is one thing in the way, like one access port."""
+    cost, stopped = 0, False
+    for key in (hop.a, hop.b):
+        state = end_state(graph.devices[key], hop.port_on(key), vlan)
+        if state == BLOCKED:
+            stopped = stopped or not in_middle(graph, key, sources)
+        elif state == ADD:
+            cost += 1
+        elif state == UNKNOWN:
+            cost += UNKNOWN_COST
+    if stp_blocked(stp, hop):
+        cost += STP_BLOCKED_COST
+    return cost + (CROSSING_COST if stopped else 0)
+
+
+def blockers(graph, vlan, route, hops, sources):
+    """What stops the VLAN on a way found with search(crossing=True), in order along it: ["SW2 Gi1/0/1 (to SW3) is
+    an access port in VLAN 20", "R1 is a router, ..."]. A router or firewall in the middle is named once, not its
+    ports too."""
+    found = []
+    for index, key in enumerate(route):
+        device = graph.devices[key]
+        if 0 < index < len(route) - 1 and in_middle(graph, key, sources):
+            found.append(f"{device.label} is a {KIND_NAMES[device.kind].lower()}, which can't pass a VLAN on (if it's "
+                         "really a switch, correct its kind on the map)")
+        if index >= len(hops):
+            continue
+        hop = hops[index]
+        for end in (key, hop.other(key)):
+            end_device, port = graph.devices[end], hop.port_on(end)
+            if end_state(end_device, port, vlan) != BLOCKED or in_middle(graph, end, sources):
+                continue
+            if end_device.kind != SWITCH:
+                found.append(f"{end_device.label} {port} has no subinterface for VLAN {vlan}")
+                continue
+            info = port_info(end_device, port)
+            what = f"access port in VLAN {info['vlan']}" if info.get("vlan") else "access port in no VLAN read"
+            found.append(f"{end_device.label} {port} (to {graph.label(hop.other(end))}) is an {what}")
+    return found
+
+
+def no_way(graph, vlan, sources, b, stp, where):
+    """The "No way" problem, saying what's in the way on the nearest way (or that there's no link at all), and that
+    way's route ([] when there's none), which Plan reads before planning again."""
+    text = f"No way from {where} to {graph.label(b)} that can carry VLAN {vlan}"
+    found = search(graph, vlan, sources, b, stp, crossing=True)
+    if found is None:
+        return Finding(ERROR, f"{text}: no links on the map join them (only links between switches, routers and "
+                              "firewalls count, so a device between them may be mapped as another kind, or a link "
+                              "is missing).", b), []
+    route, hops = found
+    stopped = blockers(graph, vlan, route, hops, sources)
+    if not stopped:  # (Shouldn't happen: the way search found would have been found without crossing)
+        return Finding(ERROR, f"{text}. Set the route by hand to see why.", b), route
+    more = len(stopped) - MAX_BLOCKERS
+    listed = "; ".join(stopped[:MAX_BLOCKERS]) + (f"; and {more} more" if more > 0 else "")
+    way = " > ".join(graph.label(key) for key in route)
+    return Finding(ERROR, f"{text}. The nearest way ({way}) is stopped by: {listed}. Set that route by hand to "
+                          "see it on the map.", b), route
+
+
+def nearest_way(network_map, vlan, a=None, b=None, records=None):
+    """The way Plan reads before planning (auto mode): the one it would plan on the map as it is now, or when
+    there's none, the nearest way with something in the way (search(crossing=True)), so what's in the way is read
+    and not taken from an old crawl. [device key], or [b] when the map has nothing joining them."""
+    graph = Graph(network_map)
+    if b not in graph.devices or not vlan:
+        return []
+    tiers = [({a}, "A")] if a else source_tiers(graph, vlan, records, b)
+    found = search_tiers(graph, vlan, tiers, b)
+    if found is not None:
+        return found[0]
+    sources = set().union(*(keys for keys, _ in tiers)) if tiers else set()
+    found = search(graph, vlan, sources, b, crossing=True) if sources else None
+    return found[0] if found else [b]
 
 
 def fill_between(network_map, vlan, one, other, avoid=(), stp=None):
@@ -454,14 +563,14 @@ def stp_note(graph, hop, vlan, stp):
 
 
 def plan(network_map, vlan, name="", a=None, b=None, edge_ports=(), stp=None, route=None, route_hops=None,
-         chosen=(), vtp_servers=None):
+         chosen=(), vtp_servers=None, records=None):
     """What to change so VLAN reaches switch b.
 
     a None: from wherever the VLAN already is (its gateway's island first). route: a route set by hand ([device
     key], A first, B last; route_hops the hop chosen between each two, or None) instead of searching. edge_ports:
     ports of b to put in the VLAN too. stp: {device key: StpView} from the read before planning. chosen: keys
     (Hop.key) of redundant links to add it to as well. vtp_servers: {VTP domain: device key} chosen where a domain
-    has more than one server."""
+    has more than one server. records: GatewayRecords, the VLAN's recorded gateway (None: none recorded)."""
     result = Plan(vlan, (name or "").strip(), a or "", b or "", by_hand=route is not None)
     findings = result.findings
     if not 1 <= vlan <= MAX_VLAN:
@@ -485,32 +594,33 @@ def plan(network_map, vlan, name="", a=None, b=None, edge_ports=(), stp=None, ro
             if a not in graph.devices:
                 findings.append(Finding(ERROR, "A isn't on the map any more."))
                 return finish(result)
-            sources = {a}
+            tiers = [({a}, "A")]
         else:
-            sources, note = sources_for(graph, vlan)
-            if note is not None:
-                findings.append(note)
-            if not sources:
+            tiers = source_tiers(graph, vlan, records, b)
+            if tiers and tiers[0][1].startswith("the switches"):
+                findings.append(Finding(INFO, f"VLAN {vlan} isn't in use on any link or port yet: starting from the "
+                                              "switches that have it."))
+            if not tiers:
                 findings.append(Finding(ERROR, f"No switch on the map has VLAN {vlan}: choose A (where it starts)."))
                 return finish(result)
-        if b in sources:
-            result.route, result.hops = [b], []
-            result.a = b
-            result.already = True
-        else:
-            found = search(graph, vlan, sources, b, stp)
-            if found is None:
-                where = graph.label(a) if a else f"anywhere VLAN {vlan} is"
-                findings.append(Finding(ERROR, f"No way from {where} to {graph.label(b)} that can carry VLAN {vlan}: "
-                                               "every way has an access port in another VLAN, or goes through a "
-                                               "router or firewall. Set the route by hand to see why.", b))
-                return finish(result)
-            result.route, result.hops = found
-            result.a = result.route[0]
+        found = search_tiers(graph, vlan, tiers, b, stp)
+        if found is None:
+            where = graph.label(a) if a else f"anywhere VLAN {vlan} is"
+            sources = set().union(*(keys for keys, _ in tiers))
+            finding, result.nearest = no_way(graph, vlan, sources, b, stp, where)
+            findings.append(finding)
+            return finish(result)
+        result.route, result.hops, tier = found
+        result.a = result.route[0]
+        result.already = len(result.route) == 1
+        if tier:
+            skipped = " or ".join(why for _, why in tiers[:tier])
+            findings.append(Finding(INFO, f"No way from {skipped} to {graph.label(b)}: starting from "
+                                          f"{tiers[tier][1]} instead.", b))
     check_way(graph, result, stp)
     add_steps(graph, result, edge_ports, vtp_servers or {})
     find_redundant(graph, result, stp, set(chosen))
-    check_gateway(graph, result)
+    check_gateway(graph, result, records)
     return finish(result)
 
 
@@ -694,14 +804,22 @@ def find_redundant(graph, result, stp, chosen_keys):
     result.steps += [by_device[key] for key in sorted(by_device, key=lambda key: graph.label(key).lower())]
 
 
-def check_gateway(graph, result):
-    """Whether B reaches the VLAN's gateway once the plan is done (check only: gateways are never set up)."""
+def check_gateway(graph, result, records=None):
+    """Whether B reaches the VLAN's recorded gateway once the plan is done (check only: gateways are never set up).
+    With none recorded, nothing is said: a VLAN needn't have anything at layer 3."""
     vlan = result.vlan
-    found = gateway_devices(graph, vlan)
+    device = graph.devices.get(result.b)
+    recorded = recorded_gateways(graph.map, records, vlan, domain_of(device) if device is not None else None)
+    if not recorded:
+        return
+    found = {}
+    for gateway in recorded:
+        if gateway.device in graph.devices:
+            found.setdefault(gateway.device, []).append(gateway)
     if not found:
-        result.gateway = Finding(INFO, f"No gateway for VLAN {vlan} on the map (no VLAN interface or subinterface "
-                                       f"for it): hosts in it at {graph.label(result.b)} can reach only VLAN {vlan}.",
-                                 vlan=vlan)
+        result.gateway = Finding(INFO, f"VLAN {vlan}'s gateway {', '.join(gateway.address for gateway in recorded)} "
+                                       "(recorded in IPAM) isn't on any device on the map, as with an HSRP or VRRP "
+                                       "address: not checked.", vlan=vlan)
         return
     planned = {hop.key for hop in result.hops} | {item.hop.key for item in result.chosen}
     island, queue = {result.b}, [result.b]
@@ -714,18 +832,16 @@ def check_gateway(graph, result):
             if hop.key in planned or carries(graph, hop, vlan):
                 island.add(other)
                 queue.append(other)
-    texts = [f"{gateway.address}/{gateway.prefix} on {graph.label(key)} {gateway.port}"
-             for key, items in sorted(found.items()) for gateway in items]
-    reached = [key for key in found if key in island]
+    reached = [key for key in sorted(found) if key in island]
     if reached:
-        reachable = [f"{gateway.address}/{gateway.prefix} on {graph.label(key)} {gateway.port}"
-                     for key in sorted(reached) for gateway in found[key]]
+        reachable = [gateway_text(gateway, graph.label) for key in reached for gateway in found[key]]
         result.gateway = Finding(INFO, f"{', '.join(reachable)}: reachable from {graph.label(result.b)} over "
                                        "this plan.", reached[0], vlan=vlan)
     else:
-        result.gateway = Finding(WARNING, f"VLAN {vlan}'s gateway ({'; '.join(texts)}) isn't connected to "
-                                          f"{graph.label(result.b)} by this plan: hosts there won't get past VLAN "
-                                          f"{vlan}.", next(iter(found)), vlan=vlan)
+        texts = [gateway_text(gateway, graph.label) for key in sorted(found) for gateway in found[key]]
+        result.gateway = Finding(WARNING, f"VLAN {vlan}'s gateway ({'; '.join(texts)}, recorded in IPAM) isn't "
+                                          f"connected to {graph.label(result.b)} by this plan: hosts there won't get "
+                                          f"past VLAN {vlan}.", next(iter(found)), vlan=vlan)
 
 
 # ----------------------------------------------------------------- Configuration text
@@ -835,15 +951,12 @@ def verify(network_map, result):
     return outcome, others
 
 
-def candidates(network_map, a=None, b=None, vlan=None, route=None, depth=1):
-    """The switches to read before planning: the route set by hand (or the way on the map as it is now), their
-    neighbors (for redundant links), and the VTP servers of their domains. [device key]."""
+def candidates(network_map, a=None, b=None, vlan=None, route=None, depth=1, records=None):
+    """The switches to read before planning: the route set by hand (or nearest_way: the way on the map as it is now,
+    or the nearest one with something in the way), their neighbors (for redundant links), and the VTP servers of
+    their domains. [device key]."""
     graph = Graph(network_map)
-    keys = list(route or [])
-    if not keys and b in graph.devices and vlan:
-        sources = {a} if a else sources_for(graph, vlan)[0]
-        found = search(graph, vlan, sources, b) if sources and b not in sources else None
-        keys = found[0] if found else [b]
+    keys = list(route or []) or nearest_way(network_map, vlan, a, b, records)
     wanted = dict.fromkeys(keys)
     frontier = list(keys)
     for _ in range(depth):

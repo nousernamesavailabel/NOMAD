@@ -4,6 +4,12 @@ trunk allows and the other doesn't).
 
 A VLAN number means one VLAN within one VTP domain, so VLANs are grouped by the domain their switches are in
 (switches without VTP, or not saying, are in the domain "").
+
+A VLAN interface (an SVI, a bridge-domain interface or a subinterface: vlan_interfaces) is only an address on an
+interface named for the VLAN: a switch's management address in it has one too. A VLAN's gateway is never guessed
+from them: it's the gateway IPAM records for a subnet the VLAN list (Manage > VLANs) says the VLAN carries, found on
+the map by its address (GatewayRecords, recorded_gateways). A VLAN with none recorded has no gateway: it needn't
+have anything at layer 3.
 """
 import ipaddress
 import re
@@ -155,9 +161,10 @@ def subinterface_vlan(port):
 
 
 @dataclass
-class Gateway:
-    """A VLAN interface (SVI) or a subinterface: where a VLAN gets its addresses."""
-    device: str  # Device key
+class VlanInterface:
+    """An address on an interface for a VLAN: a VLAN interface (SVI), bridge-domain interface or subinterface, or
+    (recorded_gateways) where a recorded gateway's address is on the map."""
+    device: str  # Device key ("" for a recorded gateway no device on the map has)
     address: str
     prefix: int
     port: str
@@ -171,8 +178,9 @@ class Gateway:
             return ""
 
 
-def gateways(device):
-    """[(VLAN, Gateway)] from a device's interfaces' addresses."""
+def vlan_interfaces(device):
+    """[(VLAN, VlanInterface)] from a device's interfaces' addresses, by the interfaces' names. Not gateways: see
+    recorded_gateways."""
     found = []
     for address, prefix, port in device.interfaces_l3:
         vlan = svi_vlan(port)
@@ -180,8 +188,59 @@ def gateways(device):
         if not vlan:
             vlan, guessed = bdi_vlan(port) or subinterface_vlan(port), True
         if vlan:
-            found.append((vlan, Gateway(device.key, address, int(prefix), port, guessed)))
+            found.append((vlan, VlanInterface(device.key, address, int(prefix), port, guessed)))
     return found
+
+
+@dataclass
+class GatewayRecords:
+    """The VLANs' gateways as recorded: for each VLAN of the VLAN list (Manage > VLANs) in the map's IPAM network,
+    the gateway address IPAM has for each subnet it carries (ipam.vlans.gateway_records makes it)."""
+    entries: list = field(default_factory=list)  # [(VTP domain ("": its VLAN domain names none), VLAN, address, CIDR)]
+
+    def for_vlan(self, vlan, domain=None):
+        """[(address, CIDR)] recorded for a VLAN of switches in a VTP domain (None: in any). A VLAN domain that
+        names no VTP domain is the one for any switches."""
+        domain = normalize_vtp_domain(domain) if domain is not None else None
+        return list(dict.fromkeys((address, cidr) for vtp, number, address, cidr in self.entries
+                                  if number == vlan and (domain is None or not vtp or vtp == domain)))
+
+
+def address_holders(network_map):
+    """{address: [(device key, port, prefix)]} of the addresses on the map's devices' interfaces."""
+    found = {}
+    for key, device in network_map.devices.items():
+        for address, prefix, port in device.interfaces_l3:
+            found.setdefault(address, []).append((key, port, int(prefix)))
+    return found
+
+
+def recorded_gateways(network_map, records, vlan, domain=None, holders=None):
+    """[VlanInterface] for a VLAN's recorded gateways (records: GatewayRecords, or None for none): each device on
+    the map with the address on one of its interfaces, whatever it's called, or one with no device (device "")
+    when none has it, as with an HSRP or VRRP address. holders: address_holders, when already worked out."""
+    if records is None:
+        return []
+    holders = address_holders(network_map) if holders is None else holders
+    found = []
+    for address, cidr in records.for_vlan(vlan, domain):
+        held = holders.get(address)
+        if held:
+            found += [VlanInterface(key, address, prefix, port) for key, port, prefix in held]
+        else:
+            try:
+                prefix = ipaddress.ip_network(cidr, strict=False).prefixlen
+            except ValueError:
+                prefix = 0
+            found.append(VlanInterface("", address, prefix, ""))
+    return found
+
+
+def gateway_text(gateway, label=str):
+    """"10.1.20.1/24 on CORE Vlan20", or "10.1.20.1/24 (on no device on the map)"."""
+    if not gateway.device:
+        return f"{gateway.address}/{gateway.prefix} (on no device on the map)"
+    return f"{gateway.address}/{gateway.prefix} on {label(gateway.device)} {gateway.port}".rstrip()
 
 
 def domain_of(device):
@@ -198,7 +257,8 @@ class MapVlan:
     access_ports: list = field(default_factory=list)  # [(device key, port)]
     voice_ports: list = field(default_factory=list)
     trunk_ports: list = field(default_factory=list)  # [(device key, port, NATIVE or TAGGED)]
-    gateways: list = field(default_factory=list)  # [Gateway]
+    interfaces: list = field(default_factory=list)  # [VlanInterface]: its VLAN interfaces (not gateways)
+    gateways: list = field(default_factory=list)  # [VlanInterface]: its recorded gateways (recorded_gateways)
     hosts: int = 0  # Hosts on the map in it (from the switches' MAC tables)
 
     @property
@@ -210,13 +270,15 @@ class MapVlan:
 
     @property
     def subnets(self):
-        return sorted({gateway.subnet for gateway in self.gateways if gateway.subnet},
+        """The subnets of its VLAN interfaces' addresses."""
+        return sorted({interface.subnet for interface in self.interfaces if interface.subnet},
                       key=lambda text: ipaddress.ip_network(text))
 
 
-def map_vlans(network_map):
-    """Every VLAN on the map, as [MapVlan] by domain then number. A VLAN a switch only has a gateway or ports in
-    still counts; a router's subinterface counts in the domain of the switches it's linked to (or "")."""
+def map_vlans(network_map, records=None):
+    """Every VLAN on the map, as [MapVlan] by domain then number. A VLAN a switch only has a VLAN interface or ports
+    in still counts; a router's subinterface counts in the domain of the switches it's linked to (or ""). records:
+    GatewayRecords, for each one's gateways (None: none)."""
     found = {}
     devices = network_map.devices
 
@@ -241,15 +303,19 @@ def map_vlans(network_map):
                     entry(domain, info["vlan"]).access_ports.append((key, port))
                 if info.get("voice"):
                     entry(domain, info["voice"]).voice_ports.append((key, port))
-        gateway_domain = domain or linked_domain(network_map, key)
-        for vlan, gateway in gateways(device):
-            entry(gateway_domain, vlan).gateways.append(gateway)
+        interface_domain = domain or linked_domain(network_map, key)
+        for vlan, interface in vlan_interfaces(device):
+            entry(interface_domain, vlan).interfaces.append(interface)
     for host in network_map.hosts:
         device = devices.get(host.device)
         if host.vlan and device is not None:
             item = found.get((domain_of(device), host.vlan))
             if item is not None:
                 item.hosts += 1
+    if records is not None and records.entries:
+        holders = address_holders(network_map)
+        for (domain, vlan), item in found.items():
+            item.gateways = recorded_gateways(network_map, records, vlan, domain, holders)
     return [found[key] for key in sorted(found)]
 
 
@@ -278,12 +344,13 @@ class Focus:
     links: dict = field(default_factory=dict)  # id(Link) -> NATIVE, TAGGED, ACCESS (how it's carried) or ONE_END
 
 
-def focus(network_map, vlan, domain=None):
-    """Focus for a VLAN: the devices that have it, its gateways, and the links carrying it (a link carries it when
-    either end's port does). domain None: in any domain."""
+def focus(network_map, vlan, domain=None, records=None):
+    """Focus for a VLAN: the devices that have it, its recorded gateways (records: GatewayRecords, or None), and
+    the links carrying it (a link carries it when either end's port does). domain None: in any domain."""
     domain = normalize_vtp_domain(domain) if domain is not None else None
     result = Focus(vlan, domain or "")
     devices = network_map.devices
+    gateway_keys = {gateway.device for gateway in recorded_gateways(network_map, records, vlan, domain)}
 
     def in_domain(device):
         if domain is None:
@@ -302,12 +369,12 @@ def focus(network_map, vlan, domain=None):
         return carries(info, vlan)
 
     for key, device in devices.items():
-        if not in_domain(device):
+        if not in_domain(device) and key not in gateway_keys:
             continue
         roles = []
         if vlan in vlan_names(device):
             roles.append("has it")
-        if any(number == vlan for number, _ in gateways(device)):
+        if key in gateway_keys:
             roles.append("gateway")
         ports = [port for port, info in device.port_vlans.items() if info.get("mode") != TRUNK and carries(info, vlan)]
         if ports:
@@ -390,10 +457,11 @@ def check_map(network_map):
             findings.append(Finding(WARNING, f"{device.label}: {listed} {'is' if one else 'are'} in VLAN {vlan}, which "
                                              f"the switch doesn't have ({'it passes' if one else 'they pass'} no "
                                              "traffic)", key, ports[0], vlan))
-        for vlan, gateway in gateways(device):
-            if not gateway.guessed and vlan not in names:
-                findings.append(Finding(INFO, f"{device.label}: {gateway.port} ({gateway.address}/{gateway.prefix}) is "
-                                              f"for VLAN {vlan}, which the switch doesn't have", key, gateway.port, vlan))
+        for vlan, interface in vlan_interfaces(device):
+            if not interface.guessed and vlan not in names:
+                findings.append(Finding(INFO, f"{device.label}: {interface.port} ({interface.address}/"
+                                              f"{interface.prefix}) is for VLAN {vlan}, which the switch doesn't have",
+                                        key, interface.port, vlan))
     for item in map_vlans(network_map):
         if len(item.names) > 1:
             parts = [f"{name or '(no name)'} on {', '.join(devices[key].label for key in keys[:4])}"

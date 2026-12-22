@@ -577,9 +577,9 @@ class VlanTab(QWidget):
         if item is None:
             return []
         devices = self.open_map().devices
-        return [(gateway.address, gateway.prefix, gateway.port,
-                 devices[gateway.device].label if gateway.device in devices else gateway.device)
-                for gateway in item.gateways]
+        return [(interface.address, interface.prefix, interface.port,
+                 devices[interface.device].label if interface.device in devices else interface.device)
+                for interface in item.interfaces]
 
     @staticmethod
     def map_text(on_map, vlan):
@@ -707,8 +707,8 @@ class VlanTab(QWidget):
                     ("Named", ", ".join(f"{name or '(no name)'} ({len(keys)})" for name, keys in item.names.items())),
                     ("Access ports", str(len(item.access_ports)) if item.access_ports else ""),
                     ("Trunk ports", str(len(item.trunk_ports)) if item.trunk_ports else ""),
-                    ("Gateways", ", ".join(f"{gateway.address}/{gateway.prefix} on {label(gateway.device)}"
-                                           for gateway in item.gateways)),
+                    ("VLAN interfaces", ", ".join(f"{interface.address}/{interface.prefix} on "
+                                                  f"{label(interface.device)}" for interface in item.interfaces)),
                     ("Hosts", str(item.hosts) if item.hosts else "")]
             for title, value in rows:
                 if value:

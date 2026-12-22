@@ -192,7 +192,7 @@ class VlanPathDialog(QDialog):
         auto_form.setContentsMargins(18, 0, 0, 0)
         self.a_combo = QComboBox()
         self.a_combo.setToolTip("Where the VLAN starts from: automatically, the nearest switch already carrying it "
-                                "(the part of the VLAN with its gateway first).")
+                                "(the part of the VLAN with its gateway first, when IPAM records one for it).")
         self.b_combo = QComboBox()
         self.b_combo.setToolTip("The switch the VLAN is carried to.")
         self.b_combo.currentIndexChanged.connect(self.on_b_changed)
@@ -784,7 +784,7 @@ class VlanPathDialog(QDialog):
             keys = vlan_path.candidates(self.network_map, route=self.route)
         else:
             keys = vlan_path.candidates(self.network_map, a=self.a_combo.currentData() or None,
-                                        b=self.b_combo.currentData(), vlan=vlan)
+                                        b=self.b_combo.currentData(), vlan=vlan, records=self.page.gateway_records())
         self.read(keys, "plan")
 
     def start_verify(self):
@@ -860,13 +860,16 @@ class VlanPathDialog(QDialog):
             return
         self.make_plan()
         plan = self.plan
-        if not self.by_hand() and plan is not None and plan.route and self.rounds < MAX_ROUNDS:
+        way = (plan.route or plan.nearest) if plan is not None else []
+        if not self.by_hand() and way and self.rounds < MAX_ROUNDS:
             devices = self.network_map.devices
-            unread = [key for key in plan.route if key not in self.read_keys and key in devices
+            unread = [key for key in way if key not in self.read_keys and key in devices
                       and devices[key].source == SNMP and devices[key].mgmt_ip]
-            if unread:  # The way moved onto switches not read yet: read them (and their neighbors) too
+            # The way (or with no way, the nearest one with something in the way) moved onto switches not read yet:
+            # read them (and their neighbors) too, so what's in the way is as they are now
+            if unread:
                 self.rounds += 1
-                self.read(vlan_path.candidates(self.network_map, route=plan.route), "plan")
+                self.read(vlan_path.candidates(self.network_map, route=way), "plan")
 
     def make_plan(self):
         vlan = self.vlan()
@@ -875,11 +878,12 @@ class VlanPathDialog(QDialog):
         if self.by_hand():
             self.plan = vlan_path.plan(self.network_map, vlan, self.name_input.text(), edge_ports=self.edge_ports(),
                                        stp=self.stp, route=self.route, route_hops=self.route_hops(),
-                                       chosen=self.chosen)
+                                       chosen=self.chosen, records=self.page.gateway_records())
         else:
             self.plan = vlan_path.plan(self.network_map, vlan, self.name_input.text(),
                                        a=self.a_combo.currentData() or None, b=self.b_combo.currentData(),
-                                       edge_ports=self.edge_ports(), stp=self.stp, chosen=self.chosen)
+                                       edge_ports=self.edge_ports(), stp=self.stp, chosen=self.chosen,
+                                       records=self.page.gateway_records())
         self.statuses, self.after_send = {}, []
         self.show_plan()
 

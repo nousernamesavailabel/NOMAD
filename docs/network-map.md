@@ -362,7 +362,7 @@ The NOMAD Dashboard's map has the same overlays, except Spanning Tree (see [Over
 
 | Overlay | Description |
 | --- | --- |
-| **Highlight VLAN**, **VRF** or **Subnet** | A subnet's gateways, the switches and links carrying its VLAN, and the switches with hosts in it |
+| **Highlight VLAN**, **VRF** or **Subnet** | A subnet's addresses on the devices, the switches and links carrying its VLAN, and the switches with hosts in it. A VLAN's gateway is shown only when IPAM records one |
 | **Single Points of Failure** | Every device and connection that's the only way to part of the network |
 | **What If It Fails?** | From a device's or link's right-click menu: what would be cut off and how many hosts, measured from the device put at the top |
 | **Trunk and Port Problems** | The VLANs tab's checks, on the links |

@@ -2,10 +2,10 @@ from netmap_fakes import CISCO_SWITCH, Device, FakeNetwork, number, string
 
 from nomad.netmap import collect, crawl, vlan_path
 from nomad.netmap.crawl import CrawlSettings
-from nomad.netmap.model import FIREWALL, ROUTER, SNMP, SWITCH, Link, NetworkMap
+from nomad.netmap.model import FIREWALL, HOST, ROUTER, SNMP, SWITCH, Link, NetworkMap
 from nomad.netmap.model import Device as MapDevice
 from nomad.netmap.vlan_path import Hop, StpView, plan
-from nomad.netmap.vlans import ERROR, INFO, WARNING
+from nomad.netmap.vlans import ERROR, INFO, WARNING, GatewayRecords
 
 
 def trunk(allowed="1-4094", native=1):
@@ -42,6 +42,11 @@ def chain():
         links=[("CORE", "Gi0/1", "SW1", "Gi0/1"), ("SW1", "Gi0/2", "SW2", "Gi0/1"), ("SW2", "Gi0/2", "SW3", "Gi0/1")])
 
 
+def recorded(vlan=20, address="10.1.20.1", cidr="10.1.20.0/24", domain=""):
+    """GatewayRecords as the VLAN list and IPAM would give them: VLAN carries cidr, whose gateway is address."""
+    return GatewayRecords([(domain, vlan, address, cidr)])
+
+
 def steps_of(result):
     return {(step.device, step.redundant): (step.create_vlan, list(step.trunks), [port for port, _ in step.edge])
             for step in result.changes}
@@ -50,7 +55,7 @@ def steps_of(result):
 # --------------------------------------------------------------------- Finding the way
 
 def test_carries_from_the_nearest_switch_that_has_it():
-    result = plan(chain(), 20, "USERS", b="SW3")
+    result = plan(chain(), 20, "USERS", b="SW3", records=recorded())
     assert result.ok and not result.already
     assert result.a == "SW1" and result.route == ["SW1", "SW2", "SW3"]
     assert steps_of(result) == {("SW1", False): (False, ["Gi0/2"], []), ("SW2", False): (True, ["Gi0/1"], []),
@@ -91,6 +96,9 @@ def test_access_ports_are_never_crossed_or_converted():
         links=[("A", "Gi0/1", "B", "Gi0/1")])
     result = plan(network_map, 20, a="A", b="B")
     assert not result.ok and result.findings[0].severity == ERROR and "No way" in result.findings[0].text
+    # It says which ports are in the way (both ends here), not just that something is
+    assert "The nearest way (A > B) is stopped by: A Gi0/1 (to B) is an access port in VLAN 10; " \
+           "B Gi0/1 (to A) is an access port in VLAN 10." in result.findings[0].text
     by_hand = plan(network_map, 20, route=["A", "B"])
     assert not by_hand.ok
     assert any("access port in VLAN 10" in finding.text for finding in by_hand.findings)
@@ -103,7 +111,7 @@ def test_routers_end_the_way_and_are_never_on_it():
         switch("SW1", (1,), {"Gi0/1": trunk("1"), "Gi0/2": trunk()}),
         switch("SW2", (1,), {"Gi0/1": trunk()}),
         links=[("R1", "Gi0/0", "SW1", "Gi0/1"), ("SW1", "Gi0/2", "SW2", "Gi0/1")])
-    result = plan(network_map, 20, b="SW2")
+    result = plan(network_map, 20, b="SW2", records=recorded())
     assert result.ok and result.route == ["R1", "SW1", "SW2"]
     assert steps_of(result) == {("SW1", False): (True, ["Gi0/1"], []), ("SW2", False): (True, [], [])}
     assert "reachable" in result.gateway.text
@@ -113,9 +121,74 @@ def test_routers_end_the_way_and_are_never_on_it():
         switch("R1", (), {}, kind=ROUTER),
         switch("SW2", (1,), {"Gi0/1": trunk()}),
         links=[("SW1", "Gi0/1", "R1", "Gi0/0"), ("R1", "Gi0/1", "SW2", "Gi0/1")])
-    assert not plan(network_map, 20, a="SW1", b="SW2").ok
+    result = plan(network_map, 20, a="SW1", b="SW2")
+    assert not result.ok
+    assert "(SW1 > R1 > SW2) is stopped by: R1 is a router, which can't pass a VLAN on" in result.findings[0].text
+    assert "subinterface" not in result.findings[0].text  # The router is named once, not its ports as well
     by_hand = plan(network_map, 20, route=["SW1", "R1", "SW2"])
     assert any("can only be A" in finding.text for finding in by_hand.findings)
+
+
+def test_no_way_names_the_blockers_on_the_nearest_way():
+    # Two ways from CORE: one through an access port in VLAN 10 on SW1, a longer one through a router; the access
+    # port (one blocker) is named, not the router (it's further)
+    network_map = make_map(
+        switch("CORE", (1, 20), {"Gi0/1": trunk(), "Gi0/2": trunk()}, interfaces=[("10.1.20.1", 24, "Vlan20")]),
+        switch("SW1", (1,), {"Gi0/1": access(10), "Gi0/2": trunk()}),
+        switch("R1", (), {}, kind=ROUTER),
+        switch("SW2", (1,), {"Gi0/1": trunk()}),
+        switch("SW3", (1,), {"Gi0/1": trunk(), "Gi0/2": trunk()}),
+        links=[("CORE", "Gi0/1", "SW1", "Gi0/1"), ("SW1", "Gi0/2", "SW2", "Gi0/1"),
+               ("CORE", "Gi0/2", "SW3", "Gi0/1"), ("SW3", "Gi0/2", "R1", "Gi0/0"), ("R1", "Gi0/1", "SW2", "Gi0/2")])
+    text = plan(network_map, 20, b="SW2").findings[0].text
+    assert "No way from anywhere VLAN 20 is to SW2" in text
+    assert "(CORE > SW1 > SW2) is stopped by: SW1 Gi0/1 (to CORE) is an access port in VLAN 10." in text
+    assert "R1" not in text
+    # Not linked at all (the device between them was mapped as a host, so its links don't count)
+    network_map = make_map(
+        switch("CORE", (1, 20), {"Gi0/1": trunk()}, interfaces=[("10.1.20.1", 24, "Vlan20")]),
+        switch("SW2", (1,), {"Gi0/1": trunk()}),
+        switch("PC", (), {}, kind=HOST),
+        links=[("CORE", "Gi0/1", "PC", "eth0"), ("PC", "eth1", "SW2", "Gi0/1")])
+    text = plan(network_map, 20, b="SW2").findings[0].text
+    assert "no links on the map join them" in text
+
+
+def test_a_router_in_the_middle_is_one_thing_in_the_way():
+    # Two access ports in the wrong VLAN one way, one router the other: the router's way is nearer (one thing in
+    # the way, not three for the router and its two ports), and it's named once
+    network_map = make_map(
+        switch("CORE", (1, 20), {"Gi0/1": trunk(), "Gi0/2": trunk()}, interfaces=[("10.1.20.1", 24, "Vlan20")]),
+        switch("SW1", (1,), {"Gi0/1": access(10), "Gi0/2": trunk()}),
+        switch("R1", (), {}, kind=ROUTER),
+        switch("SW2", (1,), {"Gi0/1": access(30), "Gi0/2": trunk()}),
+        links=[("CORE", "Gi0/1", "SW1", "Gi0/1"), ("SW1", "Gi0/2", "SW2", "Gi0/1"),
+               ("CORE", "Gi0/2", "R1", "Gi0/0"), ("R1", "Gi0/1", "SW2", "Gi0/2")])
+    result = plan(network_map, 20, b="SW2")
+    text = result.findings[0].text
+    assert "(CORE > R1 > SW2) is stopped by: R1 is a router, which can't pass a VLAN on" in text
+    assert "subinterface" not in text and "SW1" not in text
+    assert result.nearest == ["CORE", "R1", "SW2"]
+    # A router where the way starts is named by its port instead: it has no subinterface for the VLAN there
+    network_map = make_map(
+        switch("R1", (), {}, kind=ROUTER, interfaces=[("10.1.20.1", 24, "Gi0/0.20")]),
+        switch("SW1", (1,), {"Gi0/1": trunk()}),
+        links=[("R1", "Gi0/1", "SW1", "Gi0/1")])
+    text = plan(network_map, 20, b="SW1").findings[0].text
+    assert "(R1 > SW1) is stopped by: R1 Gi0/1 has no subinterface for VLAN 20." in text
+
+
+def test_with_no_way_plan_reads_the_nearest_way():
+    # The map's CORE Gi0/1 is an access port in VLAN 10 (from an old crawl, say): there's no way to SW3, so the
+    # switches to read are the nearest way's (CORE included), not only SW3 and its neighbors
+    network_map = chain()
+    network_map.devices["CORE"].port_vlans["Gi0/1"] = access(10)
+    network_map.devices["SW1"].vlans = [[1, "V1"]]
+    assert not plan(network_map, 20, b="SW3").ok
+    assert vlan_path.nearest_way(network_map, 20, b="SW3") == ["CORE", "SW1", "SW2", "SW3"]
+    assert {"CORE", "SW1", "SW2", "SW3"} <= set(vlan_path.candidates(network_map, b="SW3", vlan=20))
+    assert vlan_path.nearest_way(chain(), 20, b="SW3") == ["SW1", "SW2", "SW3"]  # A way: that one
+    assert vlan_path.nearest_way(chain(), 20, b="SW1") == ["SW1"]  # B has it already
 
 
 def test_port_channel_members_are_one_hop_on_the_port_channel():
@@ -249,18 +322,67 @@ def test_several_links_need_one_chosen():
 # --------------------------------------------------------------------- Gateway (check only)
 
 def test_gateway_outcomes():
-    network_map = chain()
-    for device in network_map.devices.values():
-        device.interfaces_l3 = []
-    assert "No gateway" in plan(network_map, 20, b="SW3").gateway.text
+    # None recorded: nothing is said of one (a VLAN needn't have anything at layer 3), whatever Vlan interfaces
+    result = plan(chain(), 20, b="SW3")
+    assert result.ok and result.gateway is None
+    # Recorded, and on CORE's Vlan20: reachable
+    assert "10.1.20.1/24 on CORE Vlan20: reachable" in plan(chain(), 20, b="SW3", records=recorded()).gateway.text
+    # Recorded, on no device on the map (an HSRP address, say): not checked
+    result = plan(chain(), 20, b="SW3", records=recorded(address="10.1.20.254"))
+    assert result.gateway.severity == INFO and "10.1.20.254 (recorded in IPAM) isn't on any device on the map" \
+        in result.gateway.text
+    # Recorded for another VTP domain's switches: not this VLAN's
+    assert plan(chain(), 20, b="SW3", records=recorded(domain="OTHER")).gateway is None
     network_map = chain()
     # Carry 20 from a switch in an island of its own: the gateway's island isn't joined
     network_map.devices["SW2"].vlans.append([20, "V20"])
     network_map.devices["SW2"].port_vlans["Gi0/9"] = access(20)
     network_map.links.append(Link("SW2", "Gi0/9", "PC", "eth0"))
-    result = plan(network_map, 20, a="SW2", b="SW3")
+    result = plan(network_map, 20, a="SW2", b="SW3", records=recorded())
     assert result.route == ["SW2", "SW3"]
     assert result.gateway.severity == WARNING and "isn't connected" in result.gateway.text
+
+
+def test_a_vlan_interface_isnt_taken_for_the_gateway():
+    # OLD (offline, off on its own) has a Vlan20 address, CORE has none: the way used to have to start from OLD,
+    # as VLAN 20's "gateway", and there was no way. It starts from where VLAN 20 is in use
+    network_map = chain()
+    network_map.devices["CORE"].interfaces_l3 = []
+    network_map.devices["OLD"] = switch("OLD", (1, 20), {"Gi0/1": access(10)}, interfaces=[("10.1.20.5", 24, "Vlan20")])
+    network_map.links.append(Link("OLD", "Gi0/1", "SW3", "Gi0/5"))
+    result = plan(network_map, 20, b="SW3")
+    assert result.ok and result.route == ["SW1", "SW2", "SW3"] and result.gateway is None
+    assert not any("gateway" in finding.text for finding in result.findings)
+    assert vlan_path.nearest_way(network_map, 20, b="SW3") == ["SW1", "SW2", "SW3"]
+    # Recorded as the gateway (wrongly, or it's cut off): no way from it, so from where it's in use instead, and
+    # the gateway check says B won't reach it
+    result = plan(network_map, 20, b="SW3", records=recorded(address="10.1.20.5"))
+    assert result.ok and result.route == ["SW1", "SW2", "SW3"]
+    assert any(f"No way from VLAN 20's gateway to SW3: starting from where VLAN 20 is in use instead." == finding.text
+               for finding in result.findings)
+    assert result.gateway.severity == WARNING and "10.1.20.5/24 on OLD Vlan20" in result.gateway.text
+
+
+def test_gateway_records_from_the_vlan_list_and_ipam(tmp_path):
+    from nomad.ipam.store import IpamStore
+    from nomad.ipam.vlans import VlanStore, gateway_records
+    store = IpamStore(str(tmp_path / "ipam.db"))
+    network = store.add_network("Site")
+    store.add_subnet(network.id, "10.1.20.0/24", "Users", "10.1.20.1")
+    store.add_subnet(network.id, "10.1.30.0/24", "No gateway")
+    store.add_subnet(network.id, "10.1.40.0/24", "Not linked", "10.1.40.1")
+    vlans = VlanStore(store)
+    domain = vlans.add_domain("Site", network.id, "CORP")
+    vlans.set_vlan(domain.id, 20, "USERS", subnets=["10.1.20.0/24"])
+    vlans.set_vlan(domain.id, 30, "PRINTERS", subnets=["10.1.30.0/24"])
+    vlans.set_vlan(domain.id, 40, "NONE")
+    records = gateway_records(store, vlans, network.id)
+    assert records.entries == [("CORP", 20, "10.1.20.1", "10.1.20.0/24")]
+    assert records.for_vlan(20, "CORP") == [("10.1.20.1", "10.1.20.0/24")]
+    assert records.for_vlan(20, "OTHER") == [] and records.for_vlan(30) == []
+    assert gateway_records(store, vlans, "").entries == []
+    other = store.add_network("Elsewhere")
+    assert gateway_records(store, vlans, other.id).entries == []  # The VLAN domain is another network's
 
 
 # --------------------------------------------------------------------- Configuration

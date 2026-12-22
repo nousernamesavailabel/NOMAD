@@ -64,12 +64,12 @@ def compare_with_map(vlan_store, ipam_store, domain, found):
     for item in sorted(found, key=lambda item: item.vlan):
         seen.add(item.vlan)
         subnets, notes = [], []
-        for gateway in item.gateways:
-            interface = f"{gateway.address}/{gateway.prefix}"
+        for found_interface in item.interfaces:
+            interface = f"{found_interface.address}/{found_interface.prefix}"
             if not domain.network_id:
                 notes.append(f"its VLAN interface {interface} can't be linked: the domain has no IPAM network")
                 continue
-            subnet = holding_subnet(network_subnets, gateway.address)
+            subnet = holding_subnet(network_subnets, found_interface.address)
             if subnet is None:
                 notes.append(f"no IPAM subnet holds its VLAN interface {interface}")
             elif linked.get(subnet.cidr) == item.vlan or subnet.cidr in subnets:

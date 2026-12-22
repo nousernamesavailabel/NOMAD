@@ -406,8 +406,8 @@ def in_network(address, network):
 
 
 def subnet(network_map, text):
-    """A subnet: its gateways (the interfaces with an address in it), the switches carrying their VLANs, the devices
-    managed from it, and the switches with hosts in it."""
+    """A subnet: the interfaces with an address in it, the switches carrying their VLANs, the devices managed from
+    it, and the switches with hosts in it."""
     network = parse_network(text)
     overlay = Overlay(SUBNET, f"Subnet {network}")
     devices = network_map.devices
@@ -456,7 +456,7 @@ def subnet(network_map, text):
         overlay.summary.append(f"{count_text(hosts, 'host')} in it")
     if not overlay.devices:
         overlay.tone = "warning"
-    overlay.legend = [("accent", "address in it (gateway)"), ("link", "carries its VLAN, managed from it or has "
+    overlay.legend = [("accent", "address in it"), ("link", "carries its VLAN, managed from it or has "
                                                                       "hosts in it")]
     return overlay
 

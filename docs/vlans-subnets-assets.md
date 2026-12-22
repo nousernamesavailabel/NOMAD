@@ -59,7 +59,7 @@ The server needs NOMAD 1.16 or later (**Update Service** in Tribe Management).
 
 The crawl reads every switch's VLANs, VTP domain and port VLANs (access, voice, trunk native and allowed).
 
-The map's **VLANs** tab lists each VLAN by VTP domain with its switches, ports, gateways and hosts, and **checks** for mistakes:
+The map's **VLANs** tab lists each VLAN by VTP domain with its switches, ports, gateway, VLAN interfaces and hosts, and **checks** for mistakes. The gateway is only the one IPAM records for a subnet the VLAN carries on the VLANs page, shown on the device that has that address. A VLAN with none recorded has no gateway, because a VLAN doesn't need anything at layer 3. VLAN interfaces are addresses on interfaces named for the VLAN (Vlan10, BDI10, Gi0/0.10), such as a switch's management address, and aren't taken for the gateway:
 
 - a trunk facing an access port
 - native VLANs that differ
@@ -83,7 +83,7 @@ VLANs stay up to date as the map does. Mapping again, **Crawl from Here** and wa
 
 ### Choose the way
 
-NOMAD starts from the nearest switch already carrying the VLAN (the part with its gateway first), or from A if you choose one, and takes the way needing the fewest changes. After Plan, the switches chosen are listed with each link.
+NOMAD starts from the nearest switch already carrying the VLAN, or from A if you choose one, and takes the way needing the fewest changes. When IPAM records a gateway for the VLAN, the part of the VLAN with the gateway comes first. If there's no way from it, NOMAD starts from where the VLAN is in use and says so. After Plan, the switches chosen are listed with each link.
 
 Or choose **Through these switches** and set the whole route yourself:
 
@@ -117,7 +117,7 @@ They're only changed when you tick them, and they go last.
 
 ### Gateway
 
-Whether B will reach the VLAN's gateway (an SVI or a subinterface on the map) is checked, never set up.
+Whether B will reach the VLAN's gateway is checked, never set up. The gateway is the address IPAM records for a subnet the VLAN carries, on the device on the map that has it. If no gateway is recorded, nothing is said about one. If the recorded address isn't on any device on the map, as with an HSRP or VRRP address, it isn't checked.
 
 ### Send
 

@@ -292,16 +292,39 @@ def holding_subnet(subnets, address):
     return max(holding, key=lambda subnet: subnet.network.prefixlen, default=None)
 
 
-def network_for_gateways(ipam_store, gateways):
-    """The IPAM network holding the most of these VLAN interfaces' addresses (netmap.vlans.Gateways), or None."""
+def network_for_interfaces(ipam_store, interfaces):
+    """The IPAM network holding the most of these VLAN interfaces' addresses (netmap.vlans.VlanInterfaces), or
+    None."""
     best, best_count = None, 0
-    addresses = [gateway.address for gateway in gateways]
+    addresses = [interface.address for interface in interfaces]
     for network in ipam_store.networks():
         subnets = ipam_store.subnets(network.id)
         count = sum(1 for address in addresses if holding_subnet(subnets, address) is not None)
         if count > best_count:
             best, best_count = network, count
     return best
+
+
+def gateway_records(ipam_store, vlan_store, network_id):
+    """netmap.vlans.GatewayRecords for a network: for each VLAN of its VLAN domains, the gateway IPAM records for
+    each subnet the VLAN carries (subnets with no gateway, and VLANs with no subnets, have none)."""
+    from ..netmap.model import normalize_vtp_domain
+    from ..netmap.vlans import GatewayRecords
+    entries = []
+    if not network_id or ipam_store is None or vlan_store is None:
+        return GatewayRecords(entries)
+    domains = [domain for domain in vlan_store.domains() if domain.network_id == network_id]
+    if not domains:
+        return GatewayRecords(entries)
+    subnets = {subnet.cidr: subnet for subnet in ipam_store.subnets(network_id)}
+    for domain in domains:
+        vtp = normalize_vtp_domain(domain.vtp_domain)
+        for vlan in vlan_store.vlans(domain.id):
+            for cidr in vlan.subnets:
+                subnet = subnets.get(cidr)
+                if subnet is not None and subnet.gateway:
+                    entries.append((vtp, vlan.vlan, subnet.gateway, cidr))
+    return GatewayRecords(entries)
 
 
 # --------------------------------------------------------------------- Pending VLAN changes on a laptop's copy

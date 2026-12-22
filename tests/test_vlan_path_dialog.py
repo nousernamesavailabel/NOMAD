@@ -13,6 +13,7 @@ from test_mirror import ConfigChannel, FakePushShell  # noqa: E402
 
 from nomad.netmap import collect, macssh, store  # noqa: E402
 from nomad.netmap.crawl import CrawlSettings, Crawler, read_vlans_of  # noqa: E402
+from nomad.netmap.vlans import GatewayRecords  # noqa: E402
 from nomad.ui import netmap_tab  # noqa: E402
 from nomad.ui.netmap_view import FADED, PATH_CARRIES, PATH_CHOSEN, PATH_OFFERED, PATH_PLANNED, PATH_ROUTE  # noqa: E402
 from nomad.terminal.sessions import Session, SessionStore  # noqa: E402
@@ -124,6 +125,9 @@ def row_texts(table, column):
 
 def test_carry_a_vlan_plan_send_and_verify(setup, monkeypatch):
     page, network, keys = setup
+    # IPAM records VLAN 20's gateway as core's Vlan20 address (the VLAN list links 20 to its subnet)
+    monkeypatch.setattr(page, "gateway_records",
+                        lambda: GatewayRecords([("", 20, "10.1.20.1", "10.1.20.0/24")]))
     page.carry_vlan(b=keys["sw2"], port="Gi0/5")
     dialog = page.carry_dialog
     assert dialog.isVisible() and dialog.b_combo.currentData() == keys["sw2"]
@@ -330,6 +334,22 @@ def test_a_switch_that_doesnt_answer_is_planned_from_the_map(setup):
     assert dialog.plan.ok and dialog.plan.route == [keys["sw1"], keys["sw2"]]
     assert any("Didn't answer SNMP" in dialog.findings_list.item(row).text()
                for row in range(dialog.findings_list.count()))
+    assert dialog.gateway_label.text() == ""  # No gateway recorded (no IPAM): nothing said of one
+
+
+def test_with_no_way_on_the_map_plan_reads_the_nearest_way_and_finds_one(setup):
+    # The map says core Gi0/1 is an access port (an old reading): no way to sw2 on the map, so Plan reads the
+    # nearest way, core included, and the switches as they are now have one
+    page, network, keys = setup
+    page.network_map.devices[keys["core"]].port_vlans["Gi0/1"] = {"mode": "access", "vlan": 10}
+    page.network_map.devices[keys["sw1"]].vlans = [[1, "default"]]
+    page.network_map.devices[keys["core"]].vtp_mode = "transparent"  # So it isn't read as a VTP server anyway
+    page.carry_vlan(vlan=20, b=keys["sw2"])
+    dialog = page.carry_dialog
+    dialog.plan_button.click()
+    wait_for(dialog)
+    assert keys["core"] in dialog.read_keys
+    assert dialog.plan.ok and dialog.plan.route == [keys["sw1"], keys["sw2"]]
 
 
 def test_open_session_to_a_switch_uses_its_saved_telnet_session_without_ssh(setup):

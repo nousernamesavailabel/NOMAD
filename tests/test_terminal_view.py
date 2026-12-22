@@ -209,3 +209,34 @@ def test_mouse_wheel_scrolls_the_scrollback_or_a_full_screen_program(app):
     wheel(view, 1, Qt.ShiftModifier)  # Shift: NOMAD's scrollback even then
     assert view.view.offset == 3 and len(sent) == 2
     view.close()
+
+
+def test_cells_are_measured_at_the_screen_dpi_the_terminal_draws_at(app):
+    """On a high-resolution screen the font is drawn bigger in pixels; cells measured at another DPI put the
+    cursor off from the text, further out with every column."""
+    from PyQt5.QtGui import QFontMetricsF, QPaintDevice
+    from nomad.terminal.model import TerminalModel
+    from nomad.ui.terminal_view import TerminalView
+
+    class Screen(TerminalView):
+        dpi = 96
+
+        def metric(self, which):
+            if which in (QPaintDevice.PdmDpiX, QPaintDevice.PdmDpiY):
+                return self.dpi
+            return super().metric(which)
+
+    view = Screen(TerminalModel(80, 24, 100))
+    view.resize(800, 500)
+    view.show()
+    app.processEvents()
+    narrow = view.cell_width
+    view.dpi = 144  # Moved to a 150% screen, or Windows scaling changed
+    grids = []
+    view.grid_changed.connect(lambda columns, rows: grids.append(columns))
+    view.repaint()
+    app.processEvents()
+    assert view.cell_width > narrow
+    assert view.cell_width == QFontMetricsF(view.fonts[(False, False)], view).horizontalAdvance("M")
+    assert grids and grids[-1] == int(view.width() // view.cell_width)  # Fewer columns fit now
+    view.close()

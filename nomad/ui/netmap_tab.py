@@ -7,6 +7,7 @@ import ipaddress
 import json
 import logging
 import socket
+import sqlite3
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -25,6 +26,7 @@ from ..ipam.map_compare import DEVICE as DEVICE_ADDRESS, compare_map
 from ..ipam.map_subnets import counts as ipam_counts, device_states, lone_loopbacks, missing_subnets, quick_missing
 from ..ipam.reconcile import MAC_DIFFERS, NOT_RECORDED
 from ..ipam.store import IpamError
+from ..ipam.vlans import gateway_records
 from ..netmap import checks, credlib, diff, export, hardware, l3, monitor, monitor_record, overlays, shared, store, \
     tunnels
 from ..netmap import errdisable, watch
@@ -510,6 +512,7 @@ class NetworkMapTab(QWidget):
         self.links_table = read_only_table(export.LINK_COLUMNS)
         self.hosts_table = read_only_table(export.HOST_COLUMNS + ["IPAM"])  # IPAM: what the map's network has
         self.vlan_panel = VlanPanel()
+        self.vlan_panel_gateways = []  # The recorded gateways (GatewayRecords.entries) the VLANs tab shows
         self.hardware_panel = HardwarePanel(self, self.hardware)
         self.errdisabled_panel = ErrdisabledPanel()
         self.tabs.addTab(self.view, "Physical (L2)")
@@ -1572,7 +1575,9 @@ class NetworkMapTab(QWidget):
         self.use_record(network_map)
         self.show_statuses()
         self.fill_tables()
-        self.vlan_panel.set_map(network_map)
+        records = self.gateway_records()
+        self.vlan_panel_gateways = list(records.entries) if records is not None else []
+        self.vlan_panel.set_map(network_map, records)
         self.hardware_panel.refresh()
         self.show_map_tunnels()
         self.apply_vlan_focus()
@@ -2407,17 +2412,18 @@ class NetworkMapTab(QWidget):
             return
         self.view.set_overlay(None)
         vlan, domain = self.vlan_shown
-        focus = vlan_info.focus(network_map, vlan, domain)
+        records = self.gateway_records()
+        focus = vlan_info.focus(network_map, vlan, domain, records)
         self.view.set_vlan_focus(focus)
-        item = next((item for item in vlan_info.map_vlans(network_map)
+        item = next((item for item in vlan_info.map_vlans(network_map, records)
                      if item.vlan == vlan and (domain is None or item.domain == domain)), None)
         name = f" {item.name}" if item is not None and item.name else ""
         where = f" in {domain_text(domain)}" if domain is not None and vlan_info.domains(network_map)[1:] else ""
         kinds = list(focus.links.values())
         parts = [f"<b>Highlighting VLAN {vlan}{html.escape(name)}{html.escape(where)}</b>:",
                  f"{count_text(len(focus.devices), 'device')}, {count_text(len(kinds), 'link')} carrying it"]
-        if item is not None and item.gateways:
-            gateways = ", ".join(f"{gateway.address}/{gateway.prefix}" for gateway in item.gateways[:3])
+        if item is not None and item.gateways:  # Only a gateway recorded in IPAM (none: nothing said)
+            gateways = ", ".join(dict.fromkeys(f"{gateway.address}/{gateway.prefix}" for gateway in item.gateways))
             parts.append(f"· gateway {html.escape(gateways)}")
         if vlan_info.ONE_END in kinds:
             mismatched = kinds.count(vlan_info.ONE_END)
@@ -2842,6 +2848,38 @@ class NetworkMapTab(QWidget):
         integration = hub(self.window)
         return integration.network if integration is not None else ""
 
+    def gateway_records(self):
+        """The open map's VLANs' recorded gateways (netmap.vlans.GatewayRecords): the VLAN list's VLANs in the map's
+        IPAM network and the gateways IPAM has for their subnets. None when the map has no IPAM network or its
+        databases aren't open: then no VLAN has a gateway (none is ever guessed from interface names)."""
+        integration = hub(self.window)
+        key = self.network_map.ipam_network if self.network_map is not None else ""
+        if integration is None or not key:
+            return None
+        source, network_id = split_key(key)
+        store, vlans, _, _ = integration.stores(source)
+        if store is None or vlans is None:
+            return None
+        try:
+            return gateway_records(store, vlans, network_id)
+        except (IpamError, OSError, sqlite3.Error) as error:
+            log.warning("Couldn't read the recorded gateways of %s: %s", key, error)
+            return None
+
+    def gateways_changed(self):
+        """The VLAN list or IPAM may have changed (or opened): when the VLANs' recorded gateways did, show them as
+        they are now (the VLANs tab, and a VLAN highlighted)."""
+        if self.network_map is None:
+            return
+        records = self.gateway_records()
+        entries = records.entries if records is not None else []
+        if entries == self.vlan_panel_gateways:
+            return
+        self.vlan_panel_gateways = list(entries)
+        self.vlan_panel.set_map(self.network_map, records)
+        if self.vlan_shown is not None and self.overlay_shown is None:
+            self.apply_vlan_focus()
+
     def choose_ipam_network(self):
         integration = hub(self.window)
         if integration is None or self.network_map is None:
@@ -3086,6 +3124,7 @@ class NetworkMapTab(QWidget):
         self.annotate_l3()
         self.fill_ipam_column()
         self.refresh_ipam_overlay()
+        self.gateways_changed()
 
     def refresh_ipam_overlay(self):
         """IPAM changed: show the Not in IPAM overlay again with it, if it's showing."""
@@ -3339,7 +3378,7 @@ class NetworkMapTab(QWidget):
     def device_vlan_menu(self, menu, actions, device):
         """Highlight VLAN > each of the device's VLANs (a switch's, or a router's subinterfaces')."""
         names = vlan_info.vlan_names(device)
-        numbers = sorted(set(names) | {vlan for vlan, _ in vlan_info.gateways(device)})
+        numbers = sorted(set(names) | {vlan for vlan, _ in vlan_info.vlan_interfaces(device)})
         if not numbers or self.network_map is None or device.key not in self.network_map.devices:
             return
         submenu = add_submenu(menu, "Highlight VLAN")

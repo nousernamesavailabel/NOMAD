@@ -146,14 +146,17 @@ def test_map_vlans_focus_and_checks():
     assert set(found) == {1, 10, 20, 30, 40}
     assert found[10].name == "USERS" and sorted(found[10].switches) == ["sw1", "sw2"]
     assert found[10].access_ports == [("sw1", "Gi1/0/2")] and found[20].voice_ports == [("sw1", "Gi1/0/2")]
-    assert [gateway.subnet for gateway in found[10].gateways] == ["10.0.0.0/24", "10.10.0.0/24"]
+    assert [interface.subnet for interface in found[10].interfaces] == ["10.0.0.0/24", "10.10.0.0/24"]
+    assert found[10].gateways == []  # VLAN interfaces aren't gateways: none is recorded
     assert set(found[30].names) == {"PRINTERS", "PRINT"}
 
     focus = vlans.focus(network_map, 30, "CORP")
     assert list(focus.links.values()) == [vlans.ONE_END]  # Allowed on sw1's end only
     focus = vlans.focus(network_map, 10, "CORP")
     assert list(focus.links.values()) == [vlans.TAGGED]
-    assert focus.devices["sw1"].startswith("has it, gateway, 1 access port")
+    assert focus.devices["sw1"].startswith("has it, 1 access port")  # Its Vlan10 isn't a gateway on its own
+    records = vlans.GatewayRecords([("CORP", 10, "10.10.0.1", "10.10.0.0/24")])
+    assert vlans.focus(network_map, 10, "CORP", records).devices["sw1"].startswith("has it, gateway, 1 access port")
 
     texts = [finding.text for finding in vlans.check_map(network_map)]
     assert any("native VLAN 1 on one end, 99 on the other" in text for text in texts)
@@ -211,8 +214,8 @@ def test_router_subinterfaces_count_in_linked_switches_domain():
     network_map.devices["rtr"] = MapDevice("rtr", "rtr", interfaces_l3=[["192.168.100.1", 24, "Gi0/0/1.100"]])
     network_map.links.append(Link("sw", "Gi1/0/1", "rtr", "Gi0/0/1"))
     found = {(item.domain, item.vlan): item for item in vlans.map_vlans(network_map)}
-    gateway = found[("CORP", 100)].gateways[0]
-    assert gateway.device == "rtr" and gateway.guessed and gateway.subnet == "192.168.100.0/24"
+    interface = found[("CORP", 100)].interfaces[0]
+    assert interface.device == "rtr" and interface.guessed and interface.subnet == "192.168.100.0/24"
 
 
 def test_firewall_and_router_answer_without_vlans():

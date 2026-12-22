@@ -9,7 +9,9 @@ from ..netmap import vlans
 from .common import SortableTableItem, read_only_table
 from .theme import COLORS
 
-VLAN_COLUMNS = ["Domain", "VLAN", "Name", "Switches", "Access Ports", "Trunk Ports", "Gateways", "Hosts"]
+VLAN_COLUMNS = ["Domain", "VLAN", "Name", "Switches", "Access Ports", "Trunk Ports", "Gateway", "VLAN Interfaces",
+                "Hosts"]
+GATEWAY_COLUMN, INTERFACES_COLUMN = 6, 7
 CHECK_COLUMNS = ["Severity", "VLAN", "Where", "What"]
 SEVERITY_COLORS = {vlans.ERROR: "error", vlans.WARNING: "warning", vlans.INFO: "muted"}
 NO_DOMAIN = "(no VTP domain)"
@@ -59,6 +61,12 @@ class VlanPanel(QWidget):
         buttons.addWidget(self.database_button)
         layout.addLayout(buttons)
         self.table = read_only_table(VLAN_COLUMNS)
+        self.table.horizontalHeaderItem(GATEWAY_COLUMN).setToolTip(
+            "The gateway IPAM records for a subnet the VLAN carries (Manage > VLANs), on the device that has its "
+            "address. Empty when none is recorded: a VLAN needn't have one.")
+        self.table.horizontalHeaderItem(INTERFACES_COLUMN).setToolTip(
+            "Addresses on interfaces named for the VLAN (Vlan10, BDI10, Gi0/0.10). Not necessarily its gateway: a "
+            "switch's management address in the VLAN is one too.")
         self.checks = read_only_table(CHECK_COLUMNS)
         self.checks.setWordWrap(False)
         self.checks.setToolTip("Double-click one to show the switch on the map.")
@@ -93,23 +101,26 @@ class VlanPanel(QWidget):
         self.checks.customContextMenuRequested.connect(self.show_checks_menu)
         self.set_map(None)
 
-    def set_map(self, network_map):
+    def set_map(self, network_map, records=None):
+        """records: the VLANs' recorded gateways (netmap.vlans.GatewayRecords), or None for none."""
         self.network_map = network_map
-        self.items = vlans.map_vlans(network_map) if network_map is not None else []
+        self.items = vlans.map_vlans(network_map, records) if network_map is not None else []
         self.findings = vlans.check_map(network_map) if network_map is not None else []
         devices = network_map.devices if network_map is not None else {}
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(self.items))
         for row, item in enumerate(self.items):
-            gateways = ", ".join(f"{gateway.address}/{gateway.prefix} on {devices[gateway.device].label}"
-                                 + (" (guessed from its name)" if gateway.guessed else "")
-                                 for gateway in item.gateways if gateway.device in devices)
+            label = (lambda key: devices[key].label if key in devices else key)
+            gateways = ", ".join(vlans.gateway_text(gateway, label) for gateway in item.gateways)
+            interfaces = ", ".join(f"{interface.address}/{interface.prefix} on {devices[interface.device].label}"
+                                   + (" (guessed from its name)" if interface.guessed else "")
+                                   for interface in item.interfaces if interface.device in devices)
             names = item.name + (f" (+{len(item.names) - 1} other name{'s' if len(item.names) > 2 else ''})"
                                  if len(item.names) > 1 else "")
             values = [(domain_text(item.domain), None), (str(item.vlan), item.vlan), (names, None),
                       (str(len(item.switches)), len(item.switches)), (str(len(item.access_ports)),
                                                                       len(item.access_ports)),
-                      (str(len(item.trunk_ports)), len(item.trunk_ports)), (gateways, None),
+                      (str(len(item.trunk_ports)), len(item.trunk_ports)), (gateways, None), (interfaces, None),
                       (str(item.hosts), item.hosts)]
             for column, (text, sort_key) in enumerate(values):
                 self.table.setItem(row, column, SortableTableItem(text, sort_key, item if column == 0 else None))

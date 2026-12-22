@@ -230,7 +230,7 @@ def test_older_server_without_vlans(server, tmp_path):
 
 def test_compare_with_map_and_apply(local):
     from nomad.ipam.vlan_compare import ADD, LINK, MISSING, RENAME, apply_vlan_changes, compare_with_map
-    from nomad.netmap.vlans import Gateway, MapVlan
+    from nomad.netmap.vlans import MapVlan, VlanInterface
     network = local.add_network("Site")
     local.add_subnet(network.id, "10.10.0.0/24", "Users")
     vlans = VlanStore(local)
@@ -240,9 +240,9 @@ def test_compare_with_map_and_apply(local):
     vlans.set_vlan(domain.id, 50, "OLD")
     vlans.set_vlan(domain.id, 60, "GONE")
     vlans.delete_vlan(domain.id, 60)
-    found = [MapVlan(10, "CORP", {"USERS": ["sw1"]}, ["sw1"], gateways=[Gateway("sw1", "10.10.0.1", 24, "Vlan10")]),
+    found = [MapVlan(10, "CORP", {"USERS": ["sw1"]}, ["sw1"], interfaces=[VlanInterface("sw1", "10.10.0.1", 24, "Vlan10")]),
              MapVlan(20, "CORP", {"VOICE": ["sw1"]}, ["sw1"]),
-             MapVlan(30, "CORP", {"PRINTERS": ["sw1"]}, ["sw1"], gateways=[Gateway("sw1", "10.30.0.1", 24, "Vlan30")]),
+             MapVlan(30, "CORP", {"PRINTERS": ["sw1"]}, ["sw1"], interfaces=[VlanInterface("sw1", "10.30.0.1", 24, "Vlan30")]),
              MapVlan(60, "CORP", {"GONE": ["sw1"]}, ["sw1"])]
     changes = compare_with_map(vlans, local, domain, found)
     summary = [(change.action, change.vlan, change.chosen) for change in changes]
@@ -260,18 +260,18 @@ def test_map_interfaces_link_the_ipam_subnet_holding_them(local):
     """A VLAN interface links the most specific IPAM subnet holding its address, whatever either's mask; a domain
     with no network gets the one holding most of them suggested."""
     from nomad.ipam.vlan_compare import LINK, compare_with_map
-    from nomad.ipam.vlans import network_for_gateways
-    from nomad.netmap.vlans import Gateway, MapVlan
+    from nomad.ipam.vlans import network_for_interfaces
+    from nomad.netmap.vlans import MapVlan, VlanInterface
     other = local.add_network("Elsewhere")
     local.add_subnet(other.id, "192.168.9.0/24", "Other")
     network = local.add_network("Site")
     local.add_subnet(network.id, "172.28.0.0/16", "Vlan 6")
     local.add_subnet(network.id, "10.0.2.0/24", "MGMT", "10.0.2.1")
-    found = [MapVlan(6, "", {"SIX": ["sw"]}, ["sw"], gateways=[Gateway("sw", "172.28.101.1", 24, "Vl6")]),
-             MapVlan(102, "", {"MGMT": ["sw"]}, ["sw"], gateways=[Gateway("sw", "10.0.2.2", 24, "Vl102"),
-                                                                  Gateway("r1", "10.0.2.3", 24, "Gi0/0.102")])]
-    gateways = [gateway for item in found for gateway in item.gateways]
-    assert network_for_gateways(local, gateways).id == network.id
+    found = [MapVlan(6, "", {"SIX": ["sw"]}, ["sw"], interfaces=[VlanInterface("sw", "172.28.101.1", 24, "Vl6")]),
+             MapVlan(102, "", {"MGMT": ["sw"]}, ["sw"], interfaces=[VlanInterface("sw", "10.0.2.2", 24, "Vl102"),
+                                                                  VlanInterface("r1", "10.0.2.3", 24, "Gi0/0.102")])]
+    interfaces = [interface for item in found for interface in item.interfaces]
+    assert network_for_interfaces(local, interfaces).id == network.id
     vlans = VlanStore(local)
     domain = vlans.add_domain("Lab")  # No network: nothing can be linked, and the notes say why
     changes = compare_with_map(vlans, local, domain, found)

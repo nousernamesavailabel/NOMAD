@@ -173,6 +173,41 @@ def map_page(app, tmp_path, monkeypatch):
     tab.shutdown()
 
 
+def test_map_vlans_gateway_is_only_the_one_recorded(map_page, monkeypatch):
+    """sw1's Vlan10 addresses are VLAN interfaces, not VLAN 10's gateway, until IPAM records one of them as it."""
+    from nomad.ui.netmap_vlans import GATEWAY_COLUMN, INTERFACES_COLUMN
+    tab = map_page
+    tab.on_crawled(crawl(two_switches()))
+    table = tab.vlan_panel.table
+    row = next(row for row in range(table.rowCount()) if table.item(row, 1).text() == "10")
+    assert table.item(row, GATEWAY_COLUMN).text() == ""
+    assert "10.10.0.1/24 on sw1" in table.item(row, INTERFACES_COLUMN).text()
+    tab.highlight_vlan(10, "CORP")
+    assert "gateway" not in tab.vlan_label.text()
+
+    monkeypatch.setattr(tab, "gateway_records",
+                        lambda: map_vlans.GatewayRecords([("CORP", 10, "10.10.0.1", "10.10.0.0/24")]))
+    tab.gateways_changed()  # As when the VLAN list or IPAM changes
+    row = next(row for row in range(table.rowCount()) if table.item(row, 1).text() == "10")
+    assert table.item(row, GATEWAY_COLUMN).text() == "10.10.0.1/24 on sw1 Vlan10"
+    assert "gateway 10.10.0.1/24" in tab.vlan_label.text()
+    monkeypatch.setattr(tab, "gateway_records",
+                        lambda: map_vlans.GatewayRecords([("CORP", 10, "10.10.0.254", "10.10.0.0/24")]))
+    tab.gateways_changed()
+    row = next(row for row in range(table.rowCount()) if table.item(row, 1).text() == "10")
+    assert table.item(row, GATEWAY_COLUMN).text() == "10.10.0.254/24 (on no device on the map)"
+
+
+def test_dashboard_vlan_overlay_says_only_the_recorded_gateway():
+    from nomad.dashboard.map_overlays import vlan_highlight
+    network_map = crawl(two_switches())
+    assert not any(part.startswith("gateway") for part in vlan_highlight(network_map, "10|CORP").summary)
+    records = map_vlans.GatewayRecords([("CORP", 10, "10.10.0.1", "10.10.0.0/24")])
+    overlay = vlan_highlight(network_map, "10|CORP", records)
+    assert "gateway 10.10.0.1/24" in overlay.summary
+    assert "gateway" in overlay.devices["sw1"].note
+
+
 def test_map_vlans_tab_and_highlight(map_page):
     tab = map_page
     tab.on_crawled(crawl(two_switches()))

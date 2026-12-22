@@ -12,7 +12,7 @@ from ..ipam.roles import NOT_IN_VLANS
 from ..ipam.store import IpamError, VlanDomain
 from ..ipam.vlan_compare import ACTION_LABELS, ADD, LINK, MISSING, RENAME, apply_vlan_changes, compare_with_map
 from ..ipam.vlans import ACTIVE, MAX_VLAN, STATUSES, check_number, holding_subnet, name_problem, \
-    network_for_gateways, range_for, suggested_links
+    network_for_interfaces, range_for, suggested_links
 from ..netmap import vlans as map_vlans
 from .common import set_hint
 from .ipam_dialogs import FieldsEditor, _EditDialog
@@ -507,8 +507,8 @@ class MapImportDialog(QDialog):
         if needs_network:  # Suggest the network holding most of the VLAN interfaces found
             self.new_network.blockSignals(True)
             fill_network_combo(self.new_network, source.ipam)
-            gateways = [gateway for item in self.found_here() for gateway in item.gateways]
-            suggested = network_for_gateways(source.ipam, gateways)
+            interfaces = [interface for item in self.found_here() for interface in item.interfaces]
+            suggested = network_for_interfaces(source.ipam, interfaces)
             if suggested is not None:
                 self.new_network.setCurrentIndex(max(self.new_network.findData(suggested.id), 0))
             self.new_network.blockSignals(False)

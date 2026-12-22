@@ -62,14 +62,15 @@ def choices(network_map):
             "color_by": [{"value": value, "text": text} for value, text in overlays.COLOR_BY]}
 
 
-def vlan_highlight(network_map, text):
+def vlan_highlight(network_map, text, records=None):
     """Highlight VLAN as an Overlay: what carries the VLAN stays bright (devices keep their own colors), links colored
-    by how they carry it, the rest fades. text: "10", or "10|domain" for one VTP domain."""
+    by how they carry it, the rest fades. text: "10", or "10|domain" for one VTP domain. records: the VLANs'
+    recorded gateways (netmap.vlans.GatewayRecords), or None: then it has none."""
     number, _, domain = str(text).partition("|")
     vlan = int(number)
     domain = domain if "|" in str(text) else None
-    focus = vlan_info.focus(network_map, vlan, domain)
-    item = next((item for item in vlan_info.map_vlans(network_map)
+    focus = vlan_info.focus(network_map, vlan, domain, records)
+    item = next((item for item in vlan_info.map_vlans(network_map, records)
                  if item.vlan == vlan and (domain is None or item.domain == domain)), None)
     name = f" {item.name}" if item is not None and item.name else ""
     where = f" in {domain_text(domain)}" if domain is not None and vlan_info.domains(network_map)[1:] else ""
@@ -84,9 +85,9 @@ def vlan_highlight(network_map, text):
     kinds = list(focus.links.values())
     overlay.summary.append(f"{overlays.count_text(len(focus.devices), 'device')}, "
                            f"{overlays.count_text(len(kinds), 'link')} carrying it")
-    if item is not None and item.gateways:
-        overlay.summary.append("gateway " + ", ".join(f"{gateway.address}/{gateway.prefix}"
-                                                      for gateway in item.gateways[:3]))
+    if item is not None and item.gateways:  # Only a gateway recorded in IPAM (none: nothing said)
+        overlay.summary.append("gateway " + ", ".join(list(dict.fromkeys(f"{gateway.address}/{gateway.prefix}"
+                                                                         for gateway in item.gateways))[:3]))
     if vlan_info.ONE_END in kinds:
         overlay.summary.append(f"{overlays.count_text(kinds.count(vlan_info.ONE_END), 'trunk')} with it allowed at "
                                "one end only")
@@ -126,7 +127,7 @@ def build(snapshot, entry, kind, argument="", link=""):
     network_map = entry.network_map
     if kind == VLAN:
         try:
-            return vlan_highlight(network_map, argument)
+            return vlan_highlight(network_map, argument, entry.gateways)
         except ValueError:
             return None
     if kind == overlays.STP:

@@ -22,6 +22,7 @@ class MapEntry:
     name: str
     network_map: object  # NetworkMap
     network_id: str = ""  # The tribe IPAM network it's of ("" if none)
+    gateways: object = None  # netmap.vlans.GatewayRecords: its VLANs' gateways as the tribe records them, or None
 
 
 @dataclass
@@ -115,16 +116,24 @@ class TribeView:
         return self.data
 
     def build(self, **extra):
+        from ..ipam.vlans import VlanStore, gateway_records
         from ..netmap.watch_monitor import team_network_id
-        maps = []
+        copy = self.team.copy
+        maps, records = [], {}
         for item in self.maps.maps():
             try:
                 network_map, _ = self.maps.load(item["id"])
             except Exception as error:  # One unreadable map shouldn't take the rest away
                 log.warning("Couldn't read tribe map %s: %s", item.get("name"), error)
                 continue
-            maps.append(MapEntry(int(item["id"]), item["name"], network_map, team_network_id(network_map)))
-        copy = self.team.copy
+            network_id = team_network_id(network_map)
+            if network_id and network_id not in records:
+                try:
+                    records[network_id] = gateway_records(copy, VlanStore(copy), network_id)
+                except Exception as error:  # A copy from before VLANs: no gateways recorded
+                    log.debug("No recorded gateways for %s: %s", network_id, error)
+                    records[network_id] = None
+            maps.append(MapEntry(int(item["id"]), item["name"], network_map, network_id, records.get(network_id)))
         networks, subnets, sightings = [], [], {}
         for network in copy.networks():
             networks.append({"id": network.id, "name": network.name})

@@ -117,14 +117,30 @@ class TerminalView(QWidget):
                 font.setBold(bold)
                 font.setItalic(italic)
                 self.fonts[(bold, italic)] = font
-        metrics = QFontMetricsF(self.fonts[(False, False)])
-        self.cell_width = max(1.0, metrics.horizontalAdvance("M"))
-        self.cell_height = max(1.0, float(metrics.height()))
-        self.ascent = metrics.ascent()
+        self.measure_cells()
         self.update_grid()
         self.update()
 
+    def measure_cells(self):
+        """Cell size from the font as this widget draws it. Measured against the widget, not the default
+        screen: a point size turns into pixels by the DPI of the screen the window is on, and measuring at
+        another screen's DPI puts the cursor and every column off from the text on a high-resolution screen."""
+        metrics = QFontMetricsF(self.fonts[(False, False)], self)
+        self.cell_width = max(1.0, metrics.horizontalAdvance("M"))
+        self.cell_height = max(1.0, float(metrics.height()))
+        self.ascent = metrics.ascent()
+        self.measured_dpi = (self.logicalDpiX(), self.logicalDpiY())
+
+    def check_dpi(self):
+        """Measure again if the window moved to a screen with another DPI, or Windows scaling changed.
+        True if it did."""
+        if (self.logicalDpiX(), self.logicalDpiY()) == self.measured_dpi:
+            return False
+        self.measure_cells()
+        return True
+
     def update_grid(self):
+        self.check_dpi()
         # Before the widget is shown it has no real size yet; sizing the terminal to that would wrap everything
         if not self.isVisible() or self.width() < self.cell_width * 10 or self.height() < self.cell_height * 2:
             return
@@ -192,6 +208,8 @@ class TerminalView(QWidget):
         return color
 
     def paintEvent(self, _event):
+        if self.check_dpi():
+            QTimer.singleShot(0, self.update_grid)  # Columns and rows change with the cells, but not mid-paint
         painter = QPainter(self)
         painter.fillRect(self.rect(), BACKGROUND)
         model = self.model
