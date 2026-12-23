@@ -20,6 +20,10 @@ from .vault import Vault, VaultLocked
 log = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT = 10
+# Seconds to wait for the device to accept or refuse a login. paramiko waits 30, but a device that checks with
+# TACACS+ or RADIUS (and falls back to its local users when that server is down) can take longer. Giving up early
+# breaks the login: the device still answers, and the next attempt is a protocol error that makes it hang up.
+AUTH_TIMEOUT = 120
 PASSWORD_TRIES = 3
 REFUSED_PROMPT = "That didn't work."  # How the password prompt starts when it's asked again after a refusal
 READ_SIZE = 65536
@@ -304,6 +308,7 @@ class SshTransport(Transport):
         try:
             self.transport = CompatibleTransport(sock)
             self.transport.banner_timeout = 15
+            self.transport.auth_timeout = AUTH_TIMEOUT
             self.transport.start_client(timeout=20)
         except paramiko.SSHException as error:
             sock.close()
@@ -398,15 +403,28 @@ class SshTransport(Transport):
                 self.password = password
                 return True
             return False
-        except paramiko.AuthenticationException:
+        except paramiko.AuthenticationException as error:
+            if self.transport.is_authenticated():  # The device said yes just as the wait ran out
+                self.password = password
+                return True
             if not self.transport.is_active():
                 self.disconnected_during_login()
+            if "timeout" in str(error).lower():
+                self.login_timed_out()
             return False
         except (paramiko.SSHException, EOFError, OSError) as error:
             if not self.transport.is_active():
                 self.disconnected_during_login()
             self.close()
             raise ConnectionFailed(f"Login failed: {error}") from None
+
+    def login_timed_out(self):
+        """No answer to the password in AUTH_TIMEOUT seconds. Asking again can't work (the device is still checking the
+        first one and hangs up on a second), so stop and say why."""
+        self.close()
+        raise ConnectionFailed(f"{self.session.host} didn't say whether the password was right within {AUTH_TIMEOUT} "
+                               "seconds, so NOMAD stopped waiting. The server it checks logins with (TACACS+ or "
+                               "RADIUS) may be down or slow to answer.")
 
     def disconnected_during_login(self):
         """A dropped connection isn't a wrong password: say what actually happened."""
@@ -460,8 +478,10 @@ class SshTransport(Transport):
         try:
             self.transport.auth_publickey(username, key)
             return self.transport.is_authenticated()
-        except paramiko.AuthenticationException:
-            return False
+        except paramiko.AuthenticationException as error:
+            if "timeout" in str(error).lower() and not self.transport.is_authenticated():
+                self.login_timed_out()
+            return self.transport.is_authenticated()
 
     def try_agent(self, username):
         try:

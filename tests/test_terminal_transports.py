@@ -9,6 +9,7 @@ from nomad.terminal.hostkeys import MATCH, KnownHosts
 from nomad.terminal.legacy_ssh import LegacyRSAKey
 from nomad.terminal.sessions import AUTH_KEY, RAW, SERIAL, SSH, TELNET, Session
 from nomad.terminal.telnet import DO, IAC, NAWS, SB, SE, WILL
+from nomad.terminal import transports
 from nomad.terminal.transports import Cancelled, ConnectionFailed, Prompter, RawTransport, SerialTransport, \
     SshTransport, TelnetTransport, make_transport
 
@@ -417,3 +418,37 @@ def test_ssh_device_hanging_up_before_login_does_not_hang(tmp_path, host_key, mo
     with pytest.raises(ConnectionFailed, match="closed the connection"):
         transport.connect()
     assert time.monotonic() - started < 10  # paramiko's own version would have waited forever
+
+
+class SlowAaaServer(FakeServer):
+    """Like a device whose TACACS+ or RADIUS server is down: it answers the password, but only after a while."""
+
+    def __init__(self, delay, **kwargs):
+        super().__init__(**kwargs)
+        self.delay = delay
+
+    def check_auth_password(self, username, password):
+        import time
+        time.sleep(self.delay)
+        return super().check_auth_password(username, password)
+
+
+def test_ssh_waits_for_a_slow_login(tmp_path, host_key):
+    port = run_ssh_server(host_key, SlowAaaServer(2))
+    prompter = ScriptedPrompter(secrets=[("secret", False)])
+    transport = SshTransport(Session("aaa", SSH, "127.0.0.1", port, username="admin"), prompter,
+                             known_hosts=KnownHosts(str(tmp_path / "known_hosts")))
+    transport.connect()
+    assert transport.transport.auth_timeout == transports.AUTH_TIMEOUT > 30  # paramiko's own 30 s is too short
+    transport.close()
+
+
+def test_ssh_login_with_no_answer_stops_without_asking_again(tmp_path, host_key, monkeypatch):
+    monkeypatch.setattr(transports, "AUTH_TIMEOUT", 1)
+    port = run_ssh_server(host_key, SlowAaaServer(3))
+    prompter = ScriptedPrompter(secrets=[("secret", False), ("secret", False)])
+    transport = SshTransport(Session("aaa", SSH, "127.0.0.1", port, username="admin"), prompter,
+                             known_hosts=KnownHosts(str(tmp_path / "known_hosts")))
+    with pytest.raises(ConnectionFailed, match="didn't say whether the password was right within 1 seconds"):
+        transport.connect()
+    assert [kind for kind, *_ in prompter.asked].count("secret") == 1  # A second try would only make it hang up

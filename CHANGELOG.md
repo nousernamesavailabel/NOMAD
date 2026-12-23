@@ -6,6 +6,11 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.24.4] - 2026-12-23
+
+### Fixed
+- **SSH logins to devices that are slow to check the password now work.** A device that checks logins with TACACS+ or RADIUS can take 20 to 35 seconds to answer when that server is slow or down and it falls back to its local users. NOMAD (through paramiko) stopped waiting after 30 seconds and took that as a wrong password, so it asked for the password again. The device's late "yes" came in meanwhile, and the second try was then a protocol error: the device hung up ("Out of context message type 50" in the log), so the login failed although PuTTY, which waits, got in. NOMAD now waits up to 2 minutes for the answer. If none comes, it stops and says the device didn't answer the login, instead of asking for the password again, and an answer that comes just as the wait runs out still counts. This covers the terminal, the SCP page, config pulls and MAC Finder's SSH lookups (`transports.AUTH_TIMEOUT`, `SshTransport.login_timed_out`).
+
 ## [2.24.3] - 2026-12-23
 
 ### Fixed

@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.24.4] - 2026-12-23
+
+- **Fixed:** SSH logins to devices that take more than 30 seconds to check the password (TACACS+ or RADIUS slow or down) no longer fail. NOMAD now waits up to 2 minutes, like PuTTY does.
+
 ## [2.24.3] - 2026-12-23
 
 - **Fixed:** On a second monitor with different Windows scaling, right-click menus on the Network Map now open at the pointer instead of away from it.
