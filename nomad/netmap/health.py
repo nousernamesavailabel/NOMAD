@@ -25,6 +25,10 @@ plugged into its far end, or the far end shut) or its laser off (the port shut d
 
 How bad something is: CPU and memory against CPU_LIMITS and MEMORY_LIMITS; temperatures, fans, power supplies and
 transceivers by what the device itself says (ENVMON's state, a sensor's status, CISCO-ENTITY-SENSOR-MIB's thresholds).
+A CISCO-ENTITY-SENSOR-MIB threshold is judged by the device's own verdict on it (entSensorThresholdEvaluation, read
+with the values), and only by comparing the value with it when the device doesn't give one. Some devices give a
+threshold's relation turned around (a switch's "warning at or under 105 °C"): settled_limits puts those right, and
+the device's verdict on one of them isn't trusted (it was worked out with the wrong relation).
 A device's health is its worst.
 
 The parsers take the (oid, Value) pairs a walk returns, like collect's, so they're tested without a network. Qt-free:
@@ -97,12 +101,18 @@ SENSOR_UNITS = {CELSIUS: "°C", RPM: "RPM", WATTS: "W"}
 SENSOR_STATUS_STATES = {1: OK, 2: UNKNOWN, 3: CRITICAL}  # ok, unavailable, nonoperational
 # CISCO-ENTITY-SENSOR-MIB entSensorThresholdEntry (index entPhysicalIndex, entSensorThresholdIndex)
 THRESHOLD_ENTRY = "1.3.6.1.4.1.9.9.91.1.2.1.1"
-THRESHOLD_SEVERITY, THRESHOLD_RELATION, THRESHOLD_VALUE = 2, 3, 4
+THRESHOLD_SEVERITY, THRESHOLD_RELATION, THRESHOLD_VALUE, THRESHOLD_EVALUATION = 2, 3, 4, 5
+TRUTH_VALUES = {1: True, 2: False}  # entSensorThresholdEvaluation: is the threshold crossed now
 SEVERITY_STATES = {10: WARNING, 20: CRITICAL, 30: CRITICAL}  # minor, major, critical (other: none)
 RELATIONS = {1: lambda value, limit: value < limit, 2: lambda value, limit: value <= limit,
              3: lambda value, limit: value > limit, 4: lambda value, limit: value >= limit,
              5: lambda value, limit: value == limit, 6: lambda value, limit: value != limit}
 RELATION_TEXT = {1: "under", 2: "at or under", 3: "over", 4: "at or over", 5: "at", 6: "not at"}
+LOW_RELATIONS, HIGH_RELATIONS = (1, 2), (3, 4)
+TURNED_AROUND = {1: 3, 2: 4}  # A low-side relation the device gave for a high-side limit
+# A temperature limit this hot or more is a high-side one, whatever relation the device gives it: no device warns of
+# being cool at this
+LOWEST_HIGH_TEMPERATURE = 50.0
 # HOST-RESOURCES-MIB
 HR_PROCESSOR_LOAD = "1.3.6.1.2.1.25.3.3.1.2"  # hrProcessorLoad (index hrDeviceIndex): % over the last minute
 HR_DEVICE_DESCR = "1.3.6.1.2.1.25.3.2.1.3"
@@ -637,10 +647,58 @@ def unit_text(value, unit):
     return f"{value:.0f} {unit}" if unit != "°C" else f"{value:g} °C"
 
 
-def entity_sensors(types, rows, entry, names=None, thresholds=None):
+@dataclass(frozen=True)
+class Limit:
+    """One of a sensor's CISCO-ENTITY-SENSOR-MIB thresholds: WARNING or CRITICAL, its relation (RELATIONS), its raw
+    value (the sensor's scale and precision), its entSensorThresholdIndex, and whether settled_limits turned its
+    relation around."""
+    severity: str
+    relation: int
+    value: int
+    number: int = 0
+    turned: bool = False
+
+
+def settled_limits(limits, kind_type, scale, precision):
+    """These [Limit] with any relation the device gave turned around put right: a low-side limit above every one of
+    the sensor's high-side limits, or a temperature's low-side limit of LOWEST_HIGH_TEMPERATURE °C or more, is a
+    high-side one."""
+    limits = [limit for limit in limits or [] if limit.relation in RELATIONS and limit.severity in PROBLEMS]
+    highs = [limit.value for limit in limits if limit.relation in HIGH_RELATIONS]
+    found = []
+    for limit in limits:
+        if limit.relation in LOW_RELATIONS and (
+                (highs and limit.value > max(highs))
+                or (kind_type == CELSIUS
+                    and sensor_value(limit.value, scale, precision) >= LOWEST_HIGH_TEMPERATURE)):
+            limit = Limit(limit.severity, TURNED_AROUND[limit.relation], limit.value, limit.number, True)
+        found.append(limit)
+    return found
+
+
+def limit_crossed(raw, limit, index, verdicts):
+    """Whether a sensor's raw value is past this Limit of it: the device's own verdict (verdicts {(entPhysicalIndex,
+    entSensorThresholdIndex): crossed}) when it gives one and the relation wasn't turned around, else by comparing."""
+    verdict = (verdicts or {}).get((index, limit.number))
+    if verdict is not None and not limit.turned:
+        return verdict
+    return RELATIONS[limit.relation](raw, limit.value)
+
+
+def threshold_verdicts(rows):
+    """{(entPhysicalIndex, entSensorThresholdIndex): crossed} from entSensorThresholdEvaluation's rows."""
+    found = {}
+    for index, row in columns(rows, THRESHOLD_ENTRY).items():
+        verdict = TRUTH_VALUES.get(_number(row.get(THRESHOLD_EVALUATION)))
+        if len(index) == 2 and verdict is not None:
+            found[index] = verdict
+    return found
+
+
+def entity_sensors(types, rows, entry, names=None, thresholds=None, verdicts=None):
     """[Sensor] from ENTITY-SENSOR-MIB's (or CISCO-ENTITY-SENSOR-MIB's) table: types {index: type} (sensor_types),
-    rows its other columns for those, names {index: entPhysicalName}, thresholds {index: [(severity state,
-    relation, raw value)]} (CISCO-ENTITY-SENSOR-MIB's). A transceiver's sensors are left out."""
+    rows its other columns for those, names {index: entPhysicalName}, thresholds {index: [Limit]} and verdicts (as
+    limit_crossed's) CISCO-ENTITY-SENSOR-MIB's. A transceiver's sensors are left out."""
     names, thresholds = names or {}, thresholds or {}
     table = columns(rows, entry)
     found = []
@@ -663,12 +721,11 @@ def entity_sensors(types, rows, entry, names=None, thresholds=None):
         elif state == UNKNOWN:
             sensor.note = "unavailable"
         limits, crossed = [], []
-        for severity, relation, limit in thresholds.get(index, []):
-            if relation not in RELATIONS or severity not in PROBLEMS:
-                continue
-            shown = sensor_value(limit, scale, precision)
+        for limit in settled_limits(thresholds.get(index), kind_type, scale, precision):
+            severity, relation = limit.severity, limit.relation
+            shown = sensor_value(limit.value, scale, precision)
             limits.append(f"{STATE_TEXT[severity].lower()} {RELATION_TEXT[relation]} {unit_text(shown, unit)}")
-            if raw is not None and state == OK and RELATIONS[relation](raw, limit):
+            if raw is not None and state == OK and limit_crossed(raw, limit, index, verdicts):
                 crossed.append((STATE_ORDER[severity], severity, f"{RELATION_TEXT[relation]} {unit_text(shown, unit)}"))
         if crossed:
             _, sensor.state, sensor.note = max(crossed)  # The worst limit it's past
@@ -679,7 +736,7 @@ def entity_sensors(types, rows, entry, names=None, thresholds=None):
 
 
 def sensor_thresholds(rows):
-    """{entPhysicalIndex: [(WARNING or CRITICAL, relation, raw value)]} from entSensorThresholdTable's rows."""
+    """{entPhysicalIndex: [Limit]} from entSensorThresholdTable's rows."""
     found = {}
     for index, row in sorted(columns(rows, THRESHOLD_ENTRY).items()):
         if len(index) != 2:
@@ -688,7 +745,7 @@ def sensor_thresholds(rows):
         relation, value = _number(row.get(THRESHOLD_RELATION)), _number(row.get(THRESHOLD_VALUE))
         if severity is None or relation is None or value is None:
             continue
-        found.setdefault(index[0], []).append((severity, relation, value))
+        found.setdefault(index[0], []).append(Limit(severity, relation, value, index[1]))
     return found
 
 
@@ -722,9 +779,9 @@ def is_optic(kind_type, name):
     return kind_type in OPTIC_TYPES and bool(TRANSCEIVER.search(name)) and optic_measure(kind_type, name) is not None
 
 
-def optic_reading(measure, kind_type, raw, scale, precision, status, limits):
-    """An OpticValue from a sensor's raw value, scale, precision and status, and its thresholds [(WARNING or CRITICAL,
-    relation, raw value)]."""
+def optic_reading(measure, kind_type, raw, scale, precision, status, limits, index=None, verdicts=None):
+    """An OpticValue from a sensor's raw value, scale, precision and status, its thresholds [Limit], and the device's
+    verdicts on them (as limit_crossed's, index its entPhysicalIndex)."""
     def convert(number_):
         value = sensor_value(number_, scale, precision)
         if kind_type == AMPERES:
@@ -742,14 +799,13 @@ def optic_reading(measure, kind_type, raw, scale, precision, status, limits):
         found.state, found.why = CRITICAL, "not working"
     low, high = [None, None], [None, None]
     crossed = None
-    for severity, relation, limit in limits or []:
-        if relation not in RELATIONS or severity not in PROBLEMS:
-            continue
-        shown = round(convert(limit), 2)
-        side = low if relation in (1, 2) else high if relation in (3, 4) else None
+    for limit in settled_limits(limits, kind_type, scale, precision):
+        severity, relation = limit.severity, limit.relation
+        shown = round(convert(limit.value), 2)
+        side = low if relation in LOW_RELATIONS else high if relation in HIGH_RELATIONS else None
         if side is not None and side[severity == CRITICAL] is None:
             side[severity == CRITICAL] = shown
-        if status == OK and RELATIONS[relation](raw, limit):
+        if status == OK and limit_crossed(raw, limit, index, verdicts):
             if crossed is None or STATE_ORDER[severity] > STATE_ORDER[crossed[0]]:
                 crossed = (severity, f"{RELATION_TEXT[relation]} {optic_text(shown, measure)}")
     found.low, found.high = tuple(low), tuple(high)
@@ -770,9 +826,9 @@ def settle_dark(optic):
                 value.state, value.why = ABSENT, LASER_OFF
 
 
-def transceivers(types, rows, entry, names=None, thresholds=None):
+def transceivers(types, rows, entry, names=None, thresholds=None, verdicts=None):
     """[Transceiver] from ENTITY-SENSOR-MIB's (or CISCO-ENTITY-SENSOR-MIB's) table: types {index: type} of the
-    transceivers' sensors, rows its columns for those, names {index: entPhysicalName}, thresholds as
+    transceivers' sensors, rows its columns for those, names {index: entPhysicalName}, thresholds and verdicts as
     entity_sensors'."""
     names, thresholds = names or {}, thresholds or {}
     table = columns(rows, entry)
@@ -790,7 +846,7 @@ def transceivers(types, rows, entry, names=None, thresholds=None):
         status = SENSOR_STATUS_STATES.get(_number(row.get(SENSOR_STATUS)), UNKNOWN)
         optic.values[measure] = optic_reading(measure, kind_type, _number(row.get(SENSOR_VALUE)),
                                               _number(row.get(SENSOR_SCALE)), _number(row.get(SENSOR_PRECISION)),
-                                              status, thresholds.get(index))
+                                              status, thresholds.get(index), index, verdicts)
     for optic in found.values():
         settle_dark(optic)
     return sorted(found.values(), key=lambda optic: natural_key(optic.label))
@@ -1055,20 +1111,24 @@ def read_device(client, cache, clock=time.time, cpu_limits=CPU_LIMITS, memory_li
             if not kept:
                 return False
             scales = cache.scales.get(source) or {}
+            limits = cache.thresholds if source == CISCO_SENSORS else {}
+            # The device's verdict on each threshold, asked with the values (it changes as they do)
+            asked_verdicts = [parse_oid(f"{THRESHOLD_ENTRY}.{THRESHOLD_EVALUATION}.{index}.{limit.number}")
+                              for index in kept for limit in limits.get(index, [])]
             if all(index in scales for index in kept):  # Scale and precision don't change: only the rest is asked
                 rows = get(client, [parse_oid(f"{entry}.{column_}.{index}") for index in kept
-                                    for column_ in (SENSOR_VALUE, SENSOR_STATUS)])
+                                    for column_ in (SENSOR_VALUE, SENSOR_STATUS)] + asked_verdicts)
                 rows += scale_rows(entry, scales, kept)
             else:
                 rows = get(client, [parse_oid(f"{entry}.{column_}.{index}") for index in kept
-                                    for column_ in SENSOR_DETAILS])
+                                    for column_ in SENSOR_DETAILS] + asked_verdicts)
                 cache.scales[source] = {index[0]: (row[SENSOR_SCALE].value, row[SENSOR_PRECISION].value)
                                         for index, row in columns(rows, entry).items() if len(index) == 1
                                         and _number(row.get(SENSOR_SCALE)) is not None
                                         and _number(row.get(SENSOR_PRECISION)) is not None}
-            limits = cache.thresholds if source == CISCO_SENSORS else None
-            found = entity_sensors(box, rows, entry, names, limits)
-            found_optics = transceivers(ports, rows, entry, names, limits)
+            verdicts = threshold_verdicts(rows) if asked_verdicts else {}
+            found = entity_sensors(box, rows, entry, names, limits, verdicts)
+            found_optics = transceivers(ports, rows, entry, names, limits, verdicts)
             entity.extend(found)
             optics.extend(found_optics)
             return bool(found or found_optics)

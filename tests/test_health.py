@@ -357,3 +357,60 @@ def test_a_transceiver_s_port_description_and_neighbor_come_from_the_map():
     optic = health.Transceiver("Te1/1/1")
     assert health.optic_context(context, optic) == ("Uplink to core", "CORE Te1/0/5")
     assert health.optic_context(context, health.Transceiver("Te1/1/2")) == ("", "")
+
+
+def test_a_threshold_is_judged_by_the_device_s_own_verdict():
+    # Over 46 °C is the warning, yet the device says it's crossed at 41 °C: the device knows
+    device = cisco_switch(temperature=41)
+    device.set(health.THRESHOLD_ENTRY, health.THRESHOLD_EVALUATION, 1010, 1, number(1))
+    device.set(health.THRESHOLD_ENTRY, health.THRESHOLD_EVALUATION, 1010, 2, number(2))
+    inlet = {sensor.name: sensor for sensor in read(device).sensors}["Switch 1 - Inlet Temp Sensor"]
+    assert (inlet.state, inlet.note) == (WARNING, "over 46 °C")
+    # Past 46 °C, but the device says it isn't
+    device = cisco_switch(temperature=50)
+    device.set(health.THRESHOLD_ENTRY, health.THRESHOLD_EVALUATION, 1010, 1, number(2))
+    inlet = {sensor.name: sensor for sensor in read(device).sensors}["Switch 1 - Inlet Temp Sensor"]
+    assert inlet.state == OK
+    # The verdicts are asked on every read, with the values
+    network = FakeNetwork()
+    network.add("10.0.0.2", device)
+    cache = health.DeviceCache()
+    client = network.client("10.0.0.2", "public", 2)
+    health.read_device(client, cache, lambda: 1000.0)
+    asked = []
+    original = client.get
+    client.get = lambda oids: (asked.extend(tuple(oid) for oid in oids), original(oids))[1]
+    health.read_device(client, cache, lambda: 1060.0)
+    assert parse_oid(f"{health.THRESHOLD_ENTRY}.{health.THRESHOLD_EVALUATION}.1010.1") in asked
+
+
+def test_a_threshold_given_turned_around_is_put_right():
+    # A switch giving its 105 °C warning as "at or under": 38 °C isn't a warning, and the limit reads the right way
+    device = cisco_switch(temperature=38)
+    device.set(health.THRESHOLD_ENTRY, health.THRESHOLD_SEVERITY, 1010, 3, number(10))
+    device.set(health.THRESHOLD_ENTRY, health.THRESHOLD_RELATION, 1010, 3, number(2))
+    device.set(health.THRESHOLD_ENTRY, health.THRESHOLD_VALUE, 1010, 3, number(105))
+    # Its verdict on that one was worked out the wrong way round too: not trusted
+    device.set(health.THRESHOLD_ENTRY, health.THRESHOLD_EVALUATION, 1010, 3, number(1))
+    inlet = {sensor.name: sensor for sensor in read(device).sensors}["Switch 1 - Inlet Temp Sensor"]
+    assert (inlet.state, inlet.note) == (OK, "warning over 46 °C, critical over 56 °C, warning at or over 105 °C")
+    # Hot enough, it's a warning
+    device.set(health.CISCO_SENSOR_ENTRY, health.SENSOR_VALUE, 1010, number(106))
+    inlet = {sensor.name: sensor for sensor in read(device).sensors}["Switch 1 - Inlet Temp Sensor"]
+    assert inlet.state == CRITICAL  # Past 56 °C too: the worst
+    # A low-side limit above every high-side one (not a temperature): a high-side one
+    limits = [health.Limit(WARNING, 3, 10, 1), health.Limit(CRITICAL, 2, 40, 2), health.Limit(WARNING, 1, -111, 3)]
+    settled = health.settled_limits(limits, health.DBM, 9, 1)
+    assert [(limit.relation, limit.turned) for limit in settled] == [(3, False), (4, True), (1, False)]
+    # A cold-temperature limit stays low-side
+    assert health.settled_limits([health.Limit(WARNING, 1, 5, 1)], health.CELSIUS, 9, 0)[0].relation == 1
+
+
+def test_a_transceiver_threshold_given_turned_around_is_put_right():
+    device = cisco_switch()
+    # Te1/1/1's receive power: a "critical under 6.0 dBm" that's above its high-side limits
+    device.set(health.THRESHOLD_ENTRY, health.THRESHOLD_SEVERITY, 1016, 5, number(20))
+    device.set(health.THRESHOLD_ENTRY, health.THRESHOLD_RELATION, 1016, 5, number(1))
+    device.set(health.THRESHOLD_ENTRY, health.THRESHOLD_VALUE, 1016, 5, number(60))
+    rx = read(device).optics[0].values[health.OPT_RX]
+    assert rx.state == OK and rx.high == (1.0, 4.0)

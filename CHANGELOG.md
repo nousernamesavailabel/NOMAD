@@ -6,6 +6,11 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.24.2] - 2026-12-23
+
+### Fixed
+- **Hardware health no longer warns about a temperature for being under its limit.** A Cisco sensor's thresholds (CISCO-ENTITY-SENSOR-MIB) each come with a relation, and NOMAD compared the reading with each threshold as the device gave it. Some switches give a high limit with the relation turned around, so a switch at 38 °C showed a warning "at or under 105 °C". NOMAD now asks the device on every read for its own verdict on each threshold (entSensorThresholdEvaluation) and goes by that, comparing the reading itself only when the device gives no verdict. A relation that is plainly turned around is put right first: a low-side limit above every one of the sensor's high-side limits, or a temperature's low-side limit of 50 °C or more, is read as a high-side limit ("warning at or over 105 °C"), and the device's verdict on that one isn't trusted, as it was worked out the wrong way round. Transceiver thresholds are judged the same way, so the Hardware tab, its overlay, the Monitor log, the Map Watcher and the dashboard all follow (`health.Limit`, `settled_limits`, `limit_crossed`, `threshold_verdicts`).
+
 ## [2.24.1] - 2026-12-22
 
 ### Changed

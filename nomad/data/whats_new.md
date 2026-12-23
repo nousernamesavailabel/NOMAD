@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.24.2] - 2026-12-23
+
+- **Fixed:** The Hardware tab no longer warns about a temperature that's well under its limit (a switch at 38 °C warning "at or under 105 °C"). NOMAD now goes by the device's own verdict on each threshold, and puts right limits a device gives the wrong way round.
+
 ## [2.24.1] - 2026-12-22
 
 - **Changed:** A VLAN's gateway is now only the one IPAM records for a subnet the VLAN carries (on the VLANs page), never an address on an interface named Vlan301 or similar. A VLAN with none recorded has no gateway, and Carry VLAN no longer says anything about one. The map's VLANs tab shows the recorded Gateway and the VLAN Interfaces separately.
