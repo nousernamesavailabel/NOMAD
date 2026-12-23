@@ -6,6 +6,11 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.24.3] - 2026-12-23
+
+### Fixed
+- **Right-click menus on the Network Map open at the pointer on a second monitor.** With the map on a monitor whose Windows scaling differs from the main screen's, a right-click on a device, link, port box, group, mesh hub or the background opened its menu away from the pointer, further off the more right and down the click was. The map took the menu's place from the click event's own screen position, which is off on such a monitor, while the tables (whose menus opened in the right place) work theirs out from the widget. The map now does the same, and so do the IP address menus NOMAD adds to other right-click menus (`MapView.contextMenuEvent`, `ip_menu`).
+
 ## [2.24.2] - 2026-12-23
 
 ### Fixed

@@ -603,6 +603,31 @@ def test_shift_drag_selects_and_plain_drag_moves_the_view(tab, crawled, app):
     tab.hide()
 
 
+def test_right_click_menus_open_where_the_map_was_clicked(app, tab, crawled):
+    """The menu's place comes from the click on the map, not the event's screen position: on a second monitor
+    with other Windows scaling that is off, further the more right and down the click is."""
+    from PyQt5.QtGui import QContextMenuEvent
+    tab.on_crawled(crawled)
+    tab.show()
+    tab.tabs.setCurrentWidget(tab.view)
+    view = tab.view
+    for _ in range(3):
+        app.processEvents()
+    view.centerOn(view.items_by_key["core"])
+    core = view.mapFromScene(view.items_by_key["core"].sceneBoundingRect().center())
+    blank = QPoint(2, 2)
+    opened = []
+    view.context_requested.disconnect()  # The menus themselves would wait for a choice
+    view.background_context_requested.disconnect()
+    view.context_requested.connect(lambda key, where: opened.append((key, where)))
+    view.background_context_requested.connect(lambda scene_point, where: opened.append(("", where)))
+    for point in (core, blank):
+        wrong = view.viewport().mapToGlobal(point) * 2
+        QApplication.sendEvent(view.viewport(), QContextMenuEvent(QContextMenuEvent.Mouse, point, wrong))
+    assert opened == [("core", view.viewport().mapToGlobal(core)), ("", view.viewport().mapToGlobal(blank))]
+    tab.hide()
+
+
 def test_find_box_is_local_to_each_sub_tab(tab, crawled):
     tab.on_crawled(crawled)
     tab.tabs.setCurrentWidget(tab.hosts_table)

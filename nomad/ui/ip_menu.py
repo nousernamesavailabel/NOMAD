@@ -127,13 +127,15 @@ class IpContextMenus(QObject):
         self.pending = addresses
         self.delivering = True
         try:
-            forwarded = QContextMenuEvent(event.reason(), event.pos(), event.globalPos(), event.modifiers())
+            # From the widget, not the event's screen position: that is off on a second monitor with other scaling
+            where = widget.mapToGlobal(event.pos())
+            forwarded = QContextMenuEvent(event.reason(), event.pos(), where, event.modifiers())
             QApplication.sendEvent(widget, forwarded)
             if self.pending and not forwarded.isAccepted():
                 self.pending = []
                 menu = QMenu(widget)
                 self.add_to(menu, addresses)
-                menu.exec_(event.globalPos())
+                menu.exec_(where)
                 menu.deleteLater()
             event.accept()
         finally:

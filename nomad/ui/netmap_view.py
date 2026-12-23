@@ -2894,34 +2894,38 @@ class MapView(QGraphicsView):
             event.accept()
             return
         item = self.itemAt(event.pos())
+        # Where the menu opens, worked out from the click on the map as the tables do theirs. The event's own
+        # screen position is off on a second monitor with other Windows scaling, the further the more right and
+        # down the click is.
+        where = self.viewport().mapToGlobal(event.pos())
         if isinstance(item, MeshHubItem):
             self.mesh_context_requested.emit(item.mesh.key, [member.key for member in item.members
-                                                             if isinstance(member, NodeItem)], event.globalPos())
+                                                             if isinstance(member, NodeItem)], where)
             return
         if isinstance(item, LinkItem):
-            self.link_context_requested.emit(list(item.links), event.globalPos())
+            self.link_context_requested.emit(list(item.links), where)
             return
         if isinstance(item, HostPortItem):
             if not item.isSelected():
                 self.scene().clearSelection()
                 item.setSelected(True)
-            self.port_context_requested.emit(item.parentItem().key, item.port, event.globalPos())
+            self.port_context_requested.emit(item.parentItem().key, item.port, where)
             return
         if isinstance(item, GroupItem):
             if not item.isSelected():
                 self.scene().clearSelection()
                 item.setSelected(True)
-            self.group_context_requested.emit(item.key, event.globalPos())
+            self.group_context_requested.emit(item.key, where)
             return
         while item is not None and not isinstance(item, NodeItem):
             item = item.parentItem()
         if item is None:
-            self.background_context_requested.emit(self.mapToScene(event.pos()), event.globalPos())
+            self.background_context_requested.emit(self.mapToScene(event.pos()), where)
             return
         if not item.isSelected():  # Keep a selection of several when right-clicking one of them
             self.scene().clearSelection()
             item.setSelected(True)
-        self.context_requested.emit(item.key, event.globalPos())
+        self.context_requested.emit(item.key, where)
 
     # ----------------------------------------------------------------- Snapping
 

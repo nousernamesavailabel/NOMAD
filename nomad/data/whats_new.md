@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.24.3] - 2026-12-23
+
+- **Fixed:** On a second monitor with different Windows scaling, right-click menus on the Network Map now open at the pointer instead of away from it.
+
 ## [2.24.2] - 2026-12-23
 
 - **Fixed:** The Hardware tab no longer warns about a temperature that's well under its limit (a switch at 38 °C warning "at or under 105 °C"). NOMAD now goes by the device's own verdict on each threshold, and puts right limits a device gives the wrong way round.
