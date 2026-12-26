@@ -1024,6 +1024,7 @@ class NetworkMapTab(QWidget):
             settings.sync()
 
     def shutdown(self):
+        self.watcher_timer.stop()  # Or it fetches the Watcher's monitoring from the tribe after the page has gone
         if self.carry_dialog is not None:
             self.carry_dialog.session_sender.stop_waiting()
         self.monitor.shutdown()

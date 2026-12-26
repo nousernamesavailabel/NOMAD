@@ -111,3 +111,19 @@ def test_label_spinner_moves_the_text_over_while_it_turns(holder):
     assert not spinner.isHidden()  # The other is still going
     spinner.stop("two")
     assert spinner.isHidden() and label.contentsMargins().left() == before
+
+
+def test_a_task_that_ends_after_its_caller_has_gone_does_not_abort(app):
+    """NOMAD closing (or the test process ending) can free a task's signals while it still runs: reporting then is
+    skipped, as an error on the pool's thread would make PyQt abort the whole process."""
+    from PyQt5 import sip
+    from nomad.ui.common import _Task, _TaskSignals
+
+    def fails():
+        raise OSError("Can't reach the IPAM server")
+
+    for function in (fails, lambda: "done"):
+        signals = _TaskSignals()
+        task = _Task(function, signals)
+        sip.delete(signals)
+        task.run()  # Raised RuntimeError ("wrapped C/C++ object ... has been deleted") before

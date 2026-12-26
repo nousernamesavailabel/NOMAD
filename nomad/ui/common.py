@@ -298,9 +298,20 @@ class _Task(QRunnable):
             result = self.function()
         except Exception as error:  # Reported to the caller's error handler
             log.exception("Background task failed")
-            self.signals.failed.emit(error)
+            self.report("failed", error)
         else:
-            self.signals.succeeded.emit(result)
+            self.report("succeeded", result)
+
+    def report(self, signal, value):  # signal: "succeeded" or "failed"
+        """Say how the task went, unless nothing is left to tell (NOMAD closing, or a page gone, freed the signals
+        while it ran). An error raised here, on the pool's thread, would make PyQt abort the whole process."""
+        if sip.isdeleted(self.signals):
+            log.debug("A background task finished after its caller had gone")
+            return
+        try:
+            getattr(self.signals, signal).emit(value)
+        except RuntimeError as error:  # Freed between the check and the emit
+            log.debug("A background task finished after its caller had gone: %s", error)
 
 
 _running_signals = set()  # Keeps signal objects alive until their task finishes and Qt frees them

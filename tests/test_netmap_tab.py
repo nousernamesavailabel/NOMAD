@@ -51,6 +51,14 @@ def tab(app, tmp_path, monkeypatch):
     page.shutdown()
 
 
+def test_shutdown_stops_fetching_the_watchers_monitoring(tab, crawled):
+    """A page left open (as in a test) kept fetching from the tribe every few seconds after it was shut down."""
+    tab.on_crawled(crawled)
+    assert tab.watcher_timer.isActive()
+    tab.shutdown()
+    assert not tab.watcher_timer.isActive()
+
+
 def test_showing_a_map(tab, crawled, tmp_path):
     tab.on_crawled(crawled)
     items = tab.view.scene().items()

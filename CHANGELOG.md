@@ -15,6 +15,9 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
   - A web page writes the link, so it's read strictly: only telnet, an address or host name and a port. With `--open-url` on the command line, nothing else on it counts except the flags one copy of NOMAD passes the next, so text slipped into a link (such as `--map-watcher`) can't start something else (`console_links.parse_console_link`, `link_only_arguments`).
   - A tab is named `address:port` until the device shows a prompt, then takes the device's name from it (`R5` from `R5(config)#`, `PA-VM` from `admin@PA-VM>`). It sends no login commands, since a console may be booting or in config mode. Clicking a node whose console is already open goes to its tab, and reconnects it if it was disconnected (`SessionPage.open_console_link`, `SessionView.take_prompt_name`).
 
+### Fixed
+- **NOMAD can no longer abort while closing because a background task finished late.** A task still running when its caller had gone (NOMAD closing, or a page that had been shut down) tried to report back to signals Qt had already freed. The error that raised on the worker thread made PyQt abort the whole process. Now the report is skipped (`_Task.report`). The Network Map also stops its Map Watcher timer when it shuts down. Before, a map page that had been shut down kept fetching the Watcher's monitoring from the tribe every few seconds, which is how the test suite ended in that abort after every test had passed and stopped the build (`NetworkMapTab.shutdown`).
+
 ## [2.24.4] - 2026-12-23
 
 ### Fixed
