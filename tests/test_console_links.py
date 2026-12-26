@@ -4,14 +4,16 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import subprocess  # noqa: E402
 import threading  # noqa: E402
+import time  # noqa: E402
 import uuid  # noqa: E402
 
 import pytest  # noqa: E402
 from PyQt5.QtCore import pyqtSignal  # noqa: E402
 from PyQt5.QtWidgets import QApplication, QComboBox, QMainWindow, QStackedWidget  # noqa: E402
 
-from nomad import link_handler  # noqa: E402
+from nomad import link_handler, link_opener  # noqa: E402
 from nomad.link_handler import (TelnetLinks, before_owner, describe, is_ours, is_picker, our_command,  # noqa: E402
                                 program_of)
 from nomad.snapshot import NetworkSnapshot  # noqa: E402
@@ -22,7 +24,7 @@ from nomad.terminal.console_links import (OPEN_URL_FLAG, link_argument, link_onl
 from nomad.terminal.highlight import HighlightStore  # noqa: E402
 from nomad.terminal.login_commands import LOGIN_NONE  # noqa: E402
 from nomad.terminal.sessions import TELNET, SessionStore  # noqa: E402
-from nomad.ui.single_instance import InstanceServer, find_running_copy, send_link  # noqa: E402
+from nomad.ui.single_instance import InstanceServer, find_running_copy, send_link, server_name  # noqa: E402
 from nomad.ui.terminal_tab import TerminalTab  # noqa: E402
 from nomad.ui.terminal_view import CONNECTED, DISCONNECTED, SessionView  # noqa: E402
 
@@ -224,6 +226,118 @@ def test_commands():
                     '%l') == "Windows' Telnet"
     assert describe(source) == "NOMAD" and describe("") == "nothing"
     assert describe('C:\\WINDOWS\\system32\\OpenWith.exe "%1"') == "Windows' app picker"
+
+
+def test_a_packaged_nomad_has_its_link_opener_run():
+    """The opener starts at once, where NOMAD's exe unpacks itself first: it's told which NOMAD to start."""
+    command = our_command(frozen=True, executable="C:\\Apps\\NOMAD-2.25.1.exe",
+                          opener="C:\\Users\\me\\AppData\\Local\\NOMAD\\nomad-link.exe")
+    assert command == (f'"C:\\Users\\me\\AppData\\Local\\NOMAD\\nomad-link.exe" "C:\\Apps\\NOMAD-2.25.1.exe" '
+                       f'{OPEN_URL_FLAG} "%1"')
+    assert is_ours(command) and describe(command) == "NOMAD"
+    assert program_of(command).endswith("nomad-link.exe")  # Its icon is NOMAD's
+    # From source there's no opener to run
+    source = our_command(frozen=False, executable="C:\\nowhere\\python.exe", script="C:\\src\\main.py",
+                         opener="C:\\x\\nomad-link.exe")
+    assert "nomad-link" not in source
+
+
+def test_the_opener_is_copied_out_only_when_it_changed(tmp_path):
+    bundled = tmp_path / "bundle" / link_opener.OPENER_NAME
+    bundled.parent.mkdir()
+    bundled.write_bytes(b"opener 1")
+    folder = tmp_path / "local"
+    folder.mkdir()
+    target = link_opener.install_opener(bundled, folder)
+    assert target == folder / link_opener.OPENER_NAME and target.read_bytes() == b"opener 1"
+    before = target.stat().st_mtime_ns
+    time.sleep(0.02)
+    assert link_opener.install_opener(bundled, folder) == target and target.stat().st_mtime_ns == before
+    bundled.write_bytes(b"opener 2")  # A new version's
+    assert link_opener.install_opener(bundled, folder).read_bytes() == b"opener 2"
+    assert not (folder / (link_opener.OPENER_NAME + ".new")).exists()
+    assert link_opener.install_opener(None, folder) is None  # From source: none bundled
+
+
+@pytest.fixture(scope="module")
+def opener(tmp_path_factory):
+    """The real link opener, compiled (needs .NET Framework's C# compiler, as build.ps1 does)."""
+    if link_opener.find_compiler() is None:
+        pytest.skip("No C# compiler")
+    path = tmp_path_factory.mktemp("opener") / link_opener.OPENER_NAME
+    link_opener.compile_opener(path)
+    return path
+
+
+@pytest.fixture
+def account(monkeypatch):
+    """An account name of the tests' own, so the opener and the server meet on a pipe no real NOMAD uses. Its odd
+    characters must be made _ the same way on both sides."""
+    monkeypatch.setenv("USERDOMAIN", "TEST LAB")
+    monkeypatch.setenv("USERNAME", f"t\u00e9st {uuid.uuid4().hex[:12]}")
+    return server_name()
+
+
+def run_opener(app, opener, *arguments):
+    process = subprocess.Popen([str(opener), *arguments])
+    deadline = time.monotonic() + 20
+    while process.poll() is None and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.005)
+    for _ in range(20):
+        app.processEvents()
+    assert process.poll() is not None, "the opener didn't finish"
+    return process.returncode
+
+
+def test_the_opener_hands_the_link_to_the_open_nomad(app, opener, account, tmp_path):
+    server = InstanceServer("2.25.0", False)
+    shown = []
+    server.show_requested.connect(lambda: shown.append(True))
+    assert server.listen(account)
+    nomad = tmp_path / "never-started.cmd"  # Not run: NOMAD is open
+    try:
+        assert run_opener(app, opener, str(nomad), OPEN_URL_FLAG, "telnet://10.18.0.10:32769") == 0
+        assert server.take_links() == ["telnet://10.18.0.10:32769"] and shown
+    finally:
+        server.close()
+        server.deleteLater()
+
+
+def fake_nomad(tmp_path):
+    """A stand-in for NOMAD's exe that writes down what it was started with."""
+    said = tmp_path / "started with.txt"
+    nomad = tmp_path / "NOMAD-test.cmd"
+    nomad.write_text(f'@echo %*> "{said}"\r\n', encoding="ascii")
+    return nomad, said
+
+
+def wait_for(path):
+    deadline = time.monotonic() + 10
+    while not path.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    time.sleep(0.1)
+    return path.read_text(encoding="ascii", errors="replace").strip()
+
+
+def test_the_opener_starts_nomad_when_none_is_open(app, opener, account, tmp_path):
+    nomad, said = fake_nomad(tmp_path)
+    assert run_opener(app, opener, str(nomad), OPEN_URL_FLAG, "telnet://10.18.0.10:32769") == 0
+    assert wait_for(said) == f'{OPEN_URL_FLAG} "telnet://10.18.0.10:32769"'
+
+
+def test_an_odd_link_goes_to_a_new_nomad_not_down_the_pipe(app, opener, account, tmp_path):
+    """Spaces (or line breaks) can't be put on the pipe as one line: NOMAD gets it whole, and says what's wrong."""
+    server = InstanceServer("2.25.0", False)
+    assert server.listen(account)
+    nomad, said = fake_nomad(tmp_path)
+    try:
+        assert run_opener(app, opener, str(nomad), OPEN_URL_FLAG, "telnet://10.0.0.1:23 --map-watcher") == 0
+        assert wait_for(said) == f'{OPEN_URL_FLAG} "telnet://10.0.0.1:23 --map-watcher"'
+        assert server.take_links() == []
+    finally:
+        server.close()
+        server.deleteLater()
 
 
 @pytest.fixture

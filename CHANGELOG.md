@@ -6,6 +6,11 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.25.1] - 2026-12-25
+
+### Changed
+- **EVE-NG console clicks open their tab at once when NOMAD is open.** The packaged NOMAD is one exe that unpacks itself (seconds) before it runs, and a browser started it for every telnet:// link just to hand the link to the NOMAD already open. Telnet links now run a small opener instead (`nomad-link.exe`, about 50 KB, written in C# and compiled by `build.ps1` with the C# compiler .NET Framework puts on every Windows; `python -m nomad.link_opener`). It hands the link over the one-copy-per-account pipe as a second NOMAD would (`open <link>`, then `show`), in about 80 ms. With no NOMAD open, it starts NOMAD's exe with `--open-url` and the link, as before. It only puts a link on the pipe if it's a single line of plain ASCII starting `telnet://`. Any other link goes to a new NOMAD, which checks it and says what's wrong with it. The packaged NOMAD carries the opener and copies it to `%LOCALAPPDATA%\NOMAD` when it has the links and the copy there differs. The links' command becomes `"nomad-link.exe" "<NOMAD's exe>" --open-url "%1"`, still pointed at each new version's exe when it starts. From source, or with a build that has no opener, links run NOMAD as before (`link_opener.install_opener`, `link_handler.current_command`). If NOMAD's exe has moved and it isn't open, the opener says to start NOMAD once from where it is now.
+
 ## [2.25.0] - 2026-12-25
 
 ### Added

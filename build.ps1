@@ -28,12 +28,23 @@ if ($LASTEXITCODE -ne 0) { throw "Couldn't create the splash picture." }
 & $python -m nomad.version resource build\version.txt
 if ($LASTEXITCODE -ne 0) { throw "Couldn't create the version resource." }
 
+# The telnet link opener: what Windows runs for a telnet:// link (an EVE-NG console), so a click hands the link to the
+# NOMAD already open at once, without waiting for this exe to unpack. Built with the C# compiler every Windows has;
+# without it, links just run NOMAD's exe as before
+$extraData = @()
+& $python -m nomad.link_opener build\nomad-link.exe build\nomad.ico
+if ($LASTEXITCODE -eq 0) {
+    $extraData = @('--add-data', 'build\nomad-link.exe;.')
+} else {
+    Write-Warning "Couldn't build the telnet link opener: telnet links will run NOMAD's exe, which unpacks first."
+}
+
 $exeName = & $python -m nomad.version exe-name
 if ($LASTEXITCODE -ne 0) { throw "Couldn't read the version." }
 
 # nomad\data holds the MAC vendor list, bundled so vendor lookups work offline. fido2 reads its public suffix list
 # (a data file) when it checks the security key request's site name. win32timezone and servicemanager
 # are loaded by pywin32 when the exe runs as the IPAM server service, where PyInstaller can't see them
-& $python -m PyInstaller --noconfirm --clean --onefile --noconsole --name $exeName --icon build\nomad.ico --splash build\splash.png --version-file build\version.txt --add-data "nomad\data;nomad\data" --collect-data fido2 --hidden-import win32timezone --hidden-import servicemanager Main.py
+& $python -m PyInstaller --noconfirm --clean --onefile --noconsole --name $exeName --icon build\nomad.ico --splash build\splash.png --version-file build\version.txt --add-data "nomad\data;nomad\data" --collect-data fido2 --hidden-import win32timezone --hidden-import servicemanager @extraData Main.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed." }
 Write-Host "Built dist\$exeName.exe"

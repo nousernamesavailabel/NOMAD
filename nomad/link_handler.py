@@ -19,6 +19,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from .link_opener import install_opener
 from .terminal.console_links import OPEN_URL_FLAG
 
 try:
@@ -33,10 +34,14 @@ APP_KEY = "NOMAD"  # Under base: NOMAD's own key, which also holds its Qt settin
 PREVIOUS_VALUE = "TelnetLinksPrevious"  # Under base\NOMAD: the command taken over ("" = none of the account's own)
 
 
-def our_command(frozen=None, executable=None, script=None):
-    """The command Windows runs for a telnet:// link: this NOMAD with --open-url and the link."""
+def our_command(frozen=None, executable=None, script=None, opener=None):
+    """The command Windows runs for a telnet:// link: this NOMAD with --open-url and the link. A packaged NOMAD with
+    its link opener (link_opener: it starts at once, where NOMAD's exe unpacks itself first) has the opener run, told
+    which NOMAD to start when none is open."""
     frozen = getattr(sys, "frozen", False) if frozen is None else frozen
     executable = executable or sys.executable
+    if frozen and opener:
+        return f'"{opener}" "{executable}" {OPEN_URL_FLAG} "%1"'
     if frozen:
         return f'"{executable}" {OPEN_URL_FLAG} "%1"'
     pythonw = Path(executable).with_name("pythonw.exe")  # No console window
@@ -44,6 +49,12 @@ def our_command(frozen=None, executable=None, script=None):
         executable = str(pythonw)
     script = script or os.path.abspath(sys.argv[0])
     return f'"{executable}" "{script}" {OPEN_URL_FLAG} "%1"'
+
+
+def current_command():
+    """our_command for this NOMAD, by way of the link opener when it's packaged with one (copied out first)."""
+    frozen = getattr(sys, "frozen", False)
+    return our_command(opener=install_opener() if frozen else None)
 
 
 def is_ours(command):
@@ -317,12 +328,15 @@ def open_default_apps():
 
 
 def keep_links_current():
-    """At start: a packaged NOMAD that has telnet:// links points them at itself (see tidy too). Never fails the
-    start."""
+    """At start: a packaged NOMAD that has telnet:// links points them at itself, by way of its link opener (see tidy
+    too). Never fails the start."""
     try:
         links = TelnetLinks()
-        links.tidy(our_command())
+        if not is_ours(links.account_command()):
+            return
+        command = current_command()
+        links.tidy(command)
         if getattr(sys, "frozen", False):  # From source, the packaged exe keeps them, if it has them
-            links.keep_current(our_command())
+            links.keep_current(command)
     except OSError as error:
         log.warning("Couldn't point telnet:// links at this NOMAD: %s", error)

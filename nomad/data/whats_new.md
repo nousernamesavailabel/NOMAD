@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.25.1] - 2026-12-25
+
+- **Changed:** With NOMAD open, a console clicked in EVE-NG now opens its tab straight away. Before, it waited a few seconds while NOMAD's exe unpacked.
+
 ## [2.25.0] - 2026-12-25
 
 - **Added:** EVE-NG consoles can open as NOMAD tabs in place of PuTTY. Tick **Tools** > **Open Telnet Links in NOMAD (EVE-NG Consoles)**, pick Native console in EVE-NG, and click a node. The first time, Windows asks which app to use: pick NOMAD and Always. Each tab takes the device's name from its prompt. Untick it to go back to PuTTY.

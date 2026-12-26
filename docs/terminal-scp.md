@@ -160,6 +160,7 @@ Some things to know:
 
 - Only your Windows account's settings change. No administrator rights are needed.
 - A new version of NOMAD points the links at itself the first time it starts, and keeps your choice of NOMAD in Windows.
+- With NOMAD open, a click opens its tab straight away. The NOMAD exe takes a few seconds to unpack when it starts, so the links go to a small opener, `nomad-link.exe` in `%LOCALAPPDATA%\NOMAD`. It passes the link to the open NOMAD, or starts NOMAD if it isn't open.
 - If you picked another telnet app in Windows Settings > **Default apps**, that choice comes first until you pick NOMAD.
 - Firefox can keep its own app for telnet links. Check that **Settings** > **Applications** > **telnet** is set to **Use system default**.
 - NOMAD only opens telnet links this way. VNC and Wireshark capture links still open in UltraVNC and Wireshark.

@@ -10,7 +10,7 @@ from PyQt5.QtWidgets import QAction, QActionGroup, QApplication, QCheckBox, QCom
 from .. import __version__
 from ..ipam.client import ADMIN, current_key, remove_tribe_copies
 from ..ipconfig import flush_dns
-from ..link_handler import TelnetLinks, before_owner, is_picker, our_command
+from ..link_handler import TelnetLinks, before_owner, current_command, is_picker
 from ..link_handler import open_default_apps as open_telnet_default_apps
 from ..profiles import ProfileStore
 from ..snapshot import NetworkSnapshot, load_snapshot
@@ -941,7 +941,7 @@ class MainWindow(QMainWindow):
         before = links.status()
         try:
             if on:
-                links.take_over(our_command())
+                links.take_over(current_command())
             else:
                 links.give_back()
         except OSError as error:
