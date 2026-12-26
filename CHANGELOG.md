@@ -17,6 +17,7 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ### Fixed
 - **NOMAD can no longer abort while closing because a background task finished late.** A task still running when its caller had gone (NOMAD closing, or a page that had been shut down) tried to report back to signals Qt had already freed. The error that raised on the worker thread made PyQt abort the whole process. Now the report is skipped (`_Task.report`). The Network Map also stops its Map Watcher timer when it shuts down. Before, a map page that had been shut down kept fetching the Watcher's monitoring from the tribe every few seconds, which is how the test suite ended in that abort after every test had passed and stopped the build (`NetworkMapTab.shutdown`).
+- **The freeze watchdog no longer misses a freeze caused by a thread keeping Python's lock.** Such a lock holds up the window and the watchdog's own thread together. When it was let go, the window could answer again before Windows woke the watchdog's thread, so the watchdog took the freeze for a hold-up the window had got through and wrote nothing. It now measures from the window's last answer before the hold-up and reports the freeze whole, start and end. It lost that race only now and then, which once failed a build (`HangWatchdog.watch`).
 
 ## [2.24.4] - 2026-12-23
 

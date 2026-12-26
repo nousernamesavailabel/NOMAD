@@ -125,6 +125,29 @@ def test_a_freeze_holding_pythons_lock_is_still_reported(app, watchdog, caplog):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows' Sleep")
+def test_a_freeze_holding_pythons_lock_is_reported_when_the_window_answers_first(app, watchdog, caplog):
+    """The window can answer again before the watcher, held up by the same lock, gets going: a race the watcher used
+    to lose now and then, taking the freeze for a hold-up the window got through (which failed a build)."""
+    caplog.set_level(logging.DEBUG)
+    dog = watchdog()
+    run_events(app, 0.3)
+    import sys
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(10)  # Python doesn't hand its lock over to the watcher until this thread lets go of it
+    try:
+        hold_pythons_lock(1500)
+        dog.beat()  # The window answers first (as when Windows is slow to wake the watcher's thread)
+    finally:
+        sys.setswitchinterval(interval)
+    run_events(app, 0.4)
+    messages = freeze_messages(caplog)
+    assert len(messages) == 2, messages
+    assert messages[0].startswith("UI freeze #1: the window hasn't answered for 1.")
+    assert "This report itself was held up" in messages[0]
+    assert "over: the window didn't answer for 1." in messages[1]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows' Sleep")
 def test_the_thread_keeping_pythons_lock_is_caught_while_it_keeps_it(app, caplog, tmp_path):
     caplog.set_level(logging.DEBUG)
     path = str(tmp_path / "freezes.txt")

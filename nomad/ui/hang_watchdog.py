@@ -370,6 +370,7 @@ class HangWatchdog(QObject):
         repeats = list(REPEAT_AFTER)
         last_tick, last_awake = time.monotonic(), awake_seconds()
         armed = last_tick
+        seen_beat = self.last_beat  # The window's last answer as of the last look
         while not self.stopping.wait(SAMPLE_SECONDS):
             now, awake = time.monotonic(), awake_seconds()
             if now - armed >= ARM_EVERY and not self.stopping.is_set():
@@ -389,6 +390,16 @@ class HangWatchdog(QObject):
             last_tick, last_awake = now, awake
             self.log_gc_passes()
             beat = self.last_beat
+            before, seen_beat = seen_beat, beat
+            if not frozen and self.held_up and beat > before and beat - before >= self.threshold:
+                # A thread kept Python's lock, holding up the window and this thread both, and the window answered
+                # again before this thread got going: it was frozen from its answer before all the same
+                length = beat - before
+                self.report_start(length, before)
+                samples.clear()
+                samples["(not sampled: the window answered again before this report could run)"] = 1
+                self.report_end(length, samples)
+                continue
             if frozen and beat > freeze_start:
                 self.report_end(beat - freeze_start, samples)
                 frozen = False
