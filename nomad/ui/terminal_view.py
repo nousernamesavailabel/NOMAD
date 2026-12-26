@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QInputDialog
 from ..terminal.model import LogCleaner, Position, TerminalModel, encode_key, encode_paste
 from ..terminal.config_capture import CONFIG_PROFILES, ConfigCapture, write_config
 from ..terminal.highlight import COLORS as KEYWORD_COLORS
+from ..terminal.console_links import prompt_name
 from ..terminal.login_commands import commands_for, looks_like_prompt
 from ..terminal.sessions import SERIAL, decode_escapes
 from ..terminal.transports import ConnectionFailed, make_transport
@@ -613,6 +614,7 @@ class SessionView(PromptAnswers, QWidget):
         self.idle_timer = QTimer(self)
         self.idle_timer.setSingleShot(True)
         self.idle_timer.timeout.connect(self.send_anti_idle)
+        self.name_from_prompt = False  # Name the tab from the device's prompt once it shows (a console link's)
         self.login_pending = []  # Login commands still to send on this connection, each once the prompt shows
         self.login_total = 0
         self.login_answered = True  # The device has sent something since the last login command (its prompt then)
@@ -795,11 +797,25 @@ class SessionView(PromptAnswers, QWidget):
             self.stop_login_commands()
             self.note("Skipped the login commands.", NOTE_COLOR)
 
-    def at_prompt(self):
+    def cursor_line_text(self):
         cursor = self.model.cursor_position()
         line = self.model.line(cursor.line)
-        text = "".join(line[column].data or " " for column in range(self.model.columns))
-        return looks_like_prompt(text, cursor.column)
+        return "".join(line[column].data or " " for column in range(self.model.columns)), cursor.column
+
+    def at_prompt(self):
+        return looks_like_prompt(*self.cursor_line_text())
+
+    def take_prompt_name(self):
+        """Name the tab from the device's prompt, if one is showing ("R5" from "R5(config)#"): once."""
+        text, column = self.cursor_line_text()
+        if not looks_like_prompt(text, column):
+            return
+        name = prompt_name(text)
+        if name:
+            self.name_from_prompt = False
+            self.session.name = name
+            log.info("Console %s is %s", self.session.target(), name)
+            self.state_changed.emit(self)  # The tab shows the new name
 
     def check_login_prompt(self):
         """The device has gone quiet: if it's showing a prompt, send the next login command."""
@@ -995,6 +1011,8 @@ class SessionView(PromptAnswers, QWidget):
 
     def on_data(self, data):
         text = self.model.feed(data)
+        if self.name_from_prompt:
+            self.take_prompt_name()
         if self.login_pending:
             self.login_answered = True
             self.login_timer.start(LOGIN_QUIET_MS)

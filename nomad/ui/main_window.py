@@ -10,9 +10,12 @@ from PyQt5.QtWidgets import QAction, QActionGroup, QApplication, QCheckBox, QCom
 from .. import __version__
 from ..ipam.client import ADMIN, current_key, remove_tribe_copies
 from ..ipconfig import flush_dns
+from ..link_handler import TelnetLinks, before_owner, is_picker, our_command
+from ..link_handler import open_default_apps as open_telnet_default_apps
 from ..profiles import ProfileStore
 from ..snapshot import NetworkSnapshot, load_snapshot
 from ..system import APP_FULL_NAME, APP_NAME, RESTARTED_FLAG, account_name, is_admin, relaunch_as_admin
+from ..terminal.console_links import parse_console_link
 from ..terminal.sessions import SessionFolderStore, SessionStore, TERMINAL_PROTOCOLS
 from .adapter_tab import AdapterTab
 from .capture_tab import CaptureTab
@@ -79,6 +82,7 @@ DHCP_RECHECK_MILLISECONDS = 3000
 
 AUTO_REFRESH_AFTER_SECONDS = 3  # Refresh when switching to a tab if the data is older than this
 START_AS_ADMIN_SETTING = "startup/as_administrator"  # Read by main() before the window is built
+TELNET_LINKS_TITLE = "Open Telnet Links in NOMAD"
 
 
 class MainWindow(QMainWindow):
@@ -434,6 +438,15 @@ class MainWindow(QMainWindow):
         tools_menu.addAction("NOMAD &Dashboard Service...", self.show_dashboard_service)
         tools_menu.addSeparator()
         tools_menu.addAction("Add &PuTTY to PATH", self.sweep_tab.add_putty_to_path)
+        self.telnet_links_action = add_action(tools_menu, "Open Telnet Li&nks in NOMAD (EVE-NG Consoles)",
+                                              self.set_open_telnet_links)
+        self.telnet_links_action.setCheckable(True)
+        self.telnet_choose_action = add_action(tools_menu, "Pick NOMAD for Telnet Links in &Windows...",
+                                               self.choose_telnet_app)
+        self.telnet_choose_action.setVisible(False)  # Only while Windows still wants NOMAD picked
+        self.telnet_links_action.setToolTip("Open telnet:// links, such as the consoles you click in EVE-NG's web "
+                                            "page, as tabs on the Terminal page instead of in PuTTY")
+        tools_menu.aboutToShow.connect(self.update_telnet_links_action)
         tools_menu.addAction("Default &Browser Settings...", self.open_default_apps)
         tools_menu.addSeparator()
         tools_menu.addAction("View &Log...", self.show_log)
@@ -907,6 +920,106 @@ class MainWindow(QMainWindow):
                 "be kept.", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
             if reply == QMessageBox.Yes:
                 self.restart_as_admin()
+
+    def update_telnet_links_action(self):
+        status = TelnetLinks().status()
+        self.telnet_links_action.setChecked(status.taken)
+        self.telnet_choose_action.setVisible(status.needs_choosing)
+
+    def set_open_telnet_links(self, on):
+        """Tools > Open Telnet Links in NOMAD ticked or unticked: make NOMAD Windows' telnet app (so a console
+        clicked in EVE-NG opens as a tab here), or give telnet links back to what had them (see link_handler)."""
+        links = TelnetLinks()
+        if self.elevated_for_other is not None:
+            self.update_telnet_links_action()
+            QMessageBox.information(
+                self, TELNET_LINKS_TITLE, f"This copy of {APP_NAME} runs as {account_name()}, whose login was given "
+                f"for administrator rights, so it can't change which app opens links for "
+                f"{self.elevated_for_other}.\n\nHold Shift while {APP_NAME} starts to start it without administrator "
+                "rights, then try again.")
+            return
+        before = links.status()
+        try:
+            if on:
+                links.take_over(our_command())
+            else:
+                links.give_back()
+        except OSError as error:
+            log.warning("Couldn't change which app opens telnet links: %s", error)
+            self.update_telnet_links_action()
+            QMessageBox.critical(self, TELNET_LINKS_TITLE,
+                                 f"Couldn't change which app opens telnet:// links:\n\n{error}")
+            return
+        status = links.status()
+        self.update_telnet_links_action()
+        if not on:
+            if status.taken or not is_picker(status.command):
+                QMessageBox.information(self, TELNET_LINKS_TITLE, f"telnet:// links open in {status.owner} again, "
+                                        "as before.")
+                return
+            # NOMAD was picked in Windows, which programs can't undo: Windows asks again at the next link
+            reply = QMessageBox.question(
+                self, TELNET_LINKS_TITLE, f"NOMAD no longer opens telnet:// links. Windows still has NOMAD picked, "
+                f"so it will ask which app to use the next time you click a node: pick {before_owner(before)} and "
+                "click Always.\n\nOr set TELNET in Windows Default apps now. Open Default apps?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+            if reply == QMessageBox.Yes:
+                try:
+                    os.startfile("ms-settings:defaultapps")
+                except OSError as error:
+                    QMessageBox.critical(self, TELNET_LINKS_TITLE, f"Couldn't open Windows Default apps:\n\n{error}")
+            return
+        if status.needs_choosing:
+            self.choose_telnet_app(status)
+            return
+        QMessageBox.information(
+            self, TELNET_LINKS_TITLE, "NOMAD now opens telnet:// links as tabs on the Terminal page. In EVE-NG, pick "
+            "Native console, then click a node to open its console here."
+            + (f"\n\nBefore, {before.owner} opened them. Untick this to give them back." if before.command and
+               not before.taken else "")
+            + "\n\nIn Firefox, check that Settings > Applications > telnet is set to Use system default.")
+
+    def choose_telnet_app(self, status=None):
+        """NOMAD is set up for telnet:// links, but Windows wants the person to pick it once (Windows doesn't let
+        programs make that choice): say how, and offer Default apps on NOMAD's page."""
+        status = status if status else TelnetLinks().status()  # From the menu, status is its checked flag
+        if not status.needs_choosing:
+            self.update_telnet_links_action()
+            QMessageBox.information(self, TELNET_LINKS_TITLE, "Windows already opens telnet:// links with NOMAD.")
+            return
+        reply = QMessageBox.question(
+            self, TELNET_LINKS_TITLE, "NOMAD is set up to open telnet:// links. Windows wants you to pick NOMAD once "
+            "yourself, since it doesn't let programs do that"
+            + (f" (it's set to {status.overridden_by} now)" if status.overridden_by else "") + ".\n\n"
+            "Either:\n"
+            "- Click a node in EVE-NG. When Windows asks how to open it, pick NOMAD and click Always.\n"
+            "- Or, in Windows Default apps, set TELNET to NOMAD.\n\n"
+            "Open Default apps now?", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if reply != QMessageBox.Yes:
+            return
+        try:
+            open_telnet_default_apps()
+        except OSError as error:
+            QMessageBox.critical(self, TELNET_LINKS_TITLE, f"Couldn't open Windows Default apps:\n\n{error}")
+
+    def open_pending_links(self):
+        """Open the telnet:// links this copy was started for or other copies handed over."""
+        if self.instance_server is None:
+            return
+        for link in self.instance_server.take_links():
+            self.open_console_link(link)
+
+    def open_console_link(self, link):
+        """A telnet:// link (an EVE-NG console clicked in a browser): a Terminal tab for it, in front."""
+        try:
+            host, port = parse_console_link(link)
+        except ValueError as error:
+            self.show_status(f"Couldn't open the link: {error}", "warning", 15000)
+            return
+        log.info("Opening the console link %s", link)
+        view = self.terminal_tab.open_console_link(host, port)
+        if view in self.terminal_tab.tabs.views():  # Not in a pop-out window, which comes to the front itself
+            self.bring_to_front()
 
     def bring_to_front(self):
         """Another copy was opened: show this one instead (restored if minimized, kept maximized if it was)."""

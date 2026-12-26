@@ -4,7 +4,9 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, \
     QMessageBox, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget
 
-from ..terminal.sessions import DEFAULT_PORTS, SERIAL, SSH, normalize_folder, parse_quick_connect
+from ..terminal.console_links import link_text
+from ..terminal.login_commands import LOGIN_NONE
+from ..terminal.sessions import DEFAULT_PORTS, SERIAL, SSH, TELNET, normalize_folder, parse_quick_connect
 from .session_dialog import SessionDialog
 from .session_manager import SessionManager
 from .session_tabs import SessionTabs, SessionWindow
@@ -274,6 +276,26 @@ class SessionPage(QWidget):
             self.tabs.add_view(view)
             self.window.navigator.setCurrentWidget(self)
         view.connect_session()
+        return view
+
+    def open_console_link(self, host, port):
+        """A telnet:// link opened in NOMAD (an EVE-NG console: see terminal.console_links). A tab already open for
+        that console is shown instead, and reconnected if it was disconnected. Otherwise a new tab, named host:port
+        until the device's prompt shows its name, and without login commands: a console may be mid-boot or in
+        config mode. Returns the view."""
+        for view in self.all_views():
+            session = getattr(view, "session", None)
+            if (session is not None and session.protocol == TELNET and session.port == port and
+                    session.host.strip().lower() == host.lower()):
+                self.show_open_view(view)
+                if view.state == DISCONNECTED:
+                    view.connect_session()
+                return view
+        session = parse_quick_connect(link_text(host, port), TELNET)
+        session.name = f"{host}:{port}"
+        session.login_commands_mode = LOGIN_NONE
+        view = self.open_session(session, saved=True)
+        view.name_from_prompt = True  # Before any output: that comes through the event loop
         return view
 
     def saved_matches(self, host, aliases=(), protocol=SSH):

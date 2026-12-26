@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.25.0] - 2026-12-25
+
+- **Added:** EVE-NG consoles can open as NOMAD tabs in place of PuTTY. Tick **Tools** > **Open Telnet Links in NOMAD (EVE-NG Consoles)**, pick Native console in EVE-NG, and click a node. The first time, Windows asks which app to use: pick NOMAD and Always. Each tab takes the device's name from its prompt. Untick it to go back to PuTTY.
+
 ## [2.24.4] - 2026-12-23
 
 - **Fixed:** SSH logins to devices that take more than 30 seconds to check the password (TACACS+ or RADIUS slow or down) no longer fail. NOMAD now waits up to 2 minutes, like PuTTY does.

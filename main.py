@@ -12,12 +12,16 @@ from PyQt5.QtCore import QSettings, QTimer
 from PyQt5.QtWidgets import QApplication, QMessageBox
 
 from nomad import __version__
+from nomad.link_handler import keep_links_current
 from nomad.logs import log_file_path, setup_logging
 from nomad.system import (APP_NAME, ELEVATED_FOR_FLAG, LEGACY_APP_NAME, RESTARTED_FLAG, account_name, elevated_for,
                           is_admin, relaunch_as_admin, shift_held)
 from nomad.ui.hang_watchdog import FREEZES_FILE, HangWatchdog, window_context
 from nomad.ui.icon import app_icon
-from nomad.ui.single_instance import InstanceServer, bring_to_front, find_running_copy, hang_up, needs_asking
+from nomad.terminal.console_links import (OPEN_URL_FLAG, link_argument, link_only_arguments, link_text,
+                                          parse_console_link)
+from nomad.ui.single_instance import (InstanceServer, bring_to_front, find_running_copy, hang_up, needs_asking,
+                                      send_link)
 from nomad.ui.splash import StartupSplash, close_bootloader_splash
 from nomad.ui.theme import apply_theme
 from nomad.ui.yes_default import install_yes_by_default
@@ -82,6 +86,30 @@ def hand_over_to_open_copy(splash, admin):
     return True, True
 
 
+def read_link():
+    """The telnet:// link this copy was started for (--open-url, from a browser), checked: (link, problem). link is
+    None without one, or with one NOMAD won't open (problem then says why)."""
+    text = link_argument(sys.argv)
+    if text is None:
+        return None, ""
+    try:
+        return link_text(*parse_console_link(text)), ""
+    except ValueError as error:
+        log.warning("Not opening the link %r: %s", text[:300], error)
+        return None, str(error)
+
+
+def hand_link_to_open_copy(link):
+    """If NOMAD is open already, have it open link, without asking even when it's another version (a click on a
+    console shouldn't bring up a question). Returns whether it was handed over."""
+    running, socket = find_running_copy()
+    if running is None:
+        return False
+    log.info("%s is already open: handing it the link", APP_NAME)
+    send_link(socket, link)
+    return True
+
+
 def start_as_admin_wanted():
     """Always Start as Administrator is on, and Shift isn't held to start without the rights this once."""
     if not QSettings().value(START_AS_ADMIN_SETTING, False, bool):
@@ -94,6 +122,8 @@ def start_as_admin_wanted():
 
 def main():
     """Main entry point for the application."""
+    if OPEN_URL_FLAG in sys.argv:  # Started by a browser for a link: nothing else on the command line counts
+        sys.argv[:] = link_only_arguments(sys.argv)
     service = next((argument for argument in sys.argv[1:] if argument.endswith("-service")), None)
     if service is not None:  # Started by Windows as one of NOMAD's services: note which NOMAD it runs
         from nomad.service_versions import note_started
@@ -152,6 +182,13 @@ def main():
     apply_theme(app)
     install_yes_by_default(app)
     app.setWindowIcon(app_icon())
+    link, link_problem = read_link()
+    if link is not None and RESTARTED_FLAG not in sys.argv and hand_link_to_open_copy(link):
+        close_bootloader_splash()
+        return
+    if link_problem:
+        close_bootloader_splash()
+        QMessageBox.warning(None, APP_NAME, f"NOMAD couldn't open the link.\n\n{link_problem}")
     # Up as soon as Qt is: the packaged exe's own splash (shown while it unpacks) looks the same and goes now
     splash = StartupSplash()
     splash.show()
@@ -183,6 +220,9 @@ def main():
     window = MainWindow(memory_log_handler, splash, elevated_for(sys.argv))
     window.instance_server = instance_server
     instance_server.show_requested.connect(window.bring_to_front)
+    if link is not None:
+        instance_server.add_link(link)
+    instance_server.link_received.connect(window.open_pending_links)
     splash.step("Opening...", 1.0)
     window.show()
     splash.finish(window)
@@ -193,6 +233,9 @@ def main():
     # Freezes of 2 seconds or more are written to the log, with what NOMAD was doing (from once the window's up)
     watchdog = HangWatchdog(lambda: window_context(window), freezes_path=str(log_file_path().with_name(FREEZES_FILE)))
     QTimer.singleShot(0, watchdog.start)
+    QTimer.singleShot(0, window.open_pending_links)  # The link this copy was started for, and any handed over
+    if window.elevated_for_other is None:  # Otherwise it's another account's registry
+        keep_links_current()
     code = app.exec_()
     watchdog.stop()
     log.info("%s closed", APP_NAME)

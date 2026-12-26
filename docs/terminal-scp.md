@@ -13,6 +13,7 @@ Everything for talking to devices and servers, sharing the same saved sessions a
 - [Save a device's config](#save-a-devices-config)
 - [Security](#security)
 - [Serial](#serial)
+- [EVE-NG consoles](#eve-ng-consoles)
 - [Keys](#keys)
 - [Import, export and backup](#import-export-and-backup)
 - [SCP](#scp)
@@ -139,6 +140,29 @@ To connect to a console cable without saving a session:
 NOMAD says when the chosen port is unplugged, and when it can't find any COM ports. A COM port can only be open once. If the port is already open in a NOMAD tab, Connect switches to that tab. To open it with other settings, disconnect that tab first.
 
 When the session list is hidden, the **Sessions** menu beside the tabs has **Serial Console...**. It opens a window with the same settings and a Connect button.
+
+## EVE-NG consoles
+
+NOMAD can open the consoles you click in EVE-NG's web page as tabs, in place of PuTTY. EVE-NG opens a console with a telnet:// link, and Windows sends that link to its telnet app, which the EVE-NG Windows Integration Pack sets to PuTTY.
+
+1. In NOMAD, tick **Tools** > **Open Telnet Links in NOMAD (EVE-NG Consoles)**.
+2. In EVE-NG, pick **Native console** (not HTML5).
+3. Click a node. The first time, Windows asks how to open the link. Pick **NOMAD** and click **Always**. Windows asks once because it doesn't let programs choose this for you.
+4. The console opens as a tab on the Terminal page, and NOMAD comes to the front. If NOMAD isn't open, it starts first.
+
+You can also make the choice in Windows Settings: **Tools** > **Pick NOMAD for Telnet Links in Windows...** opens Default apps on NOMAD's page, where you set TELNET to NOMAD. That menu item only shows while Windows still wants NOMAD picked.
+
+Each tab is named with the node's address and port until the device shows a prompt, such as `R5#`. The tab then takes the device's name. These tabs don't send login commands, because a console may be booting or in config mode. Clicking a node whose console is already open goes to its tab, and reconnects it if it was disconnected.
+
+To go back to PuTTY, untick the same menu item. NOMAD puts back what was there before. If you picked NOMAD in Windows, Windows asks again which app to use at the next click. Pick PuTTY and click **Always**.
+
+Some things to know:
+
+- Only your Windows account's settings change. No administrator rights are needed.
+- A new version of NOMAD points the links at itself the first time it starts, and keeps your choice of NOMAD in Windows.
+- If you picked another telnet app in Windows Settings > **Default apps**, that choice comes first until you pick NOMAD.
+- Firefox can keep its own app for telnet links. Check that **Settings** > **Applications** > **telnet** is set to **Use system default**.
+- NOMAD only opens telnet links this way. VNC and Wireshark capture links still open in UltraVNC and Wireshark.
 
 ## Keys
 
