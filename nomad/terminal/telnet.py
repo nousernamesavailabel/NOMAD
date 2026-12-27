@@ -1,16 +1,21 @@
 """Telnet option negotiation (RFC 854 and friends), kept separate from the socket so it can be tested.
 
 Python no longer ships telnetlib, and a terminal only needs the client side: agree to send the window size (NAWS)
-and terminal type, let the server echo and suppress go-ahead, and politely refuse everything else.
+and terminal type, let the server echo and suppress go-ahead, agree to binary mode either way, and politely refuse
+everything else.
+
+Binary matters for Enter: outside binary mode a new line is CR LF (RFC 854), but in binary mode the bytes go through
+untouched, so CR LF reaches the device as two Enters. Consoles such as EVE-NG's (QEMU) ask for binary mode, and in it
+Enter is a bare CR, as PuTTY sends.
 """
 import struct
 
 IAC, DONT, DO, WONT, WILL, SB, SE = 255, 254, 253, 252, 251, 250, 240
 NOP, GA = 241, 249
-ECHO, SGA, TTYPE, NAWS = 1, 3, 24, 31
+BINARY, ECHO, SGA, TTYPE, NAWS = 0, 1, 3, 24, 31
 TTYPE_IS, TTYPE_SEND = 0, 1
-WE_WILL = {TTYPE, NAWS}  # Options we agree to do when the server asks (DO)
-THEY_WILL = {ECHO, SGA}  # Options we're happy for the server to do (WILL)
+WE_WILL = {BINARY, TTYPE, NAWS}  # Options we agree to do when the server asks (DO)
+THEY_WILL = {BINARY, ECHO, SGA}  # Options we're happy for the server to do (WILL)
 MAX_SUBNEGOTIATION = 4096
 
 
@@ -25,6 +30,7 @@ class TelnetProtocol:
         self.subnegotiation = bytearray()
         self.naws_agreed = False
         self.server_echoes = False
+        self.sending_binary = False  # We agreed to send in binary mode: Enter is a bare CR, not CR LF
         self.answered = set()  # (command, option) we've already replied to, to avoid negotiation loops
 
     def feed(self, data):
@@ -70,6 +76,8 @@ class TelnetProtocol:
         opposite = {DO: WONT, DONT: WILL, WILL: DONT, WONT: DO}[command]
         self.answered.discard((opposite, option))
         if command == DO:
+            if option == BINARY:
+                self.sending_binary = True
             if option in WE_WILL:
                 reply = self.once(WILL, option)
                 if option == NAWS and reply:
@@ -80,6 +88,8 @@ class TelnetProtocol:
         if command == DONT:
             if option == NAWS:
                 self.naws_agreed = False
+            if option == BINARY:
+                self.sending_binary = False
             return self.once(WONT, option)
         if command == WILL:
             if option == ECHO:
@@ -115,6 +125,8 @@ class TelnetProtocol:
         return self.window_size() if self.naws_agreed else b""
 
 
-def escape(data):
-    """Data to send: a literal 255 byte has to be doubled."""
+def escape(data, binary=False):
+    """Data to send: a literal 255 byte has to be doubled, and in binary mode a CR LF new line is a bare CR."""
+    if binary:
+        data = data.replace(b"\r\n", b"\r")
     return data.replace(bytes([IAC]), bytes([IAC, IAC]))

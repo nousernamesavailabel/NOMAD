@@ -4,6 +4,10 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.25.2] - 2026-12-26
+
+- **Fixed:** Pressing Enter in an EVE-NG console tab no longer sends two Enters.
+
 ## [2.25.1] - 2026-12-25
 
 - **Changed:** With NOMAD open, a console clicked in EVE-NG now opens its tab straight away. Before, it waited a few seconds while NOMAD's exe unpacked.

@@ -202,7 +202,7 @@ class TelnetTransport(RawTransport):
         super().send(data)
 
     def send(self, data):
-        super().send(telnet.escape(data))
+        super().send(telnet.escape(data, self.protocol.sending_binary))
 
     def resize(self, columns, rows):
         super().resize(columns, rows)

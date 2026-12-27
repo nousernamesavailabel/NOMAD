@@ -307,6 +307,36 @@ def test_telnet_negotiates_and_hides_it(tmp_path):
     listener.close()
 
 
+def test_telnet_enter_is_one_enter_on_an_eve_ng_console():
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    received = []
+
+    def serve():
+        connection, _ = listener.accept()
+        with connection:  # What QEMU's telnet console sends first
+            connection.sendall(bytes([IAC, WILL, 1, IAC, WILL, 3, IAC, WILL, 0, IAC, DO, 0]) + b"Router>")
+            while True:
+                data = connection.recv(100)
+                received.append(data)
+                if not data or b"\r" in data:
+                    break
+            connection.sendall(b"OK")
+
+    threading.Thread(target=serve, daemon=True).start()
+    transport = TelnetTransport(Session("t", TELNET, "127.0.0.1", port))
+    transport.connect()
+    assert read_until(transport, b"Router>") == b"Router>"
+    transport.send(b"show clock" + transport.enter.encode())
+    assert b"OK" in read_until(transport, b"OK")
+    sent = b"".join(received)
+    assert sent.endswith(b"show clock\r") and b"\n" not in sent
+    transport.close()
+    listener.close()
+
+
 def test_serial_loopback():
     session = Session("s", SERIAL, serial_port="loop://", baud_rate=115200, line_ending="CR")
     transport = SerialTransport(session)

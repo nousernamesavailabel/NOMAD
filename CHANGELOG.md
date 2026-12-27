@@ -6,6 +6,11 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.25.2] - 2026-12-26
+
+### Fixed
+- **Enter is one Enter on EVE-NG consoles.** Each Enter in an EVE-NG console tab reached the device as two, so every command was followed by an extra prompt. Over telnet NOMAD sent Enter as CR LF, the telnet new line (RFC 854), and refused binary mode. EVE-NG's consoles (QEMU) ask for binary mode, and in it bytes go through untouched, so the device got the CR and the LF as two Enters. NOMAD now agrees to binary mode both ways, as PuTTY does, and while it sends in binary mode Enter (and each new line of pasted text) goes out as a bare CR. Telnet to servers that don't ask for binary mode, such as a router's vty lines, still gets CR LF (`TelnetProtocol.sending_binary`, `telnet.escape`).
+
 ## [2.25.1] - 2026-12-25
 
 ### Changed

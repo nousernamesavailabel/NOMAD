@@ -1,7 +1,8 @@
 import pytest
 
 from nomad.terminal.model import LogCleaner, Position, TerminalModel, encode_key, encode_paste
-from nomad.terminal.telnet import DO, DONT, ECHO, IAC, NAWS, SB, SE, SGA, TTYPE, WILL, WONT, TelnetProtocol, escape
+from nomad.terminal.telnet import BINARY, DO, DONT, ECHO, IAC, NAWS, SB, SE, SGA, TTYPE, WILL, WONT, TelnetProtocol, \
+    escape
 
 
 def lines(model):
@@ -114,6 +115,18 @@ def test_telnet_option_can_be_switched_back_on():
     assert protocol.feed(bytes([IAC, DONT, NAWS]))[1] == bytes([IAC, WONT, NAWS])
     again = protocol.feed(bytes([IAC, DO, NAWS]))[1]
     assert again.startswith(bytes([IAC, WILL, NAWS])) and protocol.naws_agreed
+
+
+def test_telnet_binary_mode_makes_enter_a_bare_cr():
+    """EVE-NG's consoles (QEMU) ask for binary mode; in it CR LF would reach the device as two Enters."""
+    protocol = TelnetProtocol()
+    assert not protocol.sending_binary and escape(b"show ip int br\r\n") == b"show ip int br\r\n"
+    shown, replies = protocol.feed(bytes([IAC, WILL, ECHO, IAC, WILL, SGA, IAC, WILL, BINARY, IAC, DO, BINARY]))
+    assert bytes([IAC, DO, BINARY]) in replies and bytes([IAC, WILL, BINARY]) in replies
+    assert protocol.sending_binary
+    assert escape(b"show ip int br\r\n", protocol.sending_binary) == b"show ip int br\r"
+    protocol.feed(bytes([IAC, DONT, BINARY]))
+    assert not protocol.sending_binary
 
 
 def screen(model):
