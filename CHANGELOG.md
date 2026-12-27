@@ -6,6 +6,14 @@ Add changes under Unreleased as you go; `python -m nomad.version bump <part>` da
 
 ## [Unreleased]
 
+## [2.25.3] - 2026-12-26
+
+### Changed
+- **Send to All starts on Sessions on screen.** The bar's drop-down used to start on All connected sessions, so a command could reach sessions you couldn't see. It now starts on the sessions showing in each pane of the windows in view; All connected sessions and This window's sessions are still in the list. Command buttons sent to all follow the same choice (`SessionPage.broadcast_scope`).
+
+### Fixed
+- **? and Tab work in the Send to All box.** ? sent the line with an Enter, so the device showed help and then ran the half-typed command, and Tab moved on to the Send button. Now ? and Tab at the end of the line go to the sessions with the line so far and no Enter, so each device answers as if they had been typed there. NOMAD then waits for the front session's output to stop (250 ms quiet, 2 s at most) and puts the line it shows back into the box: the completed word after Tab, the same line after Cisco's help, or the line with the ? in it on a device where ? is just a character (a Linux shell). The devices still hold that line, so the next send starts with Ctrl+U to clear it and the box stays the whole line. Ctrl+C, Ctrl+Z and Enter from the Keys menu also end it. If the line can't be told apart from the prompt (long help stopped at --More--, a line that wrapped) or you typed while waiting, the box keeps what you typed. A ? in the middle of the line is typed in the box (`CommandInput.asked`, `SendBar.ask`, `SendBar.finish_read_back`).
+
 ## [2.25.2] - 2026-12-26
 
 ### Fixed

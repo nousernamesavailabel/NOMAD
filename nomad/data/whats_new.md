@@ -4,6 +4,11 @@ The short version of CHANGELOG.md, shown in NOMAD under Help > What's New. Keep 
 
 ## [Unreleased]
 
+## [2.25.3] - 2026-12-26
+
+- **Changed:** Send to All now starts on Sessions on screen, so commands only reach the sessions you can see unless you pick All connected sessions.
+- **Fixed:** In the Send to All box, ? now shows each device's help and Tab completes the word, without sending Enter. The box picks up the completed line so you can keep typing.
+
 ## [2.25.2] - 2026-12-26
 
 - **Fixed:** Pressing Enter in an EVE-NG console tab no longer sends two Enters.

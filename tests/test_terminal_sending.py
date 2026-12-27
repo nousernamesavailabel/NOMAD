@@ -129,6 +129,7 @@ def test_the_bar_sends_and_remembers_the_command(page):
 
 def test_ctrl_c_in_the_command_box_interrupts_every_session(page):
     one, two = connect(page, "one"), connect(page, "two")
+    page.set_broadcast(scope="all")
     page.tabs.show_send_bar(True)
     QTest.keyClick(page.tabs.send_bar.command_input, Qt.Key_C, Qt.ControlModifier)
     assert one.transport.sent == two.transport.sent == b"\x03"
@@ -158,6 +159,117 @@ def test_ctrl_z_goes_to_the_sessions_only_when_the_box_is_empty(page):
     assert one.transport.sent == b"\x1a"
 
 
+def test_the_bar_starts_on_sessions_on_screen(page):
+    one, two, three = connect(page, "one"), connect(page, "two"), connect(page, "three")
+    page.tabs.show_view(one)
+    page.tabs.show_send_bar(True)
+    bar = page.tabs.send_bar
+    assert bar.scope_combo.currentData() == "screen" and bar.scope_combo.currentIndex() == 0
+    bar.command_input.setText("show clock")
+    bar.send()
+    assert one.transport.sent == b"show clock\r" and two.transport.sent == three.transport.sent == b""
+
+
+# ----------------------------------------------------------------- ? and Tab in the Send to All box
+
+def ask_bar(page, *names):
+    views = [connect(page, name) for name in names]
+    page.set_broadcast(scope="all")
+    page.tabs.show_view(views[0])
+    page.tabs.show_send_bar(True)
+    for view in views:
+        view.on_data(b"R1#")
+    return page.tabs.send_bar, views
+
+
+def wait_for_read_back(bar):
+    for _ in range(100):
+        if bar.read_back is None:
+            return
+        QTest.qWait(20)
+    raise AssertionError("the line was never read back")
+
+
+def test_question_mark_asks_every_device_for_help_without_enter(page):
+    bar, (one, two) = ask_bar(page, "one", "two")
+    box = bar.command_input
+    box.setText("show ip ")
+    QTest.keyClicks(box, "?")
+    assert one.transport.sent == two.transport.sent == b"show ip ?"
+    assert "Asked 2 sessions for help" in bar.status_label.text()
+    one.on_data(b"show ip ?\r\n  route  IP routing table\r\n\r\nR1#show ip ")  # Cisco shows the line again
+    wait_for_read_back(bar)
+    assert box.text() == "show ip "  # No ? in the box
+    QTest.keyClicks(box, "route")
+    bar.send()  # The devices still hold "show ip ": cleared first, so it isn't typed twice
+    assert one.transport.sent == b"show ip ?\x15show ip route\r"
+    assert bar.on_devices is None
+    box.setText("show clock")
+    bar.send()  # Nothing held now: no Ctrl+U
+    assert one.transport.sent.endswith(b"\rshow clock\r")
+
+
+def test_tab_completes_on_the_devices_and_the_box_takes_the_completion(page):
+    bar, (one, two) = ask_bar(page, "one", "two")
+    box = bar.command_input
+    page.window.activateWindow()
+    box.setFocus()
+    QApplication.processEvents()
+    box.setText("sh ip ro")
+    QTest.keyClick(box, Qt.Key_Tab)
+    assert box.hasFocus()  # Tab didn't move on to the Send button
+    assert one.transport.sent == two.transport.sent == b"sh ip ro\t"
+    one.on_data(b"sh ip route ")
+    wait_for_read_back(bar)
+    assert box.text() == "sh ip route "
+    QTest.keyClicks(box, "sum")
+    QTest.keyClick(box, Qt.Key_Tab)  # Again: the held line is cleared before the new one goes
+    assert one.transport.sent == b"sh ip ro\t\x15sh ip route sum\t"
+    one.on_data(b"\x08 \x08" * 12 + b"sh ip route summary ")
+    wait_for_read_back(bar)
+    assert box.text() == "sh ip route summary "
+
+
+def test_a_literal_question_mark_stays_in_the_line(page):
+    bar, (one,) = ask_bar(page, "one")
+    one.model.feed(b"\r\n$ ")  # A Linux shell, where ? is just a character
+    box = bar.command_input
+    box.setText("ls file")
+    QTest.keyClicks(box, "?")
+    one.on_data(b"ls file?")
+    wait_for_read_back(bar)
+    assert box.text() == "ls file?"
+    box.setCursorPosition(2)
+    QTest.keyClicks(box, "?")  # Mid-line, ? is typed in the box
+    assert box.text() == "ls? file?" and one.transport.sent == b"ls file?"
+
+
+def test_typing_while_waiting_keeps_what_was_typed(page):
+    bar, (one,) = ask_bar(page, "one")
+    box = bar.command_input
+    box.setText("sh")
+    QTest.keyClick(box, Qt.Key_Tab)
+    QTest.keyClicks(box, "ow")
+    one.on_data(b"show ")
+    wait_for_read_back(bar)
+    assert box.text() == "show"
+    assert bar.on_devices == "sh"  # Still held: the next send clears it
+    bar.send()
+    assert one.transport.sent == b"sh\t\x15show\r"
+
+
+def test_long_help_with_more_leaves_the_box_alone(page):
+    bar, (one,) = ask_bar(page, "one")
+    box = bar.command_input
+    box.setText("show ")
+    QTest.keyClicks(box, "?")
+    one.on_data(b"?\r\n  aaa  AAA\r\n --More-- ")
+    wait_for_read_back(bar)
+    assert box.text() == "show " and bar.on_devices == "show "
+    bar.send_keys("\x03", "Ctrl+C")  # Ends the line on the device
+    assert bar.on_devices is None
+
+
 # ----------------------------------------------------------------- Command buttons
 
 def test_a_command_button_sends_to_the_current_session(page):
@@ -175,7 +287,7 @@ def test_a_command_button_goes_to_all_while_typing_in_all(page):
     one, two = connect(page, "one"), connect(page, "two")
     button = CommandButton("Ping", "ping ", press_enter=False)
     page.commands.put(button)
-    page.set_broadcast(mirror=True)
+    page.set_broadcast(scope="all", mirror=True)
     page.tabs.command_bar.send(button.id)
     assert one.transport.sent == two.transport.sent == b"ping "
 
