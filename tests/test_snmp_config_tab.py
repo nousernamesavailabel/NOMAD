@@ -276,7 +276,12 @@ def test_the_maps_other_credentials_are_kept_with_the_settings(page, tmp_path):
     assert "lab-ro" not in (tmp_path / "settings.ini").read_text(encoding="utf-8", errors="replace")
     other = SnmpConfigTab(Window())
     other.restore_settings(settings)
-    assert other.more_credentials == page.more_credentials and other.lines == page.lines
+    assert other.more_credentials == page.more_credentials and unstamped(other.lines) == unstamped(page.lines)
+
+
+def unstamped(lines):
+    """The lines without the build time, which moves on if the two pages build in different minutes."""
+    return [line for line in lines if not line.startswith("! Set up for NOMAD monitoring (")]
 
 
 def test_settings_round_trip_keeps_secrets_encrypted(page, tmp_path):
@@ -290,7 +295,7 @@ def test_settings_round_trip_keeps_secrets_encrypted(page, tmp_path):
     assert "privpass1" not in text and "n0mad-RO" not in text
     other = SnmpConfigTab(Window())
     other.restore_settings(settings)
-    assert other.lines == page.lines
+    assert unstamped(other.lines) == unstamped(page.lines)
 
 
 def test_send_to_a_session_at_the_enable_prompt(page, monkeypatch):
